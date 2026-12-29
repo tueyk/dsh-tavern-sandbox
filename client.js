@@ -61,7 +61,7 @@ window.__ModuleLoader__.load({
     const errorText = error => String(error?.message || error || '未知错误')
     const splitList = value => String(value || '').split(/[,，、\n]/).map(item => item.trim()).filter(Boolean)
     const joinList = values => (Array.isArray(values) ? values.join('、') : '')
-    const kindLabel = kind => kind === 'entity' ? '实体' : kind === 'fact' ? '世界事实／设定' : '人物档案'
+    const kindLabel = kind => ({ entity: '实体', fact: '世界事实／设定', profileVariable: '人物档案', event: '事件', roleView: '角色视角' }[kind] || String(kind || ''))
     const actionLabel = action => ({ add: '新增', edit: '修改', retire: '删除', restore: '恢复' }[action] || action)
 
     const CSS = `
@@ -254,6 +254,7 @@ window.__ModuleLoader__.load({
         : []
       const active = []
       for (const [id, record] of Object.entries(records)) {
+        if (!record || typeof record !== 'object') continue
         const version = allVersions(record).find(item => item.rev === record.activeRev)
         if (version && version.data && typeof version.data === 'object') {
           active.push({ id, ...version, activeRev: record.activeRev, record })
@@ -369,8 +370,12 @@ window.__ModuleLoader__.load({
             h('button', { type: 'button', className: 'sbs-btn sbs-btn-danger', disabled: busy, onClick: () => retire(row) }, '删除'))))
         : h('div', { className: 'sbs-empty' }, '还没有人物档案慢变量。')
 
-      const historyEntries = Object.entries(records).sort((a, b) => String(a[0]).localeCompare(String(b[0])))
-      const operations = Array.isArray(store?.manual?.operations) ? store.manual.operations.slice().reverse() : []
+      const historyEntries = Object.entries(records)
+        .filter(([, record]) => record && typeof record === 'object')
+        .sort((a, b) => String(a[0]).localeCompare(String(b[0])))
+      const operations = Array.isArray(store?.manual?.operations)
+        ? store.manual.operations.filter(item => item && typeof item === 'object').slice().reverse()
+        : []
       const historyTitle = version => {
         if (!version) return ''
         if (version.kind === 'entity') return version.data?.name || '（无名）'
