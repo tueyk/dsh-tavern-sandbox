@@ -27,6 +27,7 @@ export function apply(ctx) {
 
   registerHandle('status', async () => service.hostStatus())
   registerHandle('read', async args => service.read(args))
+  registerHandle('save-entity', async args => service.saveEntity(args))
   registerHandle('save-fact', async args => service.saveFact(args))
   registerHandle('save-profile', async args => service.saveProfile(args))
   registerHandle('retire', async args => service.retire(args))

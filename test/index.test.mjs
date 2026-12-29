@@ -23,6 +23,7 @@ test('宿主入口注册处理器与轮次注入，不注册 promptSection', () 
     'dsh-tavern-sandbox/recall-debug',
     'dsh-tavern-sandbox/restore',
     'dsh-tavern-sandbox/retire',
+    'dsh-tavern-sandbox/save-entity',
     'dsh-tavern-sandbox/save-fact',
     'dsh-tavern-sandbox/save-profile',
     'dsh-tavern-sandbox/status',
