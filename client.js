@@ -13,10 +13,53 @@ window.__ModuleLoader__.load({
     const EMPTY_ENTITY = { id: '', baseRev: null, entityType: 'person', name: '', aliases: '', note: '' }
     const EMPTY_FACT = { id: '', baseRev: null, title: '', text: '', entityRefs: [], validFrom: '', validTo: '', note: '' }
     const EMPTY_PROFILE = { id: '', baseRev: null, entityId: '', category: '倾向', text: '' }
+    const CALL_ARGS_GUARD = 200 * 1024
+    const DRAFT_CHUNK_CHARS = 32 * 1024
 
     const call = (ui, path, args) => ui.callHost(`${PLUGIN}/${path}`, args)
+    const readStore = async (ui, gameId) => {
+      const first = await call(ui, 'read', { gameId })
+      if (first?.store) return first
+      if (typeof first?.pageToken !== 'string' || !first.pageToken) throw new Error('宿主返回的读取结果无效')
+      const chunks = []
+      let offset = 0
+      try {
+        while (offset < first.length) {
+          const part = await call(ui, 'read-chunk', { gameId, pageToken: first.pageToken, offset })
+          if (typeof part?.chunk !== 'string' || !part.chunk.length) throw new Error('读取分页数据不完整')
+          chunks.push(part.chunk)
+          offset = Number.isFinite(Number(part.nextOffset)) ? Number(part.nextOffset) : offset + part.chunk.length
+        }
+      } finally {
+        try { await call(ui, 'read-end', { gameId, pageToken: first.pageToken }) } catch { /* ignore */ }
+      }
+      let store
+      try {
+        store = JSON.parse(chunks.join(''))
+      } catch {
+        throw new Error('读取分页数据无法解析')
+      }
+      return { store, meta: first.meta }
+    }
+    const callWrite = async (ui, path, args) => {
+      if (JSON.stringify(args).length <= CALL_ARGS_GUARD) return call(ui, path, args)
+      const gameId = args?.gameId
+      const started = await call(ui, 'draft-begin', { gameId })
+      const draftId = started?.draftId
+      if (typeof draftId !== 'string' || !draftId) throw new Error('宿主未返回草稿 ID')
+      try {
+        const staged = JSON.stringify({ action: path, args })
+        for (let offset = 0; offset < staged.length; offset += DRAFT_CHUNK_CHARS) {
+          await call(ui, 'draft-chunk', { gameId, draftId, chunk: staged.slice(offset, offset + DRAFT_CHUNK_CHARS) })
+        }
+        return await call(ui, 'draft-commit', { gameId, draftId })
+      } catch (failure) {
+        try { await call(ui, 'draft-cancel', { gameId, draftId }) } catch { /* ignore */ }
+        throw failure
+      }
+    }
     const errorText = error => String(error?.message || error || '未知错误')
-    const splitList = value => String(value || '').split(/[,，\n]/).map(item => item.trim()).filter(Boolean)
+    const splitList = value => String(value || '').split(/[,，、\n]/).map(item => item.trim()).filter(Boolean)
     const joinList = values => (Array.isArray(values) ? values.join('、') : '')
     const kindLabel = kind => kind === 'entity' ? '实体' : kind === 'fact' ? '世界事实／设定' : '人物档案'
     const actionLabel = action => ({ add: '新增', edit: '修改', retire: '删除', restore: '恢复' }[action] || action)
@@ -129,6 +172,7 @@ window.__ModuleLoader__.load({
       const [profileDraft, setProfileDraft] = React.useState(null)
       const [debug, setDebug] = React.useState(null)
       const [debugLoading, setDebugLoading] = React.useState(false)
+      const busyRef = React.useRef(false)
 
       React.useEffect(() => {
         let alive = true
@@ -148,7 +192,7 @@ window.__ModuleLoader__.load({
             if (!alive) return
             setStatus(nextStatus)
             if (!nextStatus?.ok) return
-            const result = await call(ui, 'read', { gameId })
+            const result = await readStore(ui, gameId)
             if (!alive) return
             setStore(result.store)
             setMeta(result.meta)
@@ -162,19 +206,27 @@ window.__ModuleLoader__.load({
       }, [gameId, ui, refreshToken])
 
       const runWrite = async (path, args, message) => {
+        if (busyRef.current) return null
+        busyRef.current = true
         setBusy(true)
         setError('')
         setNotice('')
         try {
-          const result = await call(ui, path, args)
-          if (result?.store) setStore(result.store)
-          if (result?.meta) setMeta(result.meta)
+          const result = await callWrite(ui, path, args)
           setNotice(message)
+          try {
+            const fresh = await readStore(ui, gameId)
+            if (fresh?.store) setStore(fresh.store)
+            if (fresh?.meta) setMeta(fresh.meta)
+          } catch (refreshFailure) {
+            setError(`保存已成功，但刷新读取失败：${errorText(refreshFailure)}`)
+          }
           return result
         } catch (failure) {
           setError(errorText(failure))
           return null
         } finally {
+          busyRef.current = false
           setBusy(false)
         }
       }
@@ -197,11 +249,15 @@ window.__ModuleLoader__.load({
       }, [tab, gameId, status?.ok])
 
       const records = store?.manual?.records || {}
-      const allVersions = version => Array.isArray(version?.versions) ? version.versions : []
+      const allVersions = version => Array.isArray(version?.versions)
+        ? version.versions.filter(item => item && typeof item === 'object')
+        : []
       const active = []
       for (const [id, record] of Object.entries(records)) {
         const version = allVersions(record).find(item => item.rev === record.activeRev)
-        if (version) active.push({ id, ...version, activeRev: record.activeRev, record })
+        if (version && version.data && typeof version.data === 'object') {
+          active.push({ id, ...version, activeRev: record.activeRev, record })
+        }
       }
       const activeEntities = active.filter(item => item.kind === 'entity')
       const facts = active.filter(item => item.kind === 'fact')
@@ -210,7 +266,7 @@ window.__ModuleLoader__.load({
 
       const entityName = id => {
         const current = activeEntities.find(item => item.id === id)
-        if (current) return current.data.name
+        if (current) return current.data?.name || id || '（未关联）'
         const record = records[id]
         const last = allVersions(record).at(-1)
         return last?.data?.name || id || '（未关联）'
@@ -273,8 +329,8 @@ window.__ModuleLoader__.load({
         if (profileDraft?.id === row.id) setProfileDraft(null)
       }
 
-      const restore = async (id, rev) => {
-        const result = await runWrite('restore', { gameId, id, rev }, '已恢复到所选版本')
+      const restore = async (id, rev, baseRev) => {
+        const result = await runWrite('restore', { gameId, id, rev, baseRev }, '已恢复到所选版本')
         if (result) {
           if (entityDraft?.id === id) setEntityDraft(null)
           if (factDraft?.id === id) setFactDraft(null)
@@ -297,7 +353,7 @@ window.__ModuleLoader__.load({
         ? facts.map(row => h('div', { className: 'sbs-card', key: row.id },
           h('div', { className: 'sbs-card-title' }, row.data.title),
           h('div', { className: 'sbs-text' }, row.data.text),
-          h('div', { className: 'sbs-muted' }, `${row.data.entityRefs.length ? `关联实体：${row.data.entityRefs.map(entityName).join('、')}` : '未关联实体（只保存，不自动召回）'} · 来源：人工录入／场外设定${row.data.validFrom || row.data.validTo ? ` · 有效：${row.data.validFrom || '—'}～${row.data.validTo || '—'}` : ''}${row.data.note ? ` · 备注：${row.data.note}` : ''}`),
+          h('div', { className: 'sbs-muted' }, `${Array.isArray(row.data.entityRefs) && row.data.entityRefs.length ? `关联实体：${row.data.entityRefs.map(entityName).join('、')}` : '未关联实体（只保存，不自动召回）'} · 来源：人工录入／场外设定${row.data.validFrom || row.data.validTo ? ` · 有效：${row.data.validFrom || '—'}～${row.data.validTo || '—'}` : ''}${row.data.note ? ` · 备注：${row.data.note}` : ''}`),
           h('div', { className: 'sbs-actions' },
             h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => editFact(row) }, '编辑'),
             h('button', { type: 'button', className: 'sbs-btn sbs-btn-danger', disabled: busy, onClick: () => retire(row) }, '删除'))))
@@ -331,7 +387,7 @@ window.__ModuleLoader__.load({
             versions.map(version => h('div', { className: 'sbs-version', key: version.rev },
               h('div', { className: 'sbs-muted' }, `v${version.rev} · ${version.createdAt}${record.activeRev === version.rev ? ' · 当前版本' : ''}`),
               h('div', { className: 'sbs-text' }, version.data?.text || (version.kind === 'entity' ? `${TYPE_LABEL[version.data?.entityType] || version.data?.entityType} · ${version.data?.name || ''}` : '')),
-              record.activeRev === version.rev ? null : h('div', { className: 'sbs-actions' }, h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => restore(id, version.rev) }, '恢复此版本')))))
+              record.activeRev === version.rev ? null : h('div', { className: 'sbs-actions' }, h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => restore(id, version.rev, record.activeRev) }, '恢复此版本')))))
         })
         : h('div', { className: 'sbs-empty' }, '没有历史记录。')
 
@@ -345,6 +401,7 @@ window.__ModuleLoader__.load({
           h('h2', null, '沙盒记忆'),
           h('div', { className: 'sbs-toolbar' }, h('button', { type: 'button', className: 'sbs-btn', disabled: loading || busy, onClick: () => setRefreshToken(value => value + 1) }, '刷新'))),
         h('div', { className: 'sbs-muted' }, '首版只管理人工录入的实体、世界事实／设定和人物档案慢变量；普通聊天不会写入。'),
+        h('div', { className: 'sbs-muted' }, '使用 SillyTavern 兼容请求模式时，轮次注入不会生效；这不是插件错误。'),
         error ? h('div', { className: 'sbs-error' }, error) : null,
         notice ? h('div', { className: 'sbs-notice' }, notice) : null,
         loading ? h('div', { className: 'sbs-empty' }, '读取中…') : null,
@@ -375,7 +432,7 @@ window.__ModuleLoader__.load({
               h('details', { className: 'sbs-details' },
                 h('summary', null, '操作历史'),
                 operations.length
-                  ? operations.map(operation => h('div', { className: 'sbs-muted', key: operation.seq }, `#${operation.seq} · ${operation.at} · ${actionLabel(operation.action)} · ${operation.targetId}${operation.toRev == null ? '' : ` → v${operation.toRev}`}`))
+                  ? operations.map(operation => h('div', { className: 'sbs-muted', key: operation.seq }, `#${operation.seq} · ${operation.at} · ${actionLabel(operation.action)} · ${operation.targetId} · ${operation.fromRev == null ? '—' : `v${operation.fromRev}`} → ${operation.toRev == null ? '—' : `v${operation.toRev}`}`))
                   : h('div', { className: 'sbs-empty' }, '暂无操作记录。'))) : null,
             tab === 'debug' ? h('div', { className: 'sbs-panel' },
               h('div', { className: 'sbs-actions' }, h('button', { type: 'button', className: 'sbs-btn', disabled: debugLoading, onClick: loadDebug }, debugLoading ? '读取中…' : '刷新最近一次召回')),
@@ -389,13 +446,19 @@ window.__ModuleLoader__.load({
       inject: ['tavernUi'],
       apply(ctx) {
         const ui = ctx?.tavernUi
-        if (!ui || Number(ui.apiVersion) < 2) return
-        if (typeof ui.registerPanel !== 'function') return
+        if (!ui || typeof ui.registerPanel !== 'function') return
+        const supported = Number(ui.apiVersion) >= 2 && typeof ui.callHost === 'function'
         try {
           ui.registerPanel({
             id: 'sandbox-memory',
             title: '沙盒记忆',
-            render: ({ gameId }) => h(Panel, { ui, gameId }),
+            render: ({ gameId }) => supported
+              ? h(Panel, { ui, gameId })
+              : h('div', { className: 'sbs-panel' },
+                h('style', null, CSS),
+                h('div', { className: 'sbs-card' },
+                  h('div', { className: 'sbs-card-title' }, '当前宿主缺少接口，沙盒记忆暂不可用'),
+                  h('div', { className: 'sbs-muted' }, '需要 DSH Tavern 的侧栏面板与宿主调用接口（tavernUi 第 2 版）；正文生成仍可继续。'))),
           })
         } catch (error) {
           try { console.warn('[dsh-tavern-sandbox] 注册面板失败:', error?.message || error) } catch { /* ignore */ }

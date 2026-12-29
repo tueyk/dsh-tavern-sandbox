@@ -1,0 +1,53 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import vm from 'node:vm'
+
+function loadClient() {
+  const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+  let spec = null
+  const window = { __ModuleLoader__: { load(value) { spec = value } } }
+  vm.runInNewContext(source, { window, console })
+  assert.equal(spec?.id, 'dsh-tavern-sandbox')
+  const React = { createElement: (type, props, ...children) => ({ type, props, children }) }
+  const plugin = spec.factory(name => {
+    assert.equal(name, 'react')
+    return React
+  })
+  return { plugin, source }
+}
+
+test('浏览器入口加载并注册沙盒记忆面板，带兼容模式提示', () => {
+  const { plugin, source } = loadClient()
+  assert.equal(plugin.name, 'dsh-tavern-sandbox')
+  assert.deepEqual([...plugin.inject], ['tavernUi'])
+  let registered = null
+  plugin.apply({
+    tavernUi: {
+      apiVersion: 2,
+      callHost: async () => null,
+      registerPanel: input => { registered = input },
+    },
+  })
+  assert.equal(registered?.id, 'sandbox-memory')
+  assert.equal(registered?.title, '沙盒记忆')
+  const element = registered.render({ gameId: 'game-a' })
+  assert.equal(typeof element.type, 'function')
+  assert.match(source, /SillyTavern 兼容请求模式/)
+  assert.match(source, /split\(\/\[[^\]]*、[^\]]*\]\//)
+})
+
+test('宿主接口版本不足时仍注册面板并显示阻塞', () => {
+  const { plugin } = loadClient()
+  let registered = null
+  plugin.apply({
+    tavernUi: {
+      apiVersion: 1,
+      registerPanel: input => { registered = input },
+    },
+  })
+  assert.equal(registered?.id, 'sandbox-memory')
+  const text = JSON.stringify(registered.render({ gameId: 'game-a' }))
+  assert.match(text, /缺少接口/)
+  assert.match(text, /暂不可用/)
+})

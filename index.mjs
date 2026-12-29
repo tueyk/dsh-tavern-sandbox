@@ -26,13 +26,19 @@ export function apply(ctx) {
   }
 
   registerHandle('status', async () => service.hostStatus())
-  registerHandle('read', async args => service.read(args))
+  registerHandle('read', async args => service.readTransport(args))
+  registerHandle('read-chunk', async args => service.readChunk(args))
+  registerHandle('read-end', async args => service.readEnd(args))
   registerHandle('save-entity', async args => service.saveEntity(args))
   registerHandle('save-fact', async args => service.saveFact(args))
   registerHandle('save-profile', async args => service.saveProfile(args))
   registerHandle('retire', async args => service.retire(args))
   registerHandle('restore', async args => service.restore(args))
   registerHandle('recall-debug', async args => service.recallDebug(args))
+  registerHandle('draft-begin', async args => service.beginWrite(args))
+  registerHandle('draft-chunk', async args => service.appendWrite(args))
+  registerHandle('draft-commit', async args => service.commitWrite(args))
+  registerHandle('draft-cancel', async args => service.cancelWrite(args))
 
   if (service.hostStatus().ok && typeof tavern.turnSection === 'function') {
     try {

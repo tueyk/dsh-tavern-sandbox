@@ -1,5 +1,6 @@
 {
   "name": "dsh-tavern-sandbox",
+  "displayName": "沙盒系统",
   "version": "0.0.0-dev.0",
   "private": true,
   "type": "module",
