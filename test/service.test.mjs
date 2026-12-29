@@ -30,12 +30,25 @@ test('按对局读写人工条目，数据只在各自对局可见', async () =>
   })
   assert.equal(saved.id.startsWith('fact_'), true)
   assert.equal(saved.revision, 1)
-  assert.equal(saved.meta.maxBytes, 256 * 1024)
+  assert.equal(typeof saved.meta.bytes, 'number')
 
   const a = await service.read({ gameId: 'game-a' })
   assert.equal(a.store.manual.records[saved.id].versions[0].data.title, '北门')
   const b = await service.read({ gameId: 'game-b' })
   assert.deepEqual(b.store.manual.records, {})
+})
+
+test('整局数据不套 256 KB 上限', async () => {
+  const { host } = fakeHost()
+  const service = createMemoryService(host)
+  const text = 'x'.repeat(300 * 1024)
+  const saved = await service.saveFact({
+    gameId: 'game-big',
+    data: { title: '大文本', text, keys: ['大文本'] },
+  })
+  assert.ok(saved.meta.bytes > 256 * 1024)
+  const read = await service.read({ gameId: 'game-big' })
+  assert.equal(read.store.manual.records[saved.id].versions[0].data.text.length, text.length)
 })
 
 test('人工修改、删除、恢复走同一版本链', async () => {

@@ -333,7 +333,7 @@ window.__ModuleLoader__.load({
         status?.ok && !loading
           ? h(React.Fragment, null,
             h('div', { className: 'sbs-tabs' }, tabButton('facts', '世界事实／设定'), tabButton('profiles', '人物档案'), tabButton('history', '历史与回滚'), tabButton('debug', '召回调试')),
-            meta ? h('div', { className: 'sbs-muted' }, `整局数据 ${meta.bytes} / ${meta.maxBytes} 字节 · 召回预算 ${meta.recallBudget} 字`) : null,
+            meta ? h('div', { className: 'sbs-muted' }, `整局数据 ${meta.bytes} 字节 · 召回预算 ${meta.recallBudget} 字`) : null,
             tab === 'facts' ? h('div', { className: 'sbs-panel' },
               h('div', { className: 'sbs-toolbar' }, h('button', { type: 'button', className: 'sbs-btn sbs-btn-primary', disabled: busy, onClick: () => setFactDraft({ ...EMPTY_FACT }) }, '新增世界事实／设定')),
               factDraft ? h(FactForm, { draft: factDraft, setDraft: setFactDraft, onSubmit: saveFact, onCancel: () => setFactDraft(null), busy }) : null,

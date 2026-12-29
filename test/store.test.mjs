@@ -1,7 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  MAX_GAME_BYTES,
   addRecord,
   byteLength,
   collectActiveRecords,
@@ -78,9 +77,8 @@ test('字段校验与去重', () => {
   })
 })
 
-test('整局数据结构与字节上限', () => {
+test('整局数据结构与字节统计', () => {
   assert.equal(normalizeStore(null).schema, 'dsh-tavern-sandbox/game@1')
   assert.throws(() => normalizeStore({ schema: 'other' }), error => error.code === 'INVALID_STORE')
-  assert.ok(byteLength({ text: '一'.repeat(Math.floor(MAX_GAME_BYTES / 3) - 100) }) < MAX_GAME_BYTES)
-  assert.ok(byteLength({ text: 'x'.repeat(MAX_GAME_BYTES + 1) }) > MAX_GAME_BYTES)
+  assert.ok(byteLength({ text: 'x'.repeat(300 * 1024) }) > 256 * 1024)
 })
