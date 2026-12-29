@@ -71,7 +71,7 @@ window.__ModuleLoader__.load({
           h(FormField, { label: '故事内起（可空）' }, h('input', { className: 'sbs-input', value: draft.validFrom, onChange: event => set('validFrom', event.target.value) })),
           h(FormField, { label: '故事内止（可空）' }, h('input', { className: 'sbs-input', value: draft.validTo, onChange: event => set('validTo', event.target.value) }))),
         h(FormField, { label: '备注（可空）' }, h('input', { className: 'sbs-input', value: draft.note, onChange: event => set('note', event.target.value) })),
-        h('label', { className: 'sbs-field sbs-check' }, h('input', { type: 'checkbox', checked: Boolean(draft.constant), onChange: event => set('constant', event.target.checked) }), '常驻（每次召回都带上）'),
+        h('label', { className: 'sbs-field sbs-check' }, h('input', { type: 'checkbox', checked: Boolean(draft.constant), onChange: event => set('constant', event.target.checked) }), '常驻（每轮优先带上）'),
         h('div', { className: 'sbs-actions' },
           h('button', { type: 'submit', className: 'sbs-btn sbs-btn-primary', disabled: busy }, busy ? '保存中…' : '保存'),
           h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: onCancel }, '取消')))
@@ -87,7 +87,7 @@ window.__ModuleLoader__.load({
         h(FormField, { label: '类别' }, h('select', { className: 'sbs-select', value: draft.category, onChange: event => set('category', event.target.value) }, CATEGORIES.map(category => h('option', { key: category, value: category }, category)))),
         h(FormField, { label: '内容' }, h('textarea', { className: 'sbs-textarea', value: draft.text, required: true, onChange: event => set('text', event.target.value) })),
         h(FormField, { label: '补充关键词（逗号或换行分隔）' }, h('input', { className: 'sbs-input', value: draft.keys, onChange: event => set('keys', event.target.value) })),
-        h('label', { className: 'sbs-field sbs-check' }, h('input', { type: 'checkbox', checked: Boolean(draft.constant), onChange: event => set('constant', event.target.checked) }), '常驻（每次召回都带上）'),
+        h('label', { className: 'sbs-field sbs-check' }, h('input', { type: 'checkbox', checked: Boolean(draft.constant), onChange: event => set('constant', event.target.checked) }), '常驻（每轮优先带上）'),
         h('div', { className: 'sbs-actions' },
           h('button', { type: 'submit', className: 'sbs-btn sbs-btn-primary', disabled: busy }, busy ? '保存中…' : '保存'),
           h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: onCancel }, '取消')))
