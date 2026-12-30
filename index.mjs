@@ -161,6 +161,7 @@ export function apply(ctx) {
     try {
       tavern.turnSection({
         name: 'sandbox-memory',
+        writingReference: true,
         text: async args => service.recallText(args),
       })
     } catch (error) {
