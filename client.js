@@ -482,6 +482,9 @@ window.__ModuleLoader__.load({
       const [wbActive, setWbActive] = React.useState([])
       const [wbActiveLoading, setWbActiveLoading] = React.useState(false)
       const [wbActiveRefresh, setWbActiveRefresh] = React.useState(0)
+      const [wbQuality, setWbQuality] = React.useState(null)
+      const [wbQualityLoading, setWbQualityLoading] = React.useState(false)
+      const [wbQualityBusy, setWbQualityBusy] = React.useState(false)
       const busyRef = React.useRef(false)
 
       React.useEffect(() => {
@@ -536,6 +539,7 @@ window.__ModuleLoader__.load({
         setWbView(null)
         setWbParse(null)
         setWbActive([])
+        setWbQuality(null)
       }, [gameId, ui])
 
       React.useEffect(() => {
@@ -549,6 +553,8 @@ window.__ModuleLoader__.load({
         setBusy(true)
         setError('')
         setNotice('')
+        const qualityId = wbQuality?.id
+        const repairAction = wbDraft.repair?.kind === 'missing'
         try {
           const result = await callWrite(ui, path, args)
           setNotice(message)
@@ -835,6 +841,110 @@ window.__ModuleLoader__.load({
         }
       }
 
+      const checkWorldbookQuality = async target => {
+        if (!target?.id || wbQualityLoading) return
+        setWbQualityLoading(true)
+        setError('')
+        try {
+          const args = { gameId, id: target.id }
+          if (target.rev !== undefined && target.rev !== null) args.rev = target.rev
+          setWbQuality(await callLarge(ui, 'worldbook-quality', args, gameId))
+        } catch (failure) {
+          setError(errorText(failure))
+        } finally {
+          setWbQualityLoading(false)
+        }
+      }
+
+      const startWorldbookMissingRepair = async quality => {
+        const parseRunning = wbParse?.status === 'running' && wbDraft && wbParse.draftId === wbDraft.draftId
+        if (busyRef.current || parseRunning || !quality) return
+        busyRef.current = true
+        setBusy(true)
+        setError('')
+        setNotice('')
+        let prepared = null
+        try {
+          prepared = await callLarge(ui, 'worldbook-prepare-missing', { gameId, id: quality.id, rev: quality.rev }, gameId)
+          const started = await requestWorldbookParse(prepared)
+          setWbDraft(prepared)
+          setWbPreview(null)
+          setWbEditing(null)
+          setWbView(null)
+          setWbParse(started)
+          setNotice(`已读取《${prepared.name || quality.name}》缺失条目 ${prepared.book?.entries?.length ?? 0} 条，正在补解析…`)
+        } catch (failure) {
+          const message = errorText(failure)
+          if (prepared) {
+            setWbDraft(prepared)
+            setWbPreview(null)
+            setWbEditing(null)
+            setWbView(null)
+            setWbParse({
+              draftId: prepared.draftId, status: 'failed',
+              batchesDone: 0, batchesTotal: 0, entriesDone: 0, entriesTotal: 0,
+              error: message, errorCode: '',
+            })
+            setNotice('')
+          } else {
+            setError(message)
+          }
+        } finally {
+          busyRef.current = false
+          setBusy(false)
+        }
+      }
+
+      const reclassifyWorldbookBaseFacts = async () => {
+        if (busyRef.current || wbQualityBusy || !wbQuality) return
+        const count = wbQuality.characterBaseFacts?.length || 0
+        if (!count) return
+        if (typeof window.confirm === 'function'
+          && !window.confirm(`将 ${count} 条以人物为主体的世界基础设定移入世界事实，生成新版本？原版本会保留。`)) return
+        busyRef.current = true
+        setBusy(true)
+        setWbQualityBusy(true)
+        setError('')
+        setNotice('')
+        try {
+          const result = await callWrite(ui, 'worldbook-repair-reclassify', { gameId, id: wbQuality.id, rev: wbQuality.rev })
+          setNotice(`已将 ${result.changed} 条人物基础设定移到世界事实，生成 v${result.rev}`)
+          await loadWorldbookBaselines()
+          setWbActiveRefresh(value => value + 1)
+          await checkWorldbookQuality({ id: wbQuality.id })
+        } catch (failure) {
+          setError(errorText(failure))
+        } finally {
+          busyRef.current = false
+          setBusy(false)
+          setWbQualityBusy(false)
+        }
+      }
+
+      const mergeWorldbookDuplicates = async () => {
+        if (busyRef.current || wbQualityBusy || !wbQuality) return
+        if (typeof window.confirm === 'function'
+          && !window.confirm('合并当前版本中同名的重复事实、事件和预设节点，并合并来源，生成新版本？原版本会保留。')) return
+        busyRef.current = true
+        setBusy(true)
+        setWbQualityBusy(true)
+        setError('')
+        setNotice('')
+        try {
+          const result = await callWrite(ui, 'worldbook-repair-dedupe', { gameId, id: wbQuality.id, rev: wbQuality.rev })
+          setNotice(`已合并重复项，生成 v${result.rev}`)
+          await loadWorldbookBaselines()
+          setWbActiveRefresh(value => value + 1)
+          await checkWorldbookQuality({ id: wbQuality.id })
+        } catch (failure) {
+          setError(errorText(failure))
+        } finally {
+          busyRef.current = false
+          setBusy(false)
+          setWbQualityBusy(false)
+        }
+      }
+
       const parseWorldbookDraft = async () => {
         if (busyRef.current || !wbDraft) return
         if (wbParse?.status === 'running' && wbParse.draftId === wbDraft.draftId) return
@@ -890,13 +1000,14 @@ window.__ModuleLoader__.load({
             draftId: wbDraft.draftId,
             preview: { parsed: wbPreview.parsed },
           })
-          setNotice(`世界书已导入：${result.name || wbDraft.name} v${result.rev}（未解析 ${result.unresolved ?? 0} 条，存疑 ${result.uncertain ?? 0} 条）`)
+          setNotice(`${repairAction ? '补解析已合并' : '世界书已导入'}：${result.name || wbDraft.name} v${result.rev}（未解析 ${result.unresolved ?? 0} 条，存疑 ${result.uncertain ?? 0} 条）`)
           setWbDraft(null)
           setWbPreview(null)
           setWbEditing(null)
           setWbParse(null)
           await loadWorldbookBaselines()
           setWbActiveRefresh(value => value + 1)
+          if (qualityId) await checkWorldbookQuality({ id: qualityId })
         } catch (failure) {
           setError(errorText(failure))
         } finally {
@@ -912,11 +1023,13 @@ window.__ModuleLoader__.load({
         busyRef.current = true
         setBusy(true)
         setError('')
+        const qualityId = wbQuality?.id
         try {
           await call(ui, 'worldbook-restore', { gameId, id: baseline.id, rev })
           setNotice(`《${baseline.name}》已回到 v${rev}`)
           await loadWorldbookBaselines()
           setWbActiveRefresh(value => value + 1)
+          if (qualityId) await checkWorldbookQuality({ id: qualityId })
         } catch (failure) {
           setError(errorText(failure))
         } finally {
@@ -1633,6 +1746,73 @@ window.__ModuleLoader__.load({
             resetKey: wbActiveKey,
             emptyText: wbActive.length ? (emptyText || '暂无') : '还没有已确认导入的世界书。',
           }))
+      const renderWorldbookQuality = () => {
+        if (!wbQuality) return wbQualityLoading
+          ? h('div', { className: 'sbs-card' }, h('div', { className: 'sbs-muted' }, '正在检查世界书质量…'))
+          : null
+        const missing = Array.isArray(wbQuality.missingEntries) ? wbQuality.missingEntries : []
+        const unresolved = Array.isArray(wbQuality.unresolved) ? wbQuality.unresolved : []
+        const characterBase = Array.isArray(wbQuality.characterBaseFacts) ? wbQuality.characterBaseFacts : []
+        const groups = [
+          ...(wbQuality.duplicateGroups?.facts || []).map(group => ({ ...group, kind: 'fact' })),
+          ...(wbQuality.duplicateGroups?.events || []).map(group => ({ ...group, kind: 'event' })),
+          ...(wbQuality.duplicateGroups?.presets || []).map(group => ({ ...group, kind: 'presetNode' })),
+        ]
+        const kindLabel = kind => kind === 'event' ? '事件' : kind === 'presetNode' ? '预设节点' : '事实'
+        const busyQuality = wbQualityLoading || wbQualityBusy
+        return h('div', { className: 'sbs-card' },
+          h('div', { className: 'sbs-card-title' }, `质量检查：${wbQuality.name} v${wbQuality.rev}`),
+          h('div', { className: 'sbs-muted' }, `漏解析条目 ${missing.length} · 未解析 ${unresolved.length} · 可疑人物基础设定 ${characterBase.length} · 重复项 ${groups.length} 组`),
+          h('div', { className: 'sbs-actions' },
+            h('button', { type: 'button', className: 'sbs-btn', disabled: busyQuality, onClick: () => checkWorldbookQuality({ id: wbQuality.id }) }, wbQualityLoading ? '检查中…' : '刷新检查'),
+            missing.length ? h('button', { type: 'button', className: 'sbs-btn sbs-btn-primary', disabled: busy || wbQualityBusy, onClick: () => startWorldbookMissingRepair(wbQuality) }, '补解析缺失条目') : null,
+            characterBase.length ? h('button', { type: 'button', className: 'sbs-btn', disabled: busy || wbQualityBusy, onClick: reclassifyWorldbookBaseFacts }, '人物基础设定移入事实') : null,
+            groups.length ? h('button', { type: 'button', className: 'sbs-btn', disabled: busy || wbQualityBusy, onClick: mergeWorldbookDuplicates }, '合并同名重复项') : null),
+          h('details', { className: 'sbs-details' },
+            h('summary', null, `漏解析条目（${missing.length}）`),
+            h(PagedList, {
+              items: missing,
+              resetKey: `${wbQuality.id}:${wbQuality.rev}:missing`,
+              emptyText: '没有漏解析的启用内容条目。',
+              renderItem: item => h('div', { className: 'sbs-subitem', key: item.ref },
+                `${item.title} · ${item.ref} · ${item.chars} 字`),
+            })),
+          h('details', { className: 'sbs-details' },
+            h('summary', null, `未解析报告（${unresolved.length}）`),
+            h(PagedList, {
+              items: unresolved,
+              resetKey: `${wbQuality.id}:${wbQuality.rev}:unresolved`,
+              emptyText: '没有未解析记录；旧版本可能未保留原始未解析清单。',
+              renderItem: (item, index) => h('div', { className: 'sbs-subitem', key: `unresolved-${index}` },
+                h('div', null, item?.reason || item?.text || '未解析记录'),
+                item?.text ? h('div', { className: 'sbs-muted' }, item.text) : null,
+                h('div', { className: 'sbs-muted' }, `来源：${Array.isArray(item?.sources) && item.sources.length ? item.sources.join('、') : '—'}`)),
+            })),
+          h('details', { className: 'sbs-details' },
+            h('summary', null, `可疑人物基础设定（${characterBase.length}）`),
+            h('div', { className: 'sbs-muted' }, '以单个人物为主体的世界基础设定；可移到世界事实，内容不变。'),
+            h(PagedList, {
+              items: characterBase,
+              resetKey: `${wbQuality.id}:${wbQuality.rev}:base`,
+              emptyText: '没有可疑的人物基础设定。',
+              renderItem: item => h('div', { className: 'sbs-subitem', key: item.id },
+                h('div', null, `${item.title} · ${item.id}`),
+                h('div', { className: 'sbs-text' }, item.text || ''),
+                h('div', { className: 'sbs-muted' }, `关联：${Array.isArray(item.entityRefs) && item.entityRefs.length ? item.entityRefs.join('、') : '—'} · 来源：${Array.isArray(item.sources) && item.sources.length ? item.sources.join('、') : '—'}`)),
+            })),
+          h('details', { className: 'sbs-details' },
+            h('summary', null, `重复项（${groups.length} 组）`),
+            h(PagedList, {
+              items: groups,
+              resetKey: `${wbQuality.id}:${wbQuality.rev}:dupes`,
+              emptyText: '没有同名重复项。',
+              renderItem: (group, index) => h('details', { className: 'sbs-entry', key: `${group.kind}-${group.title}-${index}` },
+                h('summary', null, `${kindLabel(group.kind)} · ${group.title} · ${group.count ?? group.items?.length ?? 0} 条`),
+                h('div', { className: 'sbs-entry-body' },
+                  (group.items || []).map((item, itemIndex) => h('div', { className: 'sbs-muted', key: `${item.id || 'item'}-${itemIndex}` },
+                    `${item.id || '—'} · ${item.occurredAt || item.trigger || ''}${item.timeAnchor ? ` · 锚点：${item.timeAnchor}` : ''} · 来源：${Array.isArray(item.sources) && item.sources.length ? item.sources.join('、') : '—'}`)))),
+            })))
+      }
       const wbParseState = wbDraft && wbParse && wbParse.draftId === wbDraft.draftId ? wbParse : null
       const wbParsing = wbParseState?.status === 'running'
       const wbParsePercent = wbParseState && wbParseState.batchesTotal > 0
@@ -1868,9 +2048,10 @@ window.__ModuleLoader__.load({
                       h('div', { className: 'sbs-actions' },
                         h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => viewWorldbookBaseline(baseline, version.rev) }, '查看'),
                         baseline.activeRev === version.rev
-                          ? null
+                          ? h('button', { type: 'button', className: 'sbs-btn', disabled: busy || wbQualityLoading, onClick: () => checkWorldbookQuality({ id: baseline.id, name: baseline.name, rev: version.rev }) }, '检查问题')
                           : h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => restoreWorldbookBaseline(baseline, version.rev) }, '回退到此版本'))))))
                   : h('div', { className: 'sbs-empty' }, wbBaselinesLoading ? '读取中…' : '还没有导入过世界书。')),
+              renderWorldbookQuality(),
               wbView ? h('div', { className: 'sbs-card' },
                 h('div', { className: 'sbs-card-title' }, `世界书基线内容：${wbView.name} v${wbView.version?.rev}`),
                 h('div', { className: 'sbs-muted' }, `当前使用 v${wbView.activeRev} · 原条目 ${wbView.version?.book?.entries?.length ?? 0} 条 · 规则/机制 ${wbViewRules.length} 条`),

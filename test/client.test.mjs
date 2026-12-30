@@ -52,7 +52,7 @@ test('浏览器入口加载并注册沙盒记忆面板，带兼容模式提示�
   for (const route of ['export-memory', 'import-memory', 'list-backups', 'restore-backup', 'read-logs', 'report-error']) {
     assert.match(source, new RegExp(route))
   }
-  for (const label of ['世界书', '读取并解析', '解析导入', '确认导入', '世界书基线', '原条目', '解析预览', '回退到此版本', '规则/机制', '规则与机制', '设定', '注入下一轮', '正在解析', '解析完成', '解析失败', '解析并发数', '第一页', '上一页', '下一页', '最后一页', '跳转']) {
+  for (const label of ['世界书', '读取并解析', '解析导入', '确认导入', '世界书基线', '原条目', '解析预览', '回退到此版本', '规则/机制', '规则与机制', '设定', '注入下一轮', '正在解析', '解析完成', '解析失败', '解析并发数', '第一页', '上一页', '下一页', '最后一页', '跳转', '质量检查', '检查问题', '补解析缺失条目', '人物基础设定移入事实', '合并同名重复项']) {
     assert.match(source, new RegExp(label))
   }
   assert.match(source, /SBS_LIST_PAGE_SIZE = 30/)
@@ -67,6 +67,7 @@ test('浏览器入口加载并注册沙盒记忆面板，带兼容模式提示�
     'worldbook-parse-start', 'worldbook-parse-status', 'worldbook-parse-result', 'worldbook-commit',
     'worldbook-cancel', 'worldbook-list', 'worldbook-read', 'worldbook-restore', 'worldbook-inject-rule',
     'worldbook-settings', 'worldbook-save-settings', 'worldbook-active',
+    'worldbook-quality', 'worldbook-prepare-missing', 'worldbook-repair-reclassify', 'worldbook-repair-dedupe',
   ]) {
     assert.match(source, new RegExp(route))
   }

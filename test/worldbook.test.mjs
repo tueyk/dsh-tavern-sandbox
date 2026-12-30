@@ -30,6 +30,7 @@ import {
   fitPluginData,
   normalizePluginData,
 } from '../lib/logs.mjs'
+import { buildReportFromParsed } from '../lib/worldbook-quality.mjs'
 
 const AT = '2026-12-30T04:00:00.000Z'
 const clone = value => value == null ? value : JSON.parse(JSON.stringify(value))
@@ -1152,6 +1153,44 @@ function makeWorldbooks(name, source, title) {
   return worldbooks
 }
 
+function seededQualityPlugin() {
+  const plugin = createEmptyPluginData()
+  const book = {
+    name: '质量书',
+    source: EXTRA_SOURCE,
+    revision: 'r1',
+    globalEnabled: false,
+    entries: normalizeBookEntries([
+      entry(EXTRA_SOURCE, 'entry:0', '人物甲是人类。', { title: '人物甲' }),
+      entry(EXTRA_SOURCE, 'entry:1', '系统物价：一顿饭 2 铜盾。', { title: '物价' }),
+    ]),
+  }
+  const parsed = {
+    entities: [{ key: 'person:甲', entityType: 'person', name: '甲', aliases: [], note: '', sources: ['entry:0'], uncertain: false }],
+    facts: [
+      { id: 'fact_1', category: 'base', title: '甲基础信息', text: '甲是人类。', entityRefs: ['person:甲'], participants: [], sources: ['entry:0'], uncertain: false },
+      { id: 'fact_2', category: 'fact', title: '甲的身份', text: '短描述', entityRefs: ['person:甲'], participants: [], sources: ['entry:0'], uncertain: false },
+      { id: 'fact_3', category: 'fact', title: '甲的身份', text: '更完整的描述', entityRefs: ['person:甲'], participants: [], sources: ['entry:0'], uncertain: false },
+    ],
+    events: [
+      { id: 'event_1', title: '同一件事', text: '短事件', occurredAt: '圣光历1461年', participants: [], sources: ['entry:0'], uncertain: false },
+      { id: 'event_2', title: '同一件事', text: '更完整的事件', occurredAt: '圣光历1461年6月', participants: [], sources: ['entry:0'], uncertain: false },
+    ],
+    roleViews: [{ id: 'view_1', ownerRef: 'person:甲', about: '同一件事', awareness: '知道', targetKind: 'event', targetId: 'event_2', sources: ['entry:0'], uncertain: false }],
+    latentSettings: [],
+    presetNodes: [],
+  }
+  addWorldbookVersion(plugin.worldbooks, {
+    source: EXTRA_SOURCE,
+    name: '质量书',
+    book,
+    parsed,
+    report: buildReportFromParsed(parsed, [{ text: '原有未解析', reason: '坏候选', sources: ['entry:0'] }]),
+    at: AT,
+  })
+  return plugin
+}
+
 test('服务：worldbook-active 只读返回当前生效版本，不携带整本原文', async () => {
   const plugin = createEmptyPluginData()
   plugin.worldbooks = makeWorldbooks('书', EXTRA_SOURCE, '条目')
@@ -1164,6 +1203,97 @@ test('服务：worldbook-active 只读返回当前生效版本，不携带整本
   assert.ok(Array.isArray(active.baselines[0].parsed?.entities))
   assert.ok(Array.isArray(active.baselines[0].rules))
   assert.equal(active.baselines[0].book, undefined)
+})
+
+test('服务：质量检查可重分类人物基础设定、合并重复并保留未解析报告', async () => {
+  const setup = createWorldbookHost()
+  setup.pluginData.value = JSON.stringify(seededQualityPlugin())
+  const service = createMemoryService(setup.host, { getLlm: () => setup.llm })
+  const baselineId = sourceKeyOf(EXTRA_SOURCE)
+  const quality = await service.worldbookQuality({ gameId: 'game-a', id: baselineId })
+  assert.deepEqual(quality.missingEntries.map(item => item.ref), ['entry:1'])
+  assert.equal(quality.characterBaseFacts.length, 1)
+  assert.equal(quality.duplicateGroups.facts.length, 1)
+  assert.equal(quality.duplicateGroups.events.length, 1)
+  assert.equal(quality.unresolved.length, 1)
+
+  const reclassified = await service.worldbookRepairReclassify({ gameId: 'game-a', id: baselineId })
+  assert.equal(reclassified.changed, 1)
+  assert.equal(reclassified.rev, 2)
+  const afterClassify = await service.worldbookQuality({ gameId: 'game-a', id: baselineId })
+  assert.equal(afterClassify.characterBaseFacts.length, 0)
+  assert.equal(afterClassify.unresolved.length, 1)
+
+  const deduped = await service.worldbookRepairDedupe({ gameId: 'game-a', id: baselineId })
+  assert.equal(deduped.merged.facts, 1)
+  assert.equal(deduped.merged.events, 1)
+  assert.equal(deduped.rev, 3)
+  const afterDedupe = await service.worldbookQuality({ gameId: 'game-a', id: baselineId })
+  assert.equal(afterDedupe.duplicateGroups.facts.length, 0)
+  assert.equal(afterDedupe.duplicateGroups.events.length, 0)
+  assert.equal(afterDedupe.unresolved.length, 1)
+  const saved = JSON.parse(setup.pluginData.value).worldbooks.baselines[baselineId]
+  assert.equal(saved.activeRev, 3)
+  assert.equal(saved.versions.length, 3)
+  assert.equal(saved.versions[2].parsed.roleViews[0].targetId, 'event_1')
+})
+
+test('服务：补解析缺失条目在确认时合并进新版本并保留两边未解析报告', async () => {
+  const setup = createWorldbookHost()
+  setup.pluginData.value = JSON.stringify(seededQualityPlugin())
+  setup.llm.stream = async function* () {
+    yield {
+      type: 'text-delta',
+      text: JSON.stringify({
+        facts: [{ category: 'fact', title: '物价设定', text: '一顿饭 2 铜盾。', sources: ['entry:1'] }],
+      }),
+    }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  }
+  const service = createMemoryService(setup.host, { getLlm: () => setup.llm })
+  const baselineId = sourceKeyOf(EXTRA_SOURCE)
+  const prepared = await service.worldbookPrepareMissing({ gameId: 'game-a', id: baselineId })
+  assert.equal(prepared.book.entries.length, 1)
+  assert.equal(prepared.book.entries[0].ref, 'entry:1')
+  const parsedResult = await service.worldbookParse({ gameId: 'game-a', draftId: prepared.draftId })
+  const committed = await service.worldbookCommit({
+    gameId: 'game-a',
+    draftId: prepared.draftId,
+    preview: { parsed: parsedResult.parsed },
+  })
+  assert.equal(committed.rev, 2)
+  assert.equal(committed.unresolved, 1)
+  const saved = JSON.parse(setup.pluginData.value).worldbooks.baselines[baselineId]
+  assert.equal(saved.versions.length, 2)
+  assert.equal(saved.versions[1].report.unresolved.length, 1)
+  const facts = saved.versions[1].parsed.facts
+  assert.equal(facts.length, 4)
+  assert.equal(facts[3].title, '物价设定')
+  assert.equal(facts[3].id, 'fact_4')
+  assert.equal(saved.versions[1].book.entries.length, 2)
+  assert.equal(saved.versions[1].book.entries[0].ref, 'entry:0')
+})
+
+test('服务：确认导入保留解析阶段的未解析清单', async () => {
+  const setup = createWorldbookHost()
+  const service = createMemoryService(setup.host, {
+    getLlm: () => setup.llm,
+    generateWorldbookProposal: async () => ({
+      facts: [{ category: 'fact', title: '来源无效的事实', text: '不应落库', sources: ['entry:999'] }],
+    }),
+  })
+  const prepared = await service.worldbookPrepare({ gameId: 'game-a', source: EXTRA_SOURCE })
+  const parsed = await service.worldbookParse({ gameId: 'game-a', draftId: prepared.draftId })
+  assert.equal(parsed.report.unresolved.length, 1)
+  const committed = await service.worldbookCommit({
+    gameId: 'game-a',
+    draftId: prepared.draftId,
+    preview: { parsed: parsed.parsed },
+  })
+  assert.equal(committed.unresolved, 1)
+  const saved = JSON.parse(setup.pluginData.value).worldbooks.baselines[sourceKeyOf(EXTRA_SOURCE)]
+  assert.equal(saved.versions[0].report.unresolved.length, 1)
+  assert.match(saved.versions[0].report.unresolved[0].reason, /来源/)
 })
 
 test('服务：导出包含世界书基线，覆盖导入 v2 替换基线并先备份旧基线，v1 导入不动基线，删对话保留基线', async () => {
