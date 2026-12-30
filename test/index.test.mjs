@@ -103,6 +103,7 @@ test('宿主入口注册处理器与轮次注入，不注册 promptSection', () 
     'dsh-tavern-sandbox/save-rule',
     'dsh-tavern-sandbox/save-view',
     'dsh-tavern-sandbox/status',
+    'dsh-tavern-sandbox/worldbook-active',
     'dsh-tavern-sandbox/worldbook-cancel',
     'dsh-tavern-sandbox/worldbook-catalog',
     'dsh-tavern-sandbox/worldbook-commit',

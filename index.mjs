@@ -141,6 +141,7 @@ export function apply(ctx) {
   registerHandle('worldbook-settings', async args => service.worldbookSettings(args))
   registerHandle('worldbook-save-settings', async args => service.worldbookSaveSettings(args))
   registerHandle('worldbook-list', async args => service.worldbookList(args))
+  registerHandle('worldbook-active', async args => service.worldbookActive(args))
   registerHandle('worldbook-read', async args => service.worldbookRead(args))
   registerHandle('worldbook-restore', async args => service.worldbookRestore(args))
   registerHandle('worldbook-inject-rule', async args => service.worldbookInjectRule(args))

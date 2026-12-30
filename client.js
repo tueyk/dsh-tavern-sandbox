@@ -25,7 +25,7 @@ window.__ModuleLoader__.load({
     const DRAFT_CHUNK_CHARS = 32 * 1024
     const DEFAULT_WORLDBOOK_PARSE_CONCURRENCY = 2
     const MAX_WORLDBOOK_PARSE_CONCURRENCY = 8
-    const WB_ENTRY_PAGE_SIZE = 30
+    const SBS_LIST_PAGE_SIZE = 30
 
     const call = (ui, path, args) => ui.callHost(`${PLUGIN}/${path}`, args)
     const errorText = error => String(error?.message || error || '未知错误')
@@ -240,6 +240,54 @@ window.__ModuleLoader__.load({
         h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: onCancel }, '取消'))
     }
 
+    function PagedList({ items, renderItem, emptyText = '暂无', resetKey = '', pageSize = SBS_LIST_PAGE_SIZE }) {
+      const list = Array.isArray(items) ? items : []
+      const [page, setPage] = React.useState(1)
+      const [jump, setJump] = React.useState('')
+      const pageCount = Math.max(1, Math.ceil(list.length / pageSize))
+      const safePage = Math.min(Math.max(1, page), pageCount)
+      React.useEffect(() => {
+        setPage(1)
+        setJump('')
+      }, [resetKey])
+      if (!list.length) return h('div', { className: 'sbs-empty' }, emptyText)
+      const start = (safePage - 1) * pageSize
+      const rows = list.slice(start, start + pageSize).map((item, index) => renderItem(item, start + index))
+      if (pageCount <= 1) return h(React.Fragment, null, ...rows)
+      const goTo = value => {
+        const next = Number(value)
+        if (!Number.isInteger(next)) return
+        setPage(Math.min(pageCount, Math.max(1, next)))
+        setJump('')
+      }
+      return h('div', { className: 'sbs-paged' },
+        h('div', { className: 'sbs-pagination' },
+          h('div', { className: 'sbs-muted' }, `第 ${safePage}/${pageCount} 页 · 共 ${list.length} 条`),
+          h('div', { className: 'sbs-actions' },
+            h('button', { type: 'button', className: 'sbs-btn', disabled: safePage <= 1, onClick: () => goTo(1) }, '第一页'),
+            h('button', { type: 'button', className: 'sbs-btn', disabled: safePage <= 1, onClick: () => goTo(safePage - 1) }, '上一页'),
+            h('input', {
+              type: 'number',
+              className: 'sbs-input',
+              style: { width: '76px' },
+              min: 1,
+              max: pageCount,
+              value: jump,
+              placeholder: '页码',
+              'aria-label': '跳转页码',
+              onChange: event => setJump(event.target.value),
+              onKeyDown: event => {
+                if (event.key !== 'Enter' || !jump.trim()) return
+                event.preventDefault()
+                goTo(jump)
+              },
+            }),
+            h('button', { type: 'button', className: 'sbs-btn', disabled: !jump.trim(), onClick: () => goTo(jump) }, '跳转'),
+            h('button', { type: 'button', className: 'sbs-btn', disabled: safePage >= pageCount, onClick: () => goTo(safePage + 1) }, '下一页'),
+            h('button', { type: 'button', className: 'sbs-btn', disabled: safePage >= pageCount, onClick: () => goTo(pageCount) }, '最后一页'))),
+        rows)
+    }
+
     function ParticipantsEditor({ value, entities, onChange }) {
       const rows = Array.isArray(value) ? value : []
       const update = (index, key, next) => {
@@ -431,6 +479,9 @@ window.__ModuleLoader__.load({
       const [wbParseConcurrencySaving, setWbParseConcurrencySaving] = React.useState(false)
       const [wbEntryPage, setWbEntryPage] = React.useState(1)
       const [wbEntryPageJump, setWbEntryPageJump] = React.useState('')
+      const [wbActive, setWbActive] = React.useState([])
+      const [wbActiveLoading, setWbActiveLoading] = React.useState(false)
+      const [wbActiveRefresh, setWbActiveRefresh] = React.useState(0)
       const busyRef = React.useRef(false)
 
       React.useEffect(() => {
@@ -484,6 +535,7 @@ window.__ModuleLoader__.load({
         setWbEditing(null)
         setWbView(null)
         setWbParse(null)
+        setWbActive([])
       }, [gameId, ui])
 
       React.useEffect(() => {
@@ -637,6 +689,7 @@ window.__ModuleLoader__.load({
           setImportText('')
           await refreshMemory()
           await loadBackups()
+          setWbActiveRefresh(value => value + 1)
         } catch (failure) {
           setError(errorText(failure))
         } finally {
@@ -658,6 +711,7 @@ window.__ModuleLoader__.load({
           setNotice(`已从备份恢复：${result.records} 条记录、${result.versions} 个版本，当前代次 ${result.epoch}`)
           await refreshMemory()
           await loadBackups()
+          setWbActiveRefresh(value => value + 1)
         } catch (failure) {
           setError(errorText(failure))
         } finally {
@@ -842,6 +896,7 @@ window.__ModuleLoader__.load({
           setWbEditing(null)
           setWbParse(null)
           await loadWorldbookBaselines()
+          setWbActiveRefresh(value => value + 1)
         } catch (failure) {
           setError(errorText(failure))
         } finally {
@@ -861,6 +916,7 @@ window.__ModuleLoader__.load({
           await call(ui, 'worldbook-restore', { gameId, id: baseline.id, rev })
           setNotice(`《${baseline.name}》已回到 v${rev}`)
           await loadWorldbookBaselines()
+          setWbActiveRefresh(value => value + 1)
         } catch (failure) {
           setError(errorText(failure))
         } finally {
@@ -884,8 +940,8 @@ window.__ModuleLoader__.load({
         }
       }
 
-      const injectWorldbookRule = async rule => {
-        if (busyRef.current || !wbView) return
+      const injectWorldbookRule = async (rule, baseline = wbView) => {
+        if (busyRef.current || !baseline) return
         busyRef.current = true
         setBusy(true)
         setError('')
@@ -893,8 +949,8 @@ window.__ModuleLoader__.load({
         try {
           const result = await call(ui, 'worldbook-inject-rule', {
             gameId,
-            id: wbView.id,
-            rev: wbView.version?.rev,
+            id: baseline.id,
+            rev: baseline.rev ?? baseline.version?.rev,
             ruleId: rule.id,
           })
           setNotice(`规则「${rule.title || rule.id}」已加入下一次正文注入${result?.chunks ? `（${result.chunks} 段）` : ''}`)
@@ -964,6 +1020,18 @@ window.__ModuleLoader__.load({
         if (group === 'latentSettings') return `条件设定 · ${item.title}：${item.text}（条件：${item.condition || '—'}）`
         return `预设节点 · ${item.title}：${item.text}（时间：${item.timeAnchor || '—'}，触发：${item.trigger || '—'}）`
       }
+      const candidateBrief = (group, item) => {
+        if (!item || typeof item !== 'object') return String(item)
+        if (group === 'entities') return `${TYPE_LABEL[item.entityType] || item.entityType || '实体'} · ${item.name || '（无名）'}`
+        if (group === 'facts') {
+          const label = item.category === 'relation' ? `关系·${item.relationType || '—'}` : (item.category === 'base' ? '世界基础设定' : '世界事实')
+          return `${label} · ${item.title || '（无标题）'}`
+        }
+        if (group === 'events') return `事件 · ${item.title || '（无标题）'}`
+        if (group === 'roleViews') return `角色视角 · ${item.ownerRef || '—'} 知道「${item.about || '—'}」`
+        if (group === 'latentSettings') return `条件设定 · ${item.title || '（无标题）'}`
+        return `预设节点 · ${item.title || '（无标题）'}`
+      }
 
       React.useEffect(() => {
         if (tab === 'debug' && status?.ok) loadDebug()
@@ -979,6 +1047,26 @@ window.__ModuleLoader__.load({
         }
         if (tab === 'logs') loadLogs()
       }, [tab, gameId, status?.ok])
+
+      React.useEffect(() => {
+        if (!status?.ok) {
+          setWbActive([])
+          return undefined
+        }
+        let alive = true
+        setWbActiveLoading(true)
+        ;(async () => {
+          try {
+            const result = await callLarge(ui, 'worldbook-active', { gameId }, gameId)
+            if (alive) setWbActive(Array.isArray(result?.baselines) ? result.baselines : [])
+          } catch (failure) {
+            if (alive) setError(errorText(failure))
+          } finally {
+            if (alive) setWbActiveLoading(false)
+          }
+        })()
+        return () => { alive = false }
+      }, [gameId, ui, status?.ok, refreshToken, wbActiveRefresh])
 
       React.useEffect(() => {
         const draftId = wbDraft?.draftId
@@ -1286,8 +1374,7 @@ window.__ModuleLoader__.load({
       }
 
       const visibleEntities = activeEntities.filter(row => row.id !== entityDraft?.id)
-      const entityList = visibleEntities.length
-        ? visibleEntities.map(row => {
+      const renderEntity = row => {
           const open = expandedId === row.id
           const type = row.data.entityType
           return h('div', { className: 'sbs-card', key: row.id },
@@ -1303,8 +1390,13 @@ window.__ModuleLoader__.load({
               type === 'person' ? itemSection(row) : null,
               type === 'place' ? ruleSection(row) : null,
               relatedSection(row)) : null)
-        })
-        : h('div', { className: 'sbs-empty' }, activeEntities.length ? '正在编辑实体，其他实体暂无。' : '还没有实体。先建人物、地点、关键物品或组织。')
+      }
+      const entityList = h(PagedList, {
+        items: visibleEntities,
+        renderItem: renderEntity,
+        resetKey: gameId,
+        emptyText: activeEntities.length ? '正在编辑实体，其他实体暂无。' : '还没有实体。先建人物、地点、关键物品或组织。',
+      })
 
       const renderFact = row => {
         const category = row.data.category === 'relation' ? 'relation' : row.data.category === 'base' ? 'base' : 'fact'
@@ -1326,19 +1418,23 @@ window.__ModuleLoader__.load({
         })
         return h('div', { className: 'sbs-section', key: category },
           h('div', { className: 'sbs-section-title' }, `${FACT_LABEL[category]}（${rows.length}）`),
-          rows.length ? rows.map(renderFact) : h('div', { className: 'sbs-empty' }, '暂无'))
+          h(PagedList, { items: rows, renderItem: renderFact, resetKey: `${gameId}:${category}`, emptyText: '暂无' }))
       }
 
       const visibleEvents = events.filter(row => row.id !== eventDraft?.id)
-      const eventList = visibleEvents.length
-        ? visibleEvents.map(row => h('div', { className: 'sbs-card', key: row.id },
+      const renderEvent = row => h('div', { className: 'sbs-card', key: row.id },
           h('div', { className: 'sbs-card-title' }, row.data.title),
           h('div', { className: 'sbs-text' }, row.data.text),
           h('div', { className: 'sbs-muted' }, `${row.data.occurredAt ? `时间：${row.data.occurredAt} · ` : ''}${row.data.placeId ? `地点：${entityName(row.data.placeId)} · ` : ''}参与：${participantText(row.data.participants) || '无'}${row.data.result ? ` · 结果：${row.data.result}` : ''}${row.data.note ? ` · 备注：${row.data.note}` : ''} · 来源：人工录入／场外设定`),
           h('div', { className: 'sbs-actions' },
             h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => editEvent(row) }, '编辑'),
-            h('button', { type: 'button', className: 'sbs-btn sbs-btn-danger', disabled: busy, onClick: () => retire(row) }, '删除'))))
-        : h('div', { className: 'sbs-empty' }, events.length ? '正在编辑事件，其他事件暂无。' : '还没有事件。')
+            h('button', { type: 'button', className: 'sbs-btn sbs-btn-danger', disabled: busy, onClick: () => retire(row) }, '删除')))
+      const eventList = h(PagedList, {
+        items: visibleEvents,
+        renderItem: renderEvent,
+        resetKey: gameId,
+        emptyText: events.length ? '正在编辑事件，其他事件暂无。' : '还没有事件。',
+      })
 
       const historyEntries = Object.entries(records)
         .filter(([, record]) => record && typeof record === 'object')
@@ -1393,12 +1489,17 @@ window.__ModuleLoader__.load({
         const items = Array.isArray(wbPreview?.parsed?.[group]) ? wbPreview.parsed[group] : []
         return h('div', { className: 'sbs-card', key: group },
           h('div', { className: 'sbs-card-title' }, `${label}（${items.length}）`),
-          items.length
-            ? items.map((item, index) => {
+          h(PagedList, {
+            items,
+            resetKey: wbDraft?.draftId || '',
+            emptyText: '暂无',
+            renderItem: (item, index) => {
               const editing = wbEditing && wbEditing.group === group && wbEditing.index === index
-              return h('div', { className: 'sbs-subitem', key: `${group}-${index}` },
-                editing
-                  ? h(React.Fragment, null,
+              return h('details', { className: 'sbs-entry', key: `${group}-${index}`, open: editing ? true : undefined },
+                h('summary', null, `${candidateBrief(group, item)} · 来源 ${Array.isArray(item.sources) ? item.sources.length : 0} 条${item.uncertain ? ' · 不确定' : ''}`),
+                h('div', { className: 'sbs-entry-body' },
+                  editing
+                    ? h(React.Fragment, null,
                     h('textarea', {
                       className: 'sbs-textarea',
                       rows: 8,
@@ -1408,33 +1509,103 @@ window.__ModuleLoader__.load({
                     h('div', { className: 'sbs-actions' },
                       h('button', { type: 'button', className: 'sbs-btn sbs-btn-primary', disabled: busy, onClick: saveEditCandidate }, '保存'),
                       h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => setWbEditing(null) }, '取消')))
-                  : h(React.Fragment, null,
+                    : h(React.Fragment, null,
                     h('div', { className: 'sbs-text' }, candidateSummary(group, item)),
                     h('div', { className: 'sbs-muted' }, `来源：${Array.isArray(item.sources) && item.sources.length ? item.sources.join('、') : '—'}${item.uncertain ? ' · 不确定' : ''}`),
                     h('div', { className: 'sbs-actions' },
                       h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => startEditCandidate(group, index) }, '编辑'),
-                      h('button', { type: 'button', className: 'sbs-btn sbs-btn-danger', disabled: busy, onClick: () => deleteCandidate(group, index) }, '删除'))))
-            })
-            : h('div', { className: 'sbs-empty' }, '暂无'))
+                      h('button', { type: 'button', className: 'sbs-btn sbs-btn-danger', disabled: busy, onClick: () => deleteCandidate(group, index) }, '删除')))))
+            },
+          }))
       }
 
       const tabs = [
-        ['entities', '实体'], ['facts', '事实与连接'], ['events', '事件'], ['history', '历史与回滚'],
+        ['entities', '实体'], ['facts', '事实与连接'], ['events', '事件'],
+        ['worldbookRules', '规则与机制'], ['worldbookSettings', '设定'], ['history', '历史与回滚'],
         ['transfer', '导入与备份'], ['worldbook', '世界书'], ['logs', '日志'], ['debug', '召回调试'],
       ]
       const logEntries = Array.isArray(logs?.logs) ? logs.logs : []
       const visibleLogs = logLevel === 'all' ? logEntries : logEntries.filter(item => item.level === logLevel)
       const wbViewRules = Array.isArray(wbView?.version?.rules) ? wbView.version.rules : []
+      const wbActiveEntities = wbActive.flatMap(baseline => (Array.isArray(baseline.parsed?.entities) ? baseline.parsed.entities : []).map(item => ({ item, baseline })))
+      const wbActiveFacts = wbActive.flatMap(baseline => (Array.isArray(baseline.parsed?.facts) ? baseline.parsed.facts : []).map(item => ({ item, baseline })))
+      const wbActiveEvents = wbActive.flatMap(baseline => (Array.isArray(baseline.parsed?.events) ? baseline.parsed.events : []).map(item => ({ item, baseline })))
+      const wbActiveRoleViews = wbActive.flatMap(baseline => (Array.isArray(baseline.parsed?.roleViews) ? baseline.parsed.roleViews : []).map(item => ({ item, baseline })))
+      const wbActiveLatent = wbActive.flatMap(baseline => (Array.isArray(baseline.parsed?.latentSettings) ? baseline.parsed.latentSettings : []).map(item => ({ item, baseline })))
+      const wbActivePreset = wbActive.flatMap(baseline => (Array.isArray(baseline.parsed?.presetNodes) ? baseline.parsed.presetNodes : []).map(item => ({ item, baseline })))
+      const wbActiveRules = wbActive.flatMap(baseline => (Array.isArray(baseline.rules) ? baseline.rules : []).map(rule => ({ rule, baseline })))
+      const wbActiveKey = wbActive.map(baseline => `${baseline.id}:${baseline.activeRev}`).join('|')
+      const wbListText = value => (Array.isArray(value) && value.length ? value.join('、') : '—')
+      const wbParticipantText = participants => (Array.isArray(participants) ? participants : [])
+        .map(participant => `${participant.entityRef || '—'}${participant.role ? `（${participant.role}）` : ''}`).join('、') || '—'
+      const wbSourceText = (item, baseline) => `世界书《${baseline.name}》 · 来源：${wbListText(item.sources)}${item.uncertain ? ' · 存疑' : ''}`
+      const renderWbEntity = ({ item, baseline }) => h('details', { className: 'sbs-entry', key: `${baseline.id}:${item.key}` },
+        h('summary', null, `${TYPE_LABEL[item.entityType] || item.entityType || '实体'} · ${item.name || '（无名）'} · 《${baseline.name}》`),
+        h('div', { className: 'sbs-entry-body' },
+          h('div', { className: 'sbs-muted' }, `别名：${wbListText(item.aliases)}`),
+          item.note ? h('div', { className: 'sbs-text' }, item.note) : null,
+          h('div', { className: 'sbs-muted' }, wbSourceText(item, baseline))))
+      const renderWbFact = ({ item, baseline }) => {
+        const category = item.category === 'relation' ? 'relation' : (item.category === 'base' ? 'base' : 'fact')
+        return h('details', { className: 'sbs-entry', key: `${baseline.id}:${item.id}` },
+          h('summary', null, `${FACT_LABEL[category]} · ${item.title || '（无标题）'} · 《${baseline.name}》`),
+          h('div', { className: 'sbs-entry-body' },
+            h('div', { className: 'sbs-text' }, item.text || ''),
+            category === 'relation'
+              ? h('div', { className: 'sbs-muted' }, `关系类型：${item.relationType || '—'} · 参与：${wbParticipantText(item.participants)}`)
+              : h('div', { className: 'sbs-muted' }, `关联实体：${wbListText(item.entityRefs)}`),
+            h('div', { className: 'sbs-muted' }, wbSourceText(item, baseline))))
+      }
+      const renderWbEvent = ({ item, baseline }) => h('details', { className: 'sbs-entry', key: `${baseline.id}:${item.id}` },
+        h('summary', null, `事件 · ${item.title || '（无标题）'} · 《${baseline.name}》`),
+        h('div', { className: 'sbs-entry-body' },
+          h('div', { className: 'sbs-text' }, item.text || ''),
+          h('div', { className: 'sbs-muted' }, `${item.occurredAt ? `时间：${item.occurredAt} · ` : ''}${item.placeRef ? `地点：${item.placeRef} · ` : ''}参与：${wbParticipantText(item.participants)}${item.result ? ` · 结果：${item.result}` : ''}`),
+          h('div', { className: 'sbs-muted' }, wbSourceText(item, baseline))))
+      const renderWbRoleView = ({ item, baseline }) => h('details', { className: 'sbs-entry', key: `${baseline.id}:${item.id}` },
+        h('summary', null, `角色视角 · ${item.ownerRef || '—'} 知道「${item.about || '—'}」 · 《${baseline.name}》`),
+        h('div', { className: 'sbs-entry-body' },
+          h('div', { className: 'sbs-muted' }, `关联目标：${item.targetKind ? `${item.targetKind} ${item.targetId || '—'}` : '未匹配共享命题'}`),
+          h('div', { className: 'sbs-muted' }, wbSourceText(item, baseline))))
+      const renderWbLatent = ({ item, baseline }) => h('details', { className: 'sbs-entry', key: `${baseline.id}:${item.id}` },
+        h('summary', null, `条件设定 · ${item.title || '（无标题）'} · 《${baseline.name}》`),
+        h('div', { className: 'sbs-entry-body' },
+          h('div', { className: 'sbs-text' }, item.text || ''),
+          h('div', { className: 'sbs-muted' }, `条件：${item.condition || '—'} · 关联实体：${wbListText(item.entityRefs)}`),
+          h('div', { className: 'sbs-muted' }, wbSourceText(item, baseline))))
+      const renderWbPreset = ({ item, baseline }) => h('details', { className: 'sbs-entry', key: `${baseline.id}:${item.id}` },
+        h('summary', null, `预设节点 · ${item.title || '（无标题）'} · 《${baseline.name}》`),
+        h('div', { className: 'sbs-entry-body' },
+          h('div', { className: 'sbs-text' }, item.text || ''),
+          h('div', { className: 'sbs-muted' }, `时间锚点：${item.timeAnchor || '—'} · 触发：${item.trigger || '—'} · 分支：${item.branch || '—'} · 依赖：${wbListText(item.dependsOn)}`),
+          h('div', { className: 'sbs-muted' }, wbSourceText(item, baseline))))
+      const renderWbRule = ({ rule, baseline }) => h('details', { className: 'sbs-entry', key: `${baseline.id}:${rule.id}` },
+        h('summary', null, `${rule.kind === 'runtime' ? '运行逻辑' : '整条规则'} · ${rule.title || rule.id} · ${String(rule.text || '').length} 字${rule.trigger ? ` · 触发：${rule.trigger}` : ''} · 《${baseline.name}》`),
+        h('div', { className: 'sbs-entry-body' },
+          rule.text ? h('pre', { className: 'sbs-pre' }, rule.text) : null,
+          h('div', { className: 'sbs-muted' }, wbSourceText(rule, baseline)),
+          h('div', { className: 'sbs-actions' },
+            h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => injectWorldbookRule(rule, baseline) }, '注入下一轮'))))
+      const renderWorldbookSection = (title, items, renderItem, emptyText) => h('div', { className: 'sbs-card' },
+        h('div', { className: 'sbs-card-title' }, `${title}（${items.length}）`),
+        wbActiveLoading
+          ? h('div', { className: 'sbs-empty' }, '读取世界书内容中…')
+          : h(PagedList, {
+            items,
+            renderItem,
+            resetKey: wbActiveKey,
+            emptyText: wbActive.length ? (emptyText || '暂无') : '还没有已确认导入的世界书。',
+          }))
       const wbParseState = wbDraft && wbParse && wbParse.draftId === wbDraft.draftId ? wbParse : null
       const wbParsing = wbParseState?.status === 'running'
       const wbParsePercent = wbParseState && wbParseState.batchesTotal > 0
         ? Math.min(100, Math.max(0, Math.round((wbParseState.batchesDone / wbParseState.batchesTotal) * 100)))
         : (wbParseState?.status === 'succeeded' ? 100 : 0)
       const wbDraftEntries = Array.isArray(wbDraft?.book?.entries) ? wbDraft.book.entries : []
-      const wbEntryPageCount = Math.max(1, Math.ceil(wbDraftEntries.length / WB_ENTRY_PAGE_SIZE))
+      const wbEntryPageCount = Math.max(1, Math.ceil(wbDraftEntries.length / SBS_LIST_PAGE_SIZE))
       const wbEntryPageSafe = Math.min(Math.max(1, wbEntryPage), wbEntryPageCount)
-      const wbEntryPageStart = (wbEntryPageSafe - 1) * WB_ENTRY_PAGE_SIZE
-      const wbEntryPageEntries = wbDraftEntries.slice(wbEntryPageStart, wbEntryPageStart + WB_ENTRY_PAGE_SIZE)
+      const wbEntryPageStart = (wbEntryPageSafe - 1) * SBS_LIST_PAGE_SIZE
+      const wbEntryPageEntries = wbDraftEntries.slice(wbEntryPageStart, wbEntryPageStart + SBS_LIST_PAGE_SIZE)
       const goToWbEntryPage = value => {
         const page = Number(value)
         if (!Number.isInteger(page)) return
@@ -1464,15 +1635,26 @@ window.__ModuleLoader__.load({
             tab === 'entities' ? h('div', { className: 'sbs-panel' },
               h('div', { className: 'sbs-toolbar' }, h('button', { type: 'button', className: 'sbs-btn sbs-btn-primary', disabled: busy, onClick: () => setEntityDraft({ ...EMPTY_ENTITY }) }, '新增实体')),
               entityDraft ? h(EntityForm, { draft: entityDraft, setDraft: setEntityDraft, onSubmit: saveEntity, onCancel: () => setEntityDraft(null), busy }) : null,
-              entityList) : null,
+              entityList,
+              renderWorldbookSection('世界书实体', wbActiveEntities, renderWbEntity, '世界书里没有实体。')) : null,
             tab === 'facts' ? h('div', { className: 'sbs-panel' },
               h('div', { className: 'sbs-toolbar' }, h('button', { type: 'button', className: 'sbs-btn sbs-btn-primary', disabled: busy, onClick: () => setFactDraft({ ...EMPTY_FACT }) }, '新增事实／连接')),
               factDraft ? h(FactForm, { draft: factDraft, setDraft: setFactDraft, entities: activeEntities, onSubmit: saveFact, onCancel: () => setFactDraft(null), busy }) : null,
-              factSection('base'), factSection('fact'), factSection('relation')) : null,
+              factSection('base'), factSection('fact'), factSection('relation'),
+              renderWorldbookSection('世界书事实与连接', wbActiveFacts, renderWbFact, '世界书里没有事实与连接。')) : null,
             tab === 'events' ? h('div', { className: 'sbs-panel' },
               h('div', { className: 'sbs-toolbar' }, h('button', { type: 'button', className: 'sbs-btn sbs-btn-primary', disabled: busy, onClick: () => setEventDraft({ ...EMPTY_EVENT }) }, '新增事件')),
               eventDraft ? h(EventForm, { draft: eventDraft, setDraft: setEventDraft, entities: activeEntities, places, onSubmit: saveEvent, onCancel: () => setEventDraft(null), busy }) : null,
-              eventList) : null,
+              eventList,
+              renderWorldbookSection('世界书事件', wbActiveEvents, renderWbEvent, '世界书里没有事件。')) : null,
+            tab === 'worldbookRules' ? h('div', { className: 'sbs-panel' },
+              h('div', { className: 'sbs-muted' }, '已确认世界书基线中的规则与机制，只读显示；可在条目中注入下一轮。'),
+              renderWorldbookSection('规则与机制', wbActiveRules, renderWbRule, '世界书里没有规则与机制。')) : null,
+            tab === 'worldbookSettings' ? h('div', { className: 'sbs-panel' },
+              h('div', { className: 'sbs-muted' }, '已确认世界书基线中的角色视角、条件设定与预设节点，只读显示。'),
+              renderWorldbookSection('角色视角', wbActiveRoleViews, renderWbRoleView, '世界书里没有角色视角。'),
+              renderWorldbookSection('条件设定', wbActiveLatent, renderWbLatent, '世界书里没有条件设定。'),
+              renderWorldbookSection('预设节点', wbActivePreset, renderWbPreset, '世界书里没有预设节点。')) : null,
             tab === 'history' ? h('div', { className: 'sbs-panel' },
               h('div', { className: 'sbs-muted' }, `记录 ${historyEntries.length} 条 · 操作 ${operations.length} 条`),
               historyList,
@@ -1631,10 +1813,16 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'sbs-card' },
                   h('div', { className: 'sbs-card-title' }, `规则/机制（${(wbPreview.rules || []).length}）`),
                   h('div', { className: 'sbs-muted' }, '整条规则保留原条目；运行逻辑来自混合条目解析，不进入设定记忆。确认后可在基线内容里查看并注入下一轮。'),
-                  (wbPreview.rules || []).length
-                    ? (wbPreview.rules || []).map(rule => h('div', { className: 'sbs-subitem', key: rule.id },
-                      h('div', null, `${rule.kind === 'runtime' ? '运行逻辑' : '整条规则'} · ${rule.title || rule.id} · ${String(rule.text || '').length} 字`)))
-                    : h('div', { className: 'sbs-empty' }, '本批没有规则/机制。'))) : null,
+                  h(PagedList, {
+                    items: wbPreview.rules || [],
+                    resetKey: wbDraft?.draftId || '',
+                    emptyText: '本批没有规则/机制。',
+                    renderItem: rule => h('details', { className: 'sbs-entry', key: rule.id },
+                      h('summary', null, `${rule.kind === 'runtime' ? '运行逻辑' : '整条规则'} · ${rule.title || rule.id} · ${String(rule.text || '').length} 字${rule.trigger ? ` · 触发：${rule.trigger}` : ''}`),
+                      h('div', { className: 'sbs-entry-body' },
+                        rule.text ? h('pre', { className: 'sbs-pre' }, rule.text) : h('div', { className: 'sbs-muted' }, '无正文')),
+                    ),
+                  }))) : null,
               h('div', { className: 'sbs-card' },
                 h('div', { className: 'sbs-card-title' }, '已导入的世界书基线'),
                 h('div', { className: 'sbs-actions' },
@@ -1660,13 +1848,15 @@ window.__ModuleLoader__.load({
                 wbViewRules.length ? h('div', { className: 'sbs-subitem' },
                   h('div', { className: 'sbs-card-title' }, '规则/机制'),
                   h('div', { className: 'sbs-muted' }, '整条规则与运行逻辑保留在基线；点击“注入下一轮”后，下一次正文请求会带上该规则。'),
-                  wbViewRules.map(rule => h('div', { className: 'sbs-subitem', key: rule.id },
-                    h('div', null, `${rule.kind === 'runtime' ? '运行逻辑' : '整条规则'} · ${rule.title || rule.id} · ${String(rule.text || '').length} 字${rule.trigger ? ` · 触发：${rule.trigger}` : ''}`),
-                    rule.text ? h('details', { className: 'sbs-details' },
-                      h('summary', null, '查看正文'),
-                      h('pre', { className: 'sbs-pre' }, rule.text)) : null,
-                    h('div', { className: 'sbs-actions' },
-                      h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => injectWorldbookRule(rule) }, '注入下一轮'))))) : null
+                  h(PagedList, {
+                    items: wbViewRules.map(rule => ({
+                      rule,
+                      baseline: { id: wbView.id, name: wbView.name, rev: wbView.version?.rev },
+                    })),
+                    resetKey: `${wbView.id}:${wbView.version?.rev}`,
+                    emptyText: '这本世界书没有规则/机制。',
+                    renderItem: renderWbRule,
+                  })) : null
             ) : null
           ) : null,
             tab === 'logs' ? h('div', { className: 'sbs-panel' },

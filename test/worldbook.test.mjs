@@ -1152,6 +1152,20 @@ function makeWorldbooks(name, source, title) {
   return worldbooks
 }
 
+test('服务：worldbook-active 只读返回当前生效版本，不携带整本原文', async () => {
+  const plugin = createEmptyPluginData()
+  plugin.worldbooks = makeWorldbooks('书', EXTRA_SOURCE, '条目')
+  const { host } = createCoreHost(plugin)
+  const service = createMemoryService(host)
+  const active = await service.worldbookActive({ gameId: 'game-a' })
+  assert.equal(active.baselines.length, 1)
+  assert.equal(active.baselines[0].name, '书')
+  assert.equal(active.baselines[0].activeRev, 1)
+  assert.ok(Array.isArray(active.baselines[0].parsed?.entities))
+  assert.ok(Array.isArray(active.baselines[0].rules))
+  assert.equal(active.baselines[0].book, undefined)
+})
+
 test('服务：导出包含世界书基线，覆盖导入 v2 替换基线并先备份旧基线，v1 导入不动基线，删对话保留基线', async () => {
   const oldWorldbooks = makeWorldbooks('旧书', EXTRA_SOURCE, '旧书条目')
   const newWorldbooks = makeWorldbooks('新书', OTHER_SOURCE, '新书条目')
