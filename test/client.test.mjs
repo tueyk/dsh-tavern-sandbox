@@ -46,7 +46,7 @@ test('浏览器入口加载并注册沙盒记忆面板，带兼容模式提示�
   for (const label of ['导入与备份', '日志', '导出当前对话的记忆', '导入并覆盖', '自动备份', '召回审计', '操作事件', '运行错误']) {
     assert.match(source, new RegExp(label))
   }
-  for (const route of ['export-memory', 'import-memory', 'list-backups', 'restore-backup', 'read-logs']) {
+  for (const route of ['export-memory', 'import-memory', 'list-backups', 'restore-backup', 'read-logs', 'report-error']) {
     assert.match(source, new RegExp(route))
   }
   assert.match(source, /collectPagedText/)

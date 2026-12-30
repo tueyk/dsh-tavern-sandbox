@@ -18,6 +18,7 @@ import {
   addRecord,
   applyTurnIncrement,
   createEmptyStore,
+  normalizeImportedManual,
   normalizeStore,
 } from '../lib/store.mjs'
 import { buildExportDocument, checksumOf, validateExportDocument } from '../lib/transfer.mjs'
@@ -38,6 +39,17 @@ test('召回审计按最近 100 个轮次整轮保留，同轮多条都保留', 
   assert.equal(turns[turns.length - 1], 105)
   assert.equal(recalls.filter(item => item.turn === 6).length, 2)
   assert.equal(recalls.filter(item => item.turn === 5).length, 0)
+})
+
+test('召回审计无轮次的失败条目单独保留，不被当作第 0 轮淘汰', () => {
+  const doc = createEmptyPluginData()
+  for (let turn = 1; turn <= 100; turn += 1) appendRecallEntry(doc, 'game-a', { turn, at: AT })
+  appendRecallEntry(doc, 'game-a', { turn: null, at: AT, error: '宿主缺少接口' })
+  appendRecallEntry(doc, 'game-a', { turn: 101, at: AT })
+  const recalls = doc.games['game-a'].recalls
+  assert.equal(recalls.some(item => item.turn === null && item.error === '宿主缺少接口'), true)
+  assert.equal(recalls.some(item => item.turn === 1), false)
+  assert.equal(recalls.filter(item => typeof item.turn === 'number').length, 100)
 })
 
 test('操作事件 100 条、运行错误 200 条、自动备份 3 份，超出滚动删除最旧', () => {
@@ -153,4 +165,77 @@ test('代次兼容：旧 game@3 根与 turn@1 增量读入为 game@4 / turn@2，
     error => error.code === 'INVALID_STORE',
   )
   assert.equal(TURN_SCHEMA, 'dsh-tavern-sandbox/turn@2')
+  assert.throws(
+    () => normalizeStore({ schema: 'dsh-tavern-sandbox/game@4', manual: { records: {}, operations: [], nextSeq: 1 } }),
+    error => error.code === 'INVALID_STORE',
+  )
+})
+
+test('旧 v2 未解析归属的角色视角／人物档案可导出再导入，不静默丢内容', () => {
+  const rawV2 = {
+    schema: 'dsh-tavern-sandbox/game@2',
+    manual: {
+      records: {
+        view_x: {
+          kind: 'roleView',
+          versions: [{
+            id: 'view_x', rev: 1, kind: 'roleView', createdAt: AT,
+            data: { characterId: '无名角色', about: '北门有鬼', awareness: '未听闻', attitude: '怀疑' },
+          }],
+          activeRev: 1,
+        },
+        pv_x: {
+          kind: 'profileVariable',
+          versions: [{
+            id: 'pv_x', rev: 1, kind: 'profileVariable', createdAt: AT,
+            data: { entityId: '', category: '倾向', text: '沉默' },
+          }],
+          activeRev: 1,
+        },
+      },
+      operations: [],
+      nextSeq: 1,
+    },
+  }
+  const store = normalizeStore(rawV2)
+  assert.equal(store.manual.records.view_x.versions[0].data.ownerId, '')
+  assert.equal(store.manual.records.pv_x.versions[0].data.ownerId, '')
+  const doc = buildExportDocument(store)
+  const valid = validateExportDocument(JSON.parse(JSON.stringify(doc)))
+  assert.equal(valid.manual.records.view_x.versions[0].data.ownerId, '')
+  assert.equal(valid.manual.records.view_x.versions[0].data.about, '北门有鬼')
+  assert.equal(valid.manual.records.pv_x.versions[0].data.ownerId, '')
+  assert.equal(valid.manual.records.pv_x.versions[0].data.text, '沉默')
+})
+
+test('导入校验拒绝非法操作结构、非法目标记录与危险记录 id', () => {
+  const store = createEmptyStore()
+  addRecord(store, 'entity', { entityType: 'person', name: '甲' }, AT, 'ent_a')
+  const doc = buildExportDocument(store)
+
+  const badOp = JSON.parse(JSON.stringify(doc))
+  badOp.manual.operations[0].toRev = 2
+  badOp.checksum = checksumOf(SCHEMA, badOp.manual)
+  assert.throws(() => validateExportDocument(badOp), error => error.code === 'INVALID_IMPORT')
+
+  const badTarget = JSON.parse(JSON.stringify(doc))
+  badTarget.manual.operations[0].targetId = 'ent_missing'
+  badTarget.checksum = checksumOf(SCHEMA, badTarget.manual)
+  assert.throws(() => validateExportDocument(badTarget), error => error.code === 'INVALID_IMPORT')
+
+  const protoManual = JSON.parse('{"records":{"__proto__":{"kind":"entity","activeRev":1,"versions":[{"id":"__proto__","rev":1,"kind":"entity","data":{"entityType":"person","name":"甲","aliases":[],"note":""},"createdAt":"2026-12-30T00:00:00.000Z","source":{"primary":{"type":"manual","label":"x"},"refs":[]}}]}},"operations":[],"nextSeq":1}')
+  const protoDoc = {
+    format: 'dsh-tavern-sandbox/memory-export',
+    formatVersion: 1,
+    dataSchema: SCHEMA,
+    exportedAt: AT,
+    manual: protoManual,
+    stats: { records: 1, versions: 1, operations: 0 },
+    checksum: checksumOf(SCHEMA, protoManual),
+  }
+  assert.throws(() => validateExportDocument(protoDoc), error => error.code === 'INVALID_IMPORT')
+  assert.throws(
+    () => normalizeImportedManual(protoManual),
+    error => error.code === 'INVALID_IMPORT',
+  )
 })

@@ -23,7 +23,7 @@ function createHost(overrides = {}) {
       const settling = st.settling === true
       return {
         turn: st.turn, textVersion: keyFor(gameId, st.turn), settled: st.settled, greeting: st.greeting,
-        generating, settling, busy: generating || settling,
+        generating, settling, busy: st.busy === true || generating || settling,
       }
     },
     saveTurnData: async ({ gameId, turn, textVersion, data }) => {
@@ -568,13 +568,18 @@ test('导入校验失败整包拒绝且不改目标；目标生成或结算中�
   assert.ok(plugin.games['game-t'].events.some(event => event.action === 'import' && event.ok === false))
   assert.equal(plugin.games['game-t'].backups.length, 0)
 
-  state.set('game-t', { ...(state.get('game-t') || {}), turn: 1, settled: true, greeting: false, generating: true, settling: false })
-  await assert.rejects(
-    () => service.importMemory({ gameId: 'game-t', text: exported.text }),
-    error => error.code === 'TURN_BUSY',
-  )
-  assert.equal(gameData.get('game-t'), beforeRoot)
-  state.set('game-t', { ...(state.get('game-t') || {}), generating: false })
+  for (const flags of [{ generating: true }, { settling: true }, { busy: true }]) {
+    state.set('game-t', {
+      ...(state.get('game-t') || {}), turn: 1, settled: true, greeting: false,
+      generating: false, settling: false, busy: false, ...flags,
+    })
+    await assert.rejects(
+      () => service.importMemory({ gameId: 'game-t', text: exported.text }),
+      error => error.code === 'TURN_BUSY',
+    )
+    assert.equal(gameData.get('game-t'), beforeRoot)
+  }
+  state.set('game-t', { ...(state.get('game-t') || {}), generating: false, settling: false, busy: false })
   plugin = JSON.parse(pluginData.value)
   assert.equal(plugin.games['game-t'].backups.length, 0)
 })
@@ -707,6 +712,31 @@ test('导出内容超过返回值上限时走分页并能完整还原', async ()
   const doc = JSON.parse(parts.join(''))
   assert.equal(doc.format, 'dsh-tavern-sandbox/memory-export')
   assert.equal(doc.manual.records.fact_big.versions[0].data.text.length, big.length)
+})
+
+test('导出内联阈值按宿主信封长度判断，转义放大时改走分页', async () => {
+  const fixture = createHost()
+  const root = createEmptyStore()
+  const note = '\\'.repeat(1.9 * 1024 * 1024)
+  addRecord(root, 'fact', { category: 'base', title: '转义', text: 'x', note }, '2026-12-30T00:00:00.000Z', 'fact_esc')
+  await fixture.host.saveGameData({ gameId: 'game-esc', data: root })
+  const service = createMemoryService(fixture.host)
+  const result = await service.exportMemory({ gameId: 'game-esc' })
+  assert.equal(result.text, undefined)
+  assert.equal(typeof result.pageToken, 'string')
+  const parts = []
+  let offset = 0
+  while (offset < result.length) {
+    const part = service.readChunk({ gameId: 'game-esc', pageToken: result.pageToken, offset })
+    parts.push(part.chunk)
+    offset = part.nextOffset
+  }
+  const text = parts.join('')
+  assert.ok(text.length < 4 * 1024 * 1024)
+  const doc = JSON.parse(text)
+  assert.equal(doc.manual.records.fact_esc.versions[0].data.note.length, note.length)
+  const logs = await service.readLogs({ gameId: 'game-esc' })
+  assert.ok(logs.events.some(event => event.action === 'export' && event.ok === true))
 })
 
 test('召回失败同时写带原因的召回审计与运行错误日志；导出失败写操作事件', async () => {

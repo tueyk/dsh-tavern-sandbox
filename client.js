@@ -23,23 +23,44 @@ window.__ModuleLoader__.load({
     const DRAFT_CHUNK_CHARS = 32 * 1024
 
     const call = (ui, path, args) => ui.callHost(`${PLUGIN}/${path}`, args)
-    const collectPagedText = async (ui, gameId, first) => {
-      if (typeof first?.pageToken !== 'string' || !first.pageToken) throw new Error('宿主返回的分页结果无效')
-      const total = Number(first.length)
-      if (!Number.isFinite(total) || total < 0) throw new Error('宿主返回的分页长度无效')
-      const chunks = []
-      let offset = 0
+    const errorText = error => String(error?.message || error || '未知错误')
+    const clientError = (category, message) => {
+      const failure = new Error(message)
+      failure.category = category
+      failure.clientReport = true
+      return failure
+    }
+    const reportClientError = async (ui, gameId, category, failure) => {
+      if (!gameId) return
       try {
-        while (offset < total) {
-          const part = await call(ui, 'read-chunk', { gameId, pageToken: first.pageToken, offset })
-          if (typeof part?.chunk !== 'string' || !part.chunk.length) throw new Error('读取分页数据不完整')
-          chunks.push(part.chunk)
-          offset = Number.isFinite(Number(part.nextOffset)) ? Number(part.nextOffset) : offset + part.chunk.length
+        await ui.callHost(`${PLUGIN}/report-error`, { gameId, category, message: errorText(failure) })
+      } catch { /* 尽力上报，不影响原错误 */ }
+    }
+    const reportIfClient = async (ui, gameId, failure) => {
+      if (failure?.clientReport) await reportClientError(ui, gameId, failure.category || 'client', failure)
+    }
+    const collectPagedText = async (ui, gameId, first) => {
+      try {
+        if (typeof first?.pageToken !== 'string' || !first.pageToken) throw clientError('page-result', '宿主返回的分页结果无效')
+        const total = Number(first.length)
+        if (!Number.isFinite(total) || total < 0) throw clientError('page-result', '宿主返回的分页长度无效')
+        const chunks = []
+        let offset = 0
+        try {
+          while (offset < total) {
+            const part = await call(ui, 'read-chunk', { gameId, pageToken: first.pageToken, offset })
+            if (typeof part?.chunk !== 'string' || !part.chunk.length) throw clientError('page-chunk', '读取分页数据不完整')
+            chunks.push(part.chunk)
+            offset = Number.isFinite(Number(part.nextOffset)) ? Number(part.nextOffset) : offset + part.chunk.length
+          }
+        } finally {
+          try { await call(ui, 'read-end', { gameId, pageToken: first.pageToken }) } catch { /* ignore */ }
         }
-      } finally {
-        try { await call(ui, 'read-end', { gameId, pageToken: first.pageToken }) } catch { /* ignore */ }
+        return chunks.join('')
+      } catch (failure) {
+        await reportIfClient(ui, gameId, failure)
+        throw failure
       }
-      return chunks.join('')
     }
     const readStore = async (ui, gameId) => {
       const first = await call(ui, 'read', { gameId })
@@ -49,7 +70,9 @@ window.__ModuleLoader__.load({
       try {
         store = JSON.parse(text)
       } catch {
-        throw new Error('读取分页数据无法解析')
+        const failure = clientError('read-parse', '读取分页数据无法解析')
+        await reportIfClient(ui, gameId, failure)
+        throw failure
       }
       return { store, meta: first.meta }
     }
@@ -65,7 +88,9 @@ window.__ModuleLoader__.load({
       try {
         return JSON.parse(text)
       } catch {
-        throw new Error('日志数据无法解析')
+        const failure = clientError('logs-parse', '日志数据无法解析')
+        await reportIfClient(ui, gameId, failure)
+        throw failure
       }
     }
     const callWrite = async (ui, path, args) => {
@@ -73,7 +98,11 @@ window.__ModuleLoader__.load({
       const gameId = args?.gameId
       const started = await call(ui, 'draft-begin', { gameId })
       const draftId = started?.draftId
-      if (typeof draftId !== 'string' || !draftId) throw new Error('宿主未返回草稿 ID')
+      if (typeof draftId !== 'string' || !draftId) {
+        const failure = clientError('draft-begin', '宿主未返回草稿 ID')
+        await reportIfClient(ui, gameId, failure)
+        throw failure
+      }
       try {
         const staged = JSON.stringify({ action: path, args })
         for (let offset = 0; offset < staged.length; offset += DRAFT_CHUNK_CHARS) {
@@ -82,10 +111,10 @@ window.__ModuleLoader__.load({
         return await call(ui, 'draft-commit', { gameId, draftId })
       } catch (failure) {
         try { await call(ui, 'draft-cancel', { gameId, draftId }) } catch { /* ignore */ }
+        await reportIfClient(ui, gameId, failure)
         throw failure
       }
     }
-    const errorText = error => String(error?.message || error || '未知错误')
     const splitList = value => String(value || '').split(/[,，、\n]/).map(item => item.trim()).filter(Boolean)
     const joinList = values => (Array.isArray(values) ? values.join('、') : '')
     const kindLabel = kind => ({

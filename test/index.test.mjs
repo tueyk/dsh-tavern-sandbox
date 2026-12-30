@@ -22,7 +22,7 @@ function createHost(overrides = {}) {
       const settling = st.settling === true
       return {
         turn: st.turn, textVersion: keyFor(gameId, st.turn), settled: st.settled, greeting: st.greeting,
-        generating, settling, busy: generating || settling,
+        generating, settling, busy: st.busy === true || generating || settling,
       }
     },
     saveTurnData: async ({ gameId, turn, textVersion, data }) => {
@@ -91,6 +91,7 @@ test('宿主入口注册处理器与轮次注入，不注册 promptSection', () 
     'dsh-tavern-sandbox/read-end',
     'dsh-tavern-sandbox/read-logs',
     'dsh-tavern-sandbox/recall-debug',
+    'dsh-tavern-sandbox/report-error',
     'dsh-tavern-sandbox/restore',
     'dsh-tavern-sandbox/restore-backup',
     'dsh-tavern-sandbox/retire',
@@ -178,6 +179,13 @@ test('入口处理器失败写入运行错误日志（含玩家侧校验失败�
   assert.equal(plugin.games['game-a'].errors[0].category, 'save-entity')
   assert.match(plugin.games['game-a'].errors[0].message, /不能为空/)
   assert.ok(plugin.games['game-a'].errors[0].at)
+  const recorded = await handles.get('dsh-tavern-sandbox/report-error')({
+    gameId: 'game-a', category: 'page-chunk', message: '读取分页数据不完整',
+  })
+  assert.equal(recorded.recorded, true)
+  const after = JSON.parse(pluginData.value)
+  assert.equal(after.games['game-a'].errors.length, 2)
+  assert.equal(after.games['game-a'].errors[1].category, 'page-chunk')
 })
 
 test('宿主缺插件数据或删局接口时阻塞；删局通知会清理日志与备份', async () => {
