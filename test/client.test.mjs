@@ -40,6 +40,8 @@ test('浏览器入口加载并注册沙盒记忆面板，带兼容模式提示�
   assert.match(source, /地点规则/)
   assert.match(source, /普通物品/)
   assert.match(source, /升为关键物品/)
+  assert.match(source, /\.sbs-root \{[^}]*overflow-y: auto/)
+  assert.match(source, /className: 'sbs-root sbs-panel'/)
 })
 
 test('宿主接口版本不足时仍注册面板并显示阻塞', () => {

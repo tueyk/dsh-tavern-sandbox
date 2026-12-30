@@ -74,7 +74,10 @@ window.__ModuleLoader__.load({
     const actionLabel = action => ({ add: '新增', edit: '修改', retire: '删除', restore: '恢复', convert: '转为关键物品' }[action] || action)
 
     const CSS = `
-.sbs-panel { display: flex; flex-direction: column; gap: 12px; color: var(--dsw-alias-label-primary, inherit); font-size: 13px; }
+.sbs-root { box-sizing: border-box; width: 100%; height: 100%; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; padding: 10px 12px 24px; }
+.sbs-root, .sbs-root * { box-sizing: border-box; }
+.sbs-panel { display: flex; flex-direction: column; gap: 12px; min-width: 0; color: var(--dsw-alias-label-primary, inherit); font-size: 13px; }
+.sbs-panel > * { flex-shrink: 0; }
 .sbs-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .sbs-head h2 { margin: 0; font-size: 16px; }
 .sbs-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
@@ -735,7 +738,7 @@ window.__ModuleLoader__.load({
         ['entities', '实体'], ['facts', '事实与连接'], ['events', '事件'], ['history', '历史与回滚'], ['debug', '召回调试'],
       ]
 
-      return h('div', { className: 'sbs-panel' },
+      return h('div', { className: 'sbs-root sbs-panel' },
         h('style', null, CSS),
         h('div', { className: 'sbs-head' },
           h('h2', null, '沙盒记忆'),
@@ -794,7 +797,7 @@ window.__ModuleLoader__.load({
             title: '沙盒记忆',
             render: ({ gameId }) => supported
               ? h(Panel, { ui, gameId })
-              : h('div', { className: 'sbs-panel' },
+              : h('div', { className: 'sbs-root sbs-panel' },
                 h('style', null, CSS),
                 h('div', { className: 'sbs-card' },
                   h('div', { className: 'sbs-card-title' }, '当前宿主缺少接口，沙盒记忆暂不可用'),
