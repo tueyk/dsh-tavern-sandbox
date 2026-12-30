@@ -58,6 +58,8 @@ test('浏览器入口加载并注册沙盒记忆面板，带兼容模式提示�
   assert.match(source, /SBS_LIST_PAGE_SIZE = 30/)
   assert.match(source, /function PagedList/)
   assert.match(source, /entry\.kind === 'manual'/)
+  assert.match(source, /const entitySection =/)
+  assert.match(source, /wbRoleViewsByOwner/)
   assert.match(source, /className: 'sbs-entry'/)
   assert.match(source, /className: 'sbs-pagination'/)
   for (const route of [

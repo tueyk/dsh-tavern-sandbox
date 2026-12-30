@@ -1395,16 +1395,21 @@ window.__ModuleLoader__.load({
               type === 'place' ? ruleSection(row) : null,
               relatedSection(row)) : null)
       }
-      const entityRows = [
-        ...visibleEntities.map(row => ({ kind: 'manual', row })),
-        ...wbActiveEntities.map(entry => ({ kind: 'worldbook', ...entry })),
-      ]
-      const entityList = h(PagedList, {
-        items: entityRows,
-        renderItem: entry => entry.kind === 'manual' ? renderEntity(entry.row) : renderWbEntity(entry),
-        resetKey: `${gameId}:${wbActiveKey}`,
-        emptyText: wbActiveLoading ? '读取世界书内容中…' : (activeEntities.length ? '正在编辑实体，其他实体暂无。' : '还没有实体。先建人物、地点、关键物品或组织。'),
-      })
+      const entitySection = (type, label) => {
+        const rows = [
+          ...visibleEntities.filter(row => row.data?.entityType === type).map(row => ({ kind: 'manual', row })),
+          ...wbActiveEntities.filter(({ item }) => item.entityType === type).map(entry => ({ kind: 'worldbook', ...entry })),
+        ]
+        return h('div', { className: 'sbs-section', key: type },
+          h('div', { className: 'sbs-section-title' }, `${label}（${rows.length}）`),
+          h(PagedList, {
+            items: rows,
+            renderItem: entry => entry.kind === 'manual' ? renderEntity(entry.row) : renderWbEntity(entry),
+            resetKey: `${gameId}:${type}:${wbActiveKey}`,
+            emptyText: wbActiveLoading ? '读取世界书内容中…' : '暂无',
+          }))
+      }
+      const entitySections = ENTITY_TYPES.map(([type, label]) => entitySection(type, label))
 
       const renderFact = row => {
         const category = row.data.category === 'relation' ? 'relation' : row.data.category === 'base' ? 'base' : 'fact'
@@ -1552,6 +1557,13 @@ window.__ModuleLoader__.load({
       const visibleLogs = logLevel === 'all' ? logEntries : logEntries.filter(item => item.level === logLevel)
       const wbViewRules = Array.isArray(wbView?.version?.rules) ? wbView.version.rules : []
       const wbActiveRoleViews = wbActive.flatMap(baseline => (Array.isArray(baseline.parsed?.roleViews) ? baseline.parsed.roleViews : []).map(item => ({ item, baseline })))
+      const wbRoleViewsByOwner = new Map()
+      for (const entry of wbActiveRoleViews) {
+        const owner = entry.item?.ownerRef
+        if (!owner) continue
+        if (!wbRoleViewsByOwner.has(owner)) wbRoleViewsByOwner.set(owner, [])
+        wbRoleViewsByOwner.get(owner).push(entry)
+      }
       const wbActiveLatent = wbActive.flatMap(baseline => (Array.isArray(baseline.parsed?.latentSettings) ? baseline.parsed.latentSettings : []).map(item => ({ item, baseline })))
       const wbActivePreset = wbActive.flatMap(baseline => (Array.isArray(baseline.parsed?.presetNodes) ? baseline.parsed.presetNodes : []).map(item => ({ item, baseline })))
       const wbActiveRules = wbActive.flatMap(baseline => (Array.isArray(baseline.rules) ? baseline.rules : []).map(rule => ({ rule, baseline })))
@@ -1559,12 +1571,22 @@ window.__ModuleLoader__.load({
       const wbParticipantText = participants => (Array.isArray(participants) ? participants : [])
         .map(participant => `${participant.entityRef || '—'}${participant.role ? `（${participant.role}）` : ''}`).join('、') || '—'
       const wbSourceText = (item, baseline) => `世界书《${baseline.name}》 · 来源：${wbListText(item.sources)}${item.uncertain ? ' · 存疑' : ''}`
-      const renderWbEntity = ({ item, baseline }) => h('details', { className: 'sbs-entry', key: `${baseline.id}:${item.key}` },
-        h('summary', null, `${TYPE_LABEL[item.entityType] || item.entityType || '实体'} · ${item.name || '（无名）'} · 《${baseline.name}》`),
-        h('div', { className: 'sbs-entry-body' },
-          h('div', { className: 'sbs-muted' }, `别名：${wbListText(item.aliases)}`),
-          item.note ? h('div', { className: 'sbs-text' }, item.note) : null,
-          h('div', { className: 'sbs-muted' }, wbSourceText(item, baseline))))
+      const renderWbEntity = ({ item, baseline }) => {
+        const roleViews = item.entityType === 'person' ? (wbRoleViewsByOwner.get(item.key) || []) : []
+        return h('details', { className: 'sbs-entry', key: `${baseline.id}:${item.key}` },
+          h('summary', null, `${TYPE_LABEL[item.entityType] || item.entityType || '实体'} · ${item.name || '（无名）'} · 《${baseline.name}》`),
+          h('div', { className: 'sbs-entry-body' },
+            h('div', { className: 'sbs-muted' }, `别名：${wbListText(item.aliases)}`),
+            item.note ? h('div', { className: 'sbs-text' }, item.note) : null,
+            roleViews.length
+              ? h('div', { className: 'sbs-section' },
+                h('div', { className: 'sbs-muted' }, `角色视角（${roleViews.length}）`),
+                roleViews.map((entry, index) => h('div', { className: 'sbs-subitem', key: `${entry.baseline.id}:${entry.item.id || index}` },
+                  h('div', null, `${entry.item.awareness || '知道'}「${entry.item.about || '—'}」${entry.item.targetKind ? ` · ${entry.item.targetKind} ${entry.item.targetId || '—'}` : ' · 未匹配共享命题'}`),
+                  h('div', { className: 'sbs-muted' }, wbSourceText(entry.item, entry.baseline)))))
+              : null,
+            h('div', { className: 'sbs-muted' }, wbSourceText(item, baseline))))
+      }
       const renderWbFact = ({ item, baseline }) => {
         const category = item.category === 'relation' ? 'relation' : (item.category === 'base' ? 'base' : 'fact')
         return h('details', { className: 'sbs-entry', key: `${baseline.id}:${item.id}` },
@@ -1581,11 +1603,6 @@ window.__ModuleLoader__.load({
         h('div', { className: 'sbs-entry-body' },
           h('div', { className: 'sbs-text' }, item.text || ''),
           h('div', { className: 'sbs-muted' }, `${item.occurredAt ? `时间：${item.occurredAt} · ` : ''}${item.placeRef ? `地点：${item.placeRef} · ` : ''}参与：${wbParticipantText(item.participants)}${item.result ? ` · 结果：${item.result}` : ''}`),
-          h('div', { className: 'sbs-muted' }, wbSourceText(item, baseline))))
-      const renderWbRoleView = ({ item, baseline }) => h('details', { className: 'sbs-entry', key: `${baseline.id}:${item.id}` },
-        h('summary', null, `角色视角 · ${item.ownerRef || '—'} 知道「${item.about || '—'}」 · 《${baseline.name}》`),
-        h('div', { className: 'sbs-entry-body' },
-          h('div', { className: 'sbs-muted' }, `关联目标：${item.targetKind ? `${item.targetKind} ${item.targetId || '—'}` : '未匹配共享命题'}`),
           h('div', { className: 'sbs-muted' }, wbSourceText(item, baseline))))
       const renderWbLatent = ({ item, baseline }) => h('details', { className: 'sbs-entry', key: `${baseline.id}:${item.id}` },
         h('summary', null, `条件设定 · ${item.title || '（无标题）'} · 《${baseline.name}》`),
@@ -1655,7 +1672,7 @@ window.__ModuleLoader__.load({
             tab === 'entities' ? h('div', { className: 'sbs-panel' },
               h('div', { className: 'sbs-toolbar' }, h('button', { type: 'button', className: 'sbs-btn sbs-btn-primary', disabled: busy, onClick: () => setEntityDraft({ ...EMPTY_ENTITY }) }, '新增实体')),
               entityDraft ? h(EntityForm, { draft: entityDraft, setDraft: setEntityDraft, onSubmit: saveEntity, onCancel: () => setEntityDraft(null), busy }) : null,
-              entityList) : null,
+              ...entitySections) : null,
             tab === 'facts' ? h('div', { className: 'sbs-panel' },
               h('div', { className: 'sbs-toolbar' }, h('button', { type: 'button', className: 'sbs-btn sbs-btn-primary', disabled: busy, onClick: () => setFactDraft({ ...EMPTY_FACT }) }, '新增事实／连接')),
               factDraft ? h(FactForm, { draft: factDraft, setDraft: setFactDraft, entities: activeEntities, onSubmit: saveFact, onCancel: () => setFactDraft(null), busy }) : null,
@@ -1668,8 +1685,7 @@ window.__ModuleLoader__.load({
               h('div', { className: 'sbs-muted' }, '已确认世界书基线中的规则与机制，只读显示；可在条目中注入下一轮。'),
               renderWorldbookSection('规则与机制', wbActiveRules, renderWbRule, '世界书里没有规则与机制。')) : null,
             tab === 'worldbookSettings' ? h('div', { className: 'sbs-panel' },
-              h('div', { className: 'sbs-muted' }, '已确认世界书基线中的角色视角、条件设定与预设节点，只读显示。'),
-              renderWorldbookSection('角色视角', wbActiveRoleViews, renderWbRoleView, '世界书里没有角色视角。'),
+              h('div', { className: 'sbs-muted' }, '已确认世界书基线中的条件设定与预设节点，只读显示。角色视角已显示在对应人物实体下。'),
               renderWorldbookSection('条件设定', wbActiveLatent, renderWbLatent, '世界书里没有条件设定。'),
               renderWorldbookSection('预设节点', wbActivePreset, renderWbPreset, '世界书里没有预设节点。')) : null,
             tab === 'history' ? h('div', { className: 'sbs-panel' },
