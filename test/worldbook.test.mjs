@@ -4,18 +4,23 @@ import {
   WORLDBOOK_MODEL_SESSION_PREFIX,
   addWorldbookVersion,
   batchEnabledEntries,
+  buildWorldbookRules,
   buildWorldbookUserPrompt,
   createEmptyWorldbooks,
   entriesFromCardBook,
+  isMixedEjsEntry,
+  isRuleEntry,
+  isStructureMarkerEntry,
   normalizeBookEntries,
   normalizeWorldbookProposal,
   normalizeWorldbooks,
   parseModelJson,
   restoreWorldbookVersion,
+  rulesFromBookEntries,
   sourceKeyOf,
   worldbookDocStats,
 } from '../lib/worldbook.mjs'
-import { createMemoryService } from '../lib/service.mjs'
+import { RULE_INJECTION_SECTIONS, createMemoryService } from '../lib/service.mjs'
 import { createEmptyStore, SCHEMA } from '../lib/store.mjs'
 import { buildExportDocument, checksumOf, validateExportDocument } from '../lib/transfer.mjs'
 import { createEmptyPluginData, fitPluginData, normalizePluginData } from '../lib/logs.mjs'
@@ -248,6 +253,91 @@ test('分批只送启用条目，并合并为同一批模型输出', () => {
   assert.equal(chunks.flat().map(item => item.content).join(''), longText)
 })
 
+test('条目分类：整条规则、结构标记、混合 EJS 与普通设定分开', () => {
+  const entries = normalizeBookEntries([
+    entry(EXTRA_SOURCE, 'entry:0', '规则正文', { title: '[战斗回合协议]' }),
+    entry(EXTRA_SOURCE, 'entry:1', '控制器正文', { title: '神明/信仰神术控制器' }),
+    entry(EXTRA_SOURCE, 'entry:2', '任务管理器正文', { title: '主线任务管理器' }),
+    entry(EXTRA_SOURCE, 'entry:3', '推进协议正文', { title: '主线推进协议' }),
+    entry(EXTRA_SOURCE, 'entry:4', '变量定义', { title: '变量列表' }),
+    entry(EXTRA_SOURCE, 'entry:5', '命名规则', { title: '体系/命名与语素规则' }),
+    entry(EXTRA_SOURCE, 'entry:6', '<世界观·种族>', { title: '种族' }),
+    entry(EXTRA_SOURCE, 'entry:7', '<% const rows = [1, 2] %>\n远古设定正文', { title: 'NPC速览' }),
+    entry(EXTRA_SOURCE, 'entry:8', '<%= era %>\n纪元设定正文', { title: '纪元触发器' }),
+    entry(EXTRA_SOURCE, 'entry:9', '<% const bond = 1 %>\n羁绊设定正文', { title: '世界/四传奇·羁绊' }),
+    entry(EXTRA_SOURCE, 'entry:10', '<% const maze = 1 %>\n迷宫设定正文', { title: '体系/迷宫' }),
+    entry(EXTRA_SOURCE, 'entry:11', '停用的规则', { title: '[停用规则]', enabled: false }),
+  ])
+  assert.equal(isRuleEntry(entries[0]), true)
+  assert.equal(isRuleEntry(entries[1]), true)
+  assert.equal(isRuleEntry(entries[2]), true)
+  assert.equal(isRuleEntry(entries[3]), true)
+  assert.equal(isRuleEntry(entries[4]), true)
+  assert.equal(isRuleEntry(entries[5]), false)
+  assert.equal(isRuleEntry(entries[10]), false)
+  assert.equal(isStructureMarkerEntry(entries[6]), true)
+  assert.equal(isMixedEjsEntry(entries[7]), true)
+  assert.equal(isMixedEjsEntry(entries[8]), true)
+  assert.equal(isMixedEjsEntry(entries[9]), true)
+  assert.equal(isMixedEjsEntry(entries[10]), false)
+  assert.equal(isMixedEjsEntry(entries[5]), false)
+
+  const staticRules = rulesFromBookEntries(entries)
+  assert.deepEqual(staticRules.map(rule => rule.id), [
+    'rule:entry:entry:0',
+    'rule:entry:entry:1',
+    'rule:entry:entry:2',
+    'rule:entry:entry:3',
+    'rule:entry:entry:4',
+  ])
+  assert.ok(staticRules.every(rule => rule.kind === 'entry' && rule.sources.length === 1))
+
+  const batches = batchEnabledEntries(entries)
+  const batchedIds = batches.flat().map(item => item.id).sort()
+  assert.deepEqual(batchedIds, ['entry:10', 'entry:5', 'entry:7', 'entry:8', 'entry:9'])
+  const mixed = batches.flat().find(item => item.id === 'entry:8')
+  assert.equal(mixed.runtime, true)
+  assert.equal(batches.flat().some(item => item.id === 'entry:0' || item.id === 'entry:6'), false)
+})
+
+test('超长 EJS 条目不被切成两段，而是整条单独成批', () => {
+  const longEjs = `<% const rows = ${'x'.repeat(17000)} %>\n纪元设定正文`
+  const entries = normalizeBookEntries([
+    entry(EXTRA_SOURCE, 'entry:0', longEjs, { title: '纪元触发器' }),
+    entry(EXTRA_SOURCE, 'entry:1', '普通设定', { title: '普通条目' }),
+  ])
+  const batches = batchEnabledEntries(entries)
+  assert.equal(batches.length, 2)
+  assert.deepEqual(batches[0].map(item => item.id), ['entry:0'])
+  assert.equal(batches[0][0].content, longEjs)
+  assert.equal(batches[0][0].runtime, true)
+  assert.deepEqual(batches[1].map(item => item.id), ['entry:1'])
+})
+
+test('混合条目的运行规则与整条规则分开归一化，非混合来源的运行规则被隔离', () => {
+  const entries = normalizeBookEntries([
+    entry(EXTRA_SOURCE, 'entry:0', '世界设定正文', { title: '世界' }),
+    entry(EXTRA_SOURCE, 'entry:1', '规则全文', { title: '[战斗回合协议]' }),
+    entry(EXTRA_SOURCE, 'entry:2', '<% const era = 1 %>\n纪元设定正文', { title: '纪元触发器' }),
+  ])
+  const normalized = normalizeWorldbookProposal({
+    entities: [],
+    rules: [
+      { title: '纪元切换', text: '条件满足时切换纪元。', trigger: '每年', sources: ['entry:2'] },
+      { title: '错误来源', text: '这条不应成为规则。', sources: ['entry:0'] },
+      { title: '重复', text: '相同规则。', sources: ['entry:2'] },
+      { title: '重复', text: '相同规则。', sources: ['entry:2'] },
+    ],
+  }, entries)
+  assert.equal(normalized.rules.length, 2)
+  assert.equal(normalized.rules[0].title, '纪元切换')
+  assert.ok(normalized.report.unresolved.some(item => item.text === '错误来源' && /不是混合条目/.test(item.reason)))
+  const rules = buildWorldbookRules(entries, normalized.rules)
+  assert.deepEqual(rules.map(rule => rule.kind), ['entry', 'runtime', 'runtime'])
+  assert.equal(rules[0].id, 'rule:entry:entry:1')
+  assert.equal(rules[1].id, 'rule:runtime:1')
+})
+
 test('基线版本追加、回退与存储校验', () => {
   const worldbooks = createEmptyWorldbooks()
   const book = { name: '书', source: EXTRA_SOURCE, revision: 'r1', globalEnabled: false, entries: normalizeBookEntries([entry(EXTRA_SOURCE, 'entry:0', '原文')]) }
@@ -265,6 +355,21 @@ test('基线版本追加、回退与存储校验', () => {
   assert.equal(normalized.baselines['standalone:worldbooks/extra.json'].versions.length, 2)
   assert.deepEqual(worldbookDocStats(normalized), { worldbooks: 1, worldbookVersions: 2 })
   assert.equal(normalized.baselines['standalone:worldbooks/extra.json'].versions[1].parsed.entities[0].note, '第二版修改')
+})
+
+test('旧基线缺少 rules 时按条目分类补齐规则库', () => {
+  const worldbooks = createEmptyWorldbooks()
+  const book = {
+    name: '旧书', source: EXTRA_SOURCE, revision: 'r1', globalEnabled: false,
+    entries: normalizeBookEntries([entry(EXTRA_SOURCE, 'entry:0', '规则正文', { title: '[战斗回合协议]' })]),
+  }
+  const { parsed, report } = normalizeWorldbookProposal({}, book.entries)
+  addWorldbookVersion(worldbooks, { source: EXTRA_SOURCE, name: '旧书', book, parsed, report, at: AT })
+  delete worldbooks.baselines['standalone:worldbooks/extra.json'].versions[0].rules
+  const normalized = normalizeWorldbooks(worldbooks, { strict: true })
+  const version = normalized.baselines['standalone:worldbooks/extra.json'].versions[0]
+  assert.equal(version.rules.length, 1)
+  assert.equal(version.rules[0].id, 'rule:entry:entry:0')
 })
 
 test('导出 v2 携带世界书基线且校验和覆盖基线；v1 导出仍可验证', () => {
@@ -480,6 +585,74 @@ test('服务：准备不落库、解析不改基线，确认后才追加版本�
   const afterRestore = JSON.parse(pluginData.value).worldbooks.baselines['standalone:worldbooks/extra.json']
   assert.equal(afterRestore.activeRev, 1)
   assert.equal(afterRestore.versions.length, 2)
+})
+
+test('服务：规则整条入基线，混合条目的运行规则可注入，规则/协议与结构标记不进模型批次', async () => {
+  const { host, llm } = createWorldbookHost()
+  const source = { kind: 'standalone', path: 'worldbooks/rules.json' }
+  const ruleText = '规则正文。'.repeat(1500)
+  const rulesBook = {
+    source,
+    name: '规则书',
+    revision: 'r1',
+    globalEnabled: false,
+    entries: [
+      entry(source, 'entry:0', '世界设定正文。', { title: '世界' }),
+      entry(source, 'entry:1', ruleText, { title: '[战斗回合协议]' }),
+      entry(source, 'entry:2', '<世界观·种族>', { title: '种族' }),
+      entry(source, 'entry:3', '<% const era = 1 %>\n纪元设定正文', { title: '纪元触发器' }),
+    ],
+  }
+  const originalRead = host.readWorldbook.bind(host)
+  const originalList = host.listWorldbooks.bind(host)
+  host.readWorldbook = async query => query.path === source.path ? rulesBook : originalRead(query)
+  host.listWorldbooks = async () => {
+    const listed = await originalList()
+    return {
+      ...listed,
+      standalone: [
+        ...listed.standalone,
+        { kind: 'standalone', path: source.path, name: rulesBook.name, globalEnabled: false, entryCount: 4, enabledCount: 4, revision: 'r1' },
+      ],
+    }
+  }
+  const seenIds = []
+  const service = createMemoryService(host, {
+    getLlm: () => llm,
+    generateWorldbookProposal: async ({ batches }) => {
+      seenIds.push(...batches.flat().map(item => item.id))
+      return {
+        rules: [{ title: '纪元切换', text: '条件满足时切换纪元。', trigger: '每年', sources: ['entry:3'] }],
+      }
+    },
+  })
+
+  const prepared = await service.worldbookPrepare({ gameId: 'game-a', source })
+  const parsed = await service.worldbookParse({ gameId: 'game-a', draftId: prepared.draftId })
+  assert.deepEqual(seenIds, ['entry:0', 'entry:3'])
+  assert.equal(parsed.rules.some(rule => rule.id === 'rule:entry:entry:1' && rule.kind === 'entry'), true)
+  assert.equal(parsed.rules.some(rule => rule.id === 'rule:runtime:1' && rule.kind === 'runtime'), true)
+
+  const committed = await service.worldbookCommit({
+    gameId: 'game-a', draftId: prepared.draftId, preview: { parsed: parsed.parsed },
+  })
+  assert.equal(committed.rules, 2)
+  const read = await service.worldbookRead({ gameId: 'game-a', id: sourceKeyOf(source) })
+  assert.equal(read.version.rules.length, 2)
+  assert.equal(read.version.rules.find(rule => rule.kind === 'runtime').text, '条件满足时切换纪元。')
+
+  const injected = await service.worldbookInjectRule({
+    gameId: 'game-a', id: sourceKeyOf(source), ruleId: 'rule:entry:entry:1',
+  })
+  assert.equal(injected.queued, true)
+  assert.equal(injected.chunks, 2)
+  const first = service.takeRuleInjectionChunk({ gameId: 'game-a' })
+  const second = service.takeRuleInjectionChunk({ gameId: 'game-a' })
+  assert.match(first, /^【世界书规则·\[战斗回合协议\]（1\/2）】\n/)
+  assert.match(second, /^【世界书规则·\[战斗回合协议\]（2\/2）】\n/)
+  assert.ok(first.length <= 8000 && second.length <= 8000)
+  assert.equal(service.takeRuleInjectionChunk({ gameId: 'game-a' }), '')
+  assert.equal(RULE_INJECTION_SECTIONS, 8)
 })
 
 test('服务：额外导入拒绝当前对局的内置与绑定世界书，其他来源仍可导入', async () => {

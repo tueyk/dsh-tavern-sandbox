@@ -1,7 +1,7 @@
 // dsh-tavern-sandbox 宿主侧入口。
 // 初始世界根 + 按轮增量（带代次）；人工入口、实体召回、导出导入与日志、世界书导入。
 
-import { HANDLER_PREFIX, createMemoryService } from './lib/service.mjs'
+import { HANDLER_PREFIX, RULE_INJECTION_SECTIONS, createMemoryService } from './lib/service.mjs'
 import { WORLDBOOK_MODEL_SESSION_PREFIX } from './lib/worldbook.mjs'
 
 export const name = 'dsh-tavern-sandbox'
@@ -138,6 +138,7 @@ export function apply(ctx) {
   registerHandle('worldbook-list', async args => service.worldbookList(args))
   registerHandle('worldbook-read', async args => service.worldbookRead(args))
   registerHandle('worldbook-restore', async args => service.worldbookRestore(args))
+  registerHandle('worldbook-inject-rule', async args => service.worldbookInjectRule(args))
   registerHandle('draft-begin', async args => service.beginWrite(args))
   registerHandle('draft-chunk', async args => service.appendWrite(args))
   registerHandle('draft-commit', async args => service.commitWrite(args))
@@ -161,6 +162,17 @@ export function apply(ctx) {
       })
     } catch (error) {
       warn('注册轮次注入失败:', error?.message || error)
+    }
+    for (let index = 1; index <= RULE_INJECTION_SECTIONS; index += 1) {
+      try {
+        tavern.turnSection({
+          name: `sandbox-worldbook-rules-${index}`,
+          position: 'last',
+          text: async args => service.takeRuleInjectionChunk(args),
+        })
+      } catch (error) {
+        warn(`注册规则注入 ${index} 失败:`, error?.message || error)
+      }
     }
   }
 }

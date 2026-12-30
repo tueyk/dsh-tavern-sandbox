@@ -793,6 +793,28 @@ window.__ModuleLoader__.load({
         }
       }
 
+      const injectWorldbookRule = async rule => {
+        if (busyRef.current || !wbView) return
+        busyRef.current = true
+        setBusy(true)
+        setError('')
+        setNotice('')
+        try {
+          const result = await call(ui, 'worldbook-inject-rule', {
+            gameId,
+            id: wbView.id,
+            rev: wbView.version?.rev,
+            ruleId: rule.id,
+          })
+          setNotice(`规则「${rule.title || rule.id}」已加入下一次正文注入${result?.chunks ? `（${result.chunks} 段）` : ''}`)
+        } catch (failure) {
+          setError(errorText(failure))
+        } finally {
+          busyRef.current = false
+          setBusy(false)
+        }
+      }
+
       const updateParsedGroup = (group, updater) => {
         setWbPreview(prev => {
           if (!prev) return prev
@@ -1267,6 +1289,7 @@ window.__ModuleLoader__.load({
       ]
       const logEntries = Array.isArray(logs?.logs) ? logs.logs : []
       const visibleLogs = logLevel === 'all' ? logEntries : logEntries.filter(item => item.level === logLevel)
+      const wbViewRules = Array.isArray(wbView?.version?.rules) ? wbView.version.rules : []
 
       return h('div', { className: 'sbs-root sbs-panel' },
         h('style', null, CSS),
@@ -1400,7 +1423,14 @@ window.__ModuleLoader__.load({
                       uncertain: wbPreview.report?.uncertain || [],
                       conditionalUntriggered: wbPreview.report?.conditionalUntriggered || [],
                     }, null, 2)))),
-                WB_CANDIDATE_GROUPS.map(([group, label]) => renderCandidateList(group, label))) : null,
+                WB_CANDIDATE_GROUPS.map(([group, label]) => renderCandidateList(group, label)),
+                h('div', { className: 'sbs-card' },
+                  h('div', { className: 'sbs-card-title' }, `规则/机制（${(wbPreview.rules || []).length}）`),
+                  h('div', { className: 'sbs-muted' }, '整条规则保留原条目；运行逻辑来自混合条目解析，不进入设定记忆。确认后可在基线内容里查看并注入下一轮。'),
+                  (wbPreview.rules || []).length
+                    ? (wbPreview.rules || []).map(rule => h('div', { className: 'sbs-subitem', key: rule.id },
+                      h('div', null, `${rule.kind === 'runtime' ? '运行逻辑' : '整条规则'} · ${rule.title || rule.id} · ${String(rule.text || '').length} 字`)))
+                    : h('div', { className: 'sbs-empty' }, '本批没有规则/机制。'))) : null,
               h('div', { className: 'sbs-card' },
                 h('div', { className: 'sbs-card-title' }, '已导入的世界书基线'),
                 h('div', { className: 'sbs-actions' },
@@ -1409,7 +1439,7 @@ window.__ModuleLoader__.load({
                   ? wbBaselines.map(baseline => h('div', { className: 'sbs-subitem', key: baseline.id },
                     h('div', null, `《${baseline.name}》 · 当前 v${baseline.activeRev} · ${baseline.sourceKey}`),
                     (baseline.versions || []).map(version => h('div', { className: 'sbs-version', key: `${baseline.id}-${version.rev}` },
-                      h('div', { className: 'sbs-muted' }, `v${version.rev} · ${version.at || ''} · 原条目 ${version.entries} 条 · 实体 ${version.counts?.entities ?? 0} · 事实 ${version.counts?.facts ?? 0} · 事件 ${version.counts?.events ?? 0}${baseline.activeRev === version.rev ? ' · 当前版本' : ''}`),
+                      h('div', { className: 'sbs-muted' }, `v${version.rev} · ${version.at || ''} · 原条目 ${version.entries} 条 · 规则/机制 ${version.rules ?? 0} 条 · 实体 ${version.counts?.entities ?? 0} · 事实 ${version.counts?.facts ?? 0} · 事件 ${version.counts?.events ?? 0}${baseline.activeRev === version.rev ? ' · 当前版本' : ''}`),
                       h('div', { className: 'sbs-actions' },
                         h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => viewWorldbookBaseline(baseline, version.rev) }, '查看'),
                         baseline.activeRev === version.rev
@@ -1418,12 +1448,23 @@ window.__ModuleLoader__.load({
                   : h('div', { className: 'sbs-empty' }, wbBaselinesLoading ? '读取中…' : '还没有导入过世界书。')),
               wbView ? h('div', { className: 'sbs-card' },
                 h('div', { className: 'sbs-card-title' }, `世界书基线内容：${wbView.name} v${wbView.version?.rev}`),
-                h('div', { className: 'sbs-muted' }, `当前使用 v${wbView.activeRev} · 原条目 ${wbView.version?.book?.entries?.length ?? 0} 条`),
+                h('div', { className: 'sbs-muted' }, `当前使用 v${wbView.activeRev} · 原条目 ${wbView.version?.book?.entries?.length ?? 0} 条 · 规则/机制 ${wbViewRules.length} 条`),
                 h('pre', { className: 'sbs-pre' }, JSON.stringify(wbView.version?.parsed || null, null, 2)),
                 h('details', { className: 'sbs-details' },
                   h('summary', null, '原条目与报告'),
-                  h('pre', { className: 'sbs-pre' }, JSON.stringify({ book: wbView.version?.book, report: wbView.version?.report }, null, 2)))) : null
-            ) : null,
+                  h('pre', { className: 'sbs-pre' }, JSON.stringify({ book: wbView.version?.book, report: wbView.version?.report }, null, 2))),
+                wbViewRules.length ? h('div', { className: 'sbs-subitem' },
+                  h('div', { className: 'sbs-card-title' }, '规则/机制'),
+                  h('div', { className: 'sbs-muted' }, '整条规则与运行逻辑保留在基线；点击“注入下一轮”后，下一次正文请求会带上该规则。'),
+                  wbViewRules.map(rule => h('div', { className: 'sbs-subitem', key: rule.id },
+                    h('div', null, `${rule.kind === 'runtime' ? '运行逻辑' : '整条规则'} · ${rule.title || rule.id} · ${String(rule.text || '').length} 字${rule.trigger ? ` · 触发：${rule.trigger}` : ''}`),
+                    rule.text ? h('details', { className: 'sbs-details' },
+                      h('summary', null, '查看正文'),
+                      h('pre', { className: 'sbs-pre' }, rule.text)) : null,
+                    h('div', { className: 'sbs-actions' },
+                      h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => injectWorldbookRule(rule) }, '注入下一轮'))))) : null
+            ) : null
+          ) : null,
             tab === 'logs' ? h('div', { className: 'sbs-panel' },
               h('div', { className: 'sbs-actions' },
                 h('button', { type: 'button', className: 'sbs-btn', disabled: logsLoading, onClick: loadLogs }, logsLoading ? '读取中…' : '刷新日志')),

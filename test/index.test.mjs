@@ -107,15 +107,20 @@ test('宿主入口注册处理器与轮次注入，不注册 promptSection', () 
     'dsh-tavern-sandbox/worldbook-catalog',
     'dsh-tavern-sandbox/worldbook-commit',
     'dsh-tavern-sandbox/worldbook-direct',
+    'dsh-tavern-sandbox/worldbook-inject-rule',
     'dsh-tavern-sandbox/worldbook-list',
     'dsh-tavern-sandbox/worldbook-parse',
     'dsh-tavern-sandbox/worldbook-prepare',
     'dsh-tavern-sandbox/worldbook-read',
     'dsh-tavern-sandbox/worldbook-restore',
   ])
-  assert.equal(sections.length, 1)
-  assert.equal(sections[0].name, 'sandbox-memory')
-  assert.equal(typeof sections[0].text, 'function')
+  assert.equal(sections.length, 9)
+  const memorySection = sections.find(section => section.name === 'sandbox-memory')
+  assert.ok(memorySection)
+  assert.equal(typeof memorySection.text, 'function')
+  const ruleSections = sections.filter(section => section.name.startsWith('sandbox-worldbook-rules-'))
+  assert.equal(ruleSections.length, 8)
+  assert.ok(ruleSections.every(section => section.position === 'last' && typeof section.text === 'function'))
   assert.equal(promptSections.length, 0)
 })
 
@@ -149,8 +154,9 @@ test('轮次注入回调读取当前输入与最近楼层并返回召回文本�
     gameId: 'game-a', data: { category: 'fact', title: '敲门', text: '开锁前先敲门', entityRefs: [entity.id] },
   })
   setTurn('game-a', 2, 'v2')
-  assert.equal(sections.length, 1)
-  const text = await sections[0].text({ gameId: 'game-a', turn: 2, input: '然后呢' })
+  assert.equal(sections.length, 9)
+  const memorySection = sections.find(section => section.name === 'sandbox-memory')
+  const text = await memorySection.text({ gameId: 'game-a', turn: 2, input: '然后呢' })
   assert.equal(text, '<沙盒记忆>\n【世界事实／设定】\n- 敲门：开锁前先敲门\n</沙盒记忆>')
   const debug = await handles.get('dsh-tavern-sandbox/recall-debug')({ gameId: 'game-a' })
   assert.equal(debug.turn, 2)
@@ -167,7 +173,8 @@ test('轮次注入回调失败时返回空字符串，不影响正文', async ()
     readGameData: async () => { throw new Error('broken store') },
   })
   apply({ tavern: host })
-  assert.equal(await sections[0].text({ gameId: 'game-a', input: '随便' }), '')
+  const memorySection = sections.find(section => section.name === 'sandbox-memory')
+  assert.equal(await memorySection.text({ gameId: 'game-a', input: '随便' }), '')
   const debug = await handles.get('dsh-tavern-sandbox/recall-debug')({ gameId: 'game-a' })
   assert.match(debug.error, /broken store/)
 })
