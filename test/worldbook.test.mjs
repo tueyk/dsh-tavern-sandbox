@@ -1252,7 +1252,7 @@ test('服务：补解析缺失条目在确认时合并进新版本并保留两�
   }
   const service = createMemoryService(setup.host, { getLlm: () => setup.llm })
   const baselineId = sourceKeyOf(EXTRA_SOURCE)
-  const prepared = await service.worldbookPrepareMissing({ gameId: 'game-a', id: baselineId })
+  const prepared = await service.worldbookPrepareMissing({ gameId: 'game-a', id: baselineId, refs: ['entry:1'] })
   assert.equal(prepared.book.entries.length, 1)
   assert.equal(prepared.book.entries[0].ref, 'entry:1')
   const parsedResult = await service.worldbookParse({ gameId: 'game-a', draftId: prepared.draftId })

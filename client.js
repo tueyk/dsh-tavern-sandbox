@@ -856,7 +856,7 @@ window.__ModuleLoader__.load({
         }
       }
 
-      const startWorldbookMissingRepair = async quality => {
+      const startWorldbookMissingRepair = async (quality, refs = null) => {
         const parseRunning = wbParse?.status === 'running' && wbDraft && wbParse.draftId === wbDraft.draftId
         if (busyRef.current || parseRunning || !quality) return
         busyRef.current = true
@@ -865,7 +865,9 @@ window.__ModuleLoader__.load({
         setNotice('')
         let prepared = null
         try {
-          prepared = await callLarge(ui, 'worldbook-prepare-missing', { gameId, id: quality.id, rev: quality.rev }, gameId)
+          const args = { gameId, id: quality.id, rev: quality.rev }
+          if (Array.isArray(refs) && refs.length) args.refs = refs
+          prepared = await callLarge(ui, 'worldbook-prepare-missing', args, gameId)
           const started = await requestWorldbookParse(prepared)
           setWbDraft(prepared)
           setWbPreview(null)
@@ -1775,7 +1777,12 @@ window.__ModuleLoader__.load({
               resetKey: `${wbQuality.id}:${wbQuality.rev}:missing`,
               emptyText: '没有漏解析的启用内容条目。',
               renderItem: item => h('div', { className: 'sbs-subitem', key: item.ref },
-                `${item.title} · ${item.ref} · ${item.chars} 字`),
+                h('div', null, `${item.title} · ${item.ref} · ${item.chars} 字`),
+                h('div', { className: 'sbs-actions' },
+                  h('button', {
+                    type: 'button', className: 'sbs-btn', disabled: busy || wbQualityBusy,
+                    onClick: () => startWorldbookMissingRepair(wbQuality, [item.ref]),
+                  }, '补解析此条'))),
             })),
           h('details', { className: 'sbs-details' },
             h('summary', null, `未解析报告（${unresolved.length}）`),
