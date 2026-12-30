@@ -25,6 +25,7 @@ window.__ModuleLoader__.load({
     const DRAFT_CHUNK_CHARS = 32 * 1024
     const DEFAULT_WORLDBOOK_PARSE_CONCURRENCY = 2
     const MAX_WORLDBOOK_PARSE_CONCURRENCY = 8
+    const WB_ENTRY_PAGE_SIZE = 30
 
     const call = (ui, path, args) => ui.callHost(`${PLUGIN}/${path}`, args)
     const errorText = error => String(error?.message || error || '未知错误')
@@ -208,6 +209,10 @@ window.__ModuleLoader__.load({
 .sbs-pre { white-space: pre-wrap; word-break: break-word; background: color-mix(in srgb, currentColor 5%, transparent); border-radius: 6px; padding: 8px; max-height: 360px; overflow: auto; }
 .sbs-details { border-top: 1px solid var(--dsw-alias-border-l2, color-mix(in srgb, currentColor 12%, transparent)); padding-top: 8px; }
 .sbs-details summary { cursor: pointer; font-weight: 600; }
+.sbs-pagination { display: flex; flex-direction: column; gap: 6px; padding: 6px 0; }
+.sbs-entry { border-left: 2px solid color-mix(in srgb, currentColor 16%, transparent); padding-left: 8px; margin-top: 4px; }
+.sbs-entry summary { cursor: pointer; font-weight: 600; overflow-wrap: anywhere; }
+.sbs-entry-body { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; }
 .sbs-version { border-left: 2px solid color-mix(in srgb, currentColor 18%, transparent); padding-left: 8px; margin-top: 6px; }
 .sbs-badge { display: inline-block; border: 1px solid currentColor; border-radius: 999px; padding: 0 6px; font-size: 11px; opacity: .7; margin-left: 4px; }
 .sbs-log-level { margin-left: 0; opacity: 1; }
@@ -424,6 +429,8 @@ window.__ModuleLoader__.load({
       const [wbParseConcurrency, setWbParseConcurrency] = React.useState(DEFAULT_WORLDBOOK_PARSE_CONCURRENCY)
       const [wbParseConcurrencyMax, setWbParseConcurrencyMax] = React.useState(MAX_WORLDBOOK_PARSE_CONCURRENCY)
       const [wbParseConcurrencySaving, setWbParseConcurrencySaving] = React.useState(false)
+      const [wbEntryPage, setWbEntryPage] = React.useState(1)
+      const [wbEntryPageJump, setWbEntryPageJump] = React.useState('')
       const busyRef = React.useRef(false)
 
       React.useEffect(() => {
@@ -478,6 +485,11 @@ window.__ModuleLoader__.load({
         setWbView(null)
         setWbParse(null)
       }, [gameId, ui])
+
+      React.useEffect(() => {
+        setWbEntryPage(1)
+        setWbEntryPageJump('')
+      }, [wbDraft?.draftId])
 
       const runWrite = async (path, args, message) => {
         if (busyRef.current) return null
@@ -1418,6 +1430,17 @@ window.__ModuleLoader__.load({
       const wbParsePercent = wbParseState && wbParseState.batchesTotal > 0
         ? Math.min(100, Math.max(0, Math.round((wbParseState.batchesDone / wbParseState.batchesTotal) * 100)))
         : (wbParseState?.status === 'succeeded' ? 100 : 0)
+      const wbDraftEntries = Array.isArray(wbDraft?.book?.entries) ? wbDraft.book.entries : []
+      const wbEntryPageCount = Math.max(1, Math.ceil(wbDraftEntries.length / WB_ENTRY_PAGE_SIZE))
+      const wbEntryPageSafe = Math.min(Math.max(1, wbEntryPage), wbEntryPageCount)
+      const wbEntryPageStart = (wbEntryPageSafe - 1) * WB_ENTRY_PAGE_SIZE
+      const wbEntryPageEntries = wbDraftEntries.slice(wbEntryPageStart, wbEntryPageStart + WB_ENTRY_PAGE_SIZE)
+      const goToWbEntryPage = value => {
+        const page = Number(value)
+        if (!Number.isInteger(page)) return
+        setWbEntryPage(Math.min(wbEntryPageCount, Math.max(1, page)))
+        setWbEntryPageJump('')
+      }
 
       return h('div', { className: 'sbs-root sbs-panel' },
         h('style', null, CSS),
@@ -1562,11 +1585,36 @@ window.__ModuleLoader__.load({
                   wbPreview ? h('button', { type: 'button', className: 'sbs-btn sbs-btn-primary', disabled: busy || wbParsing, onClick: commitWorldbook }, '确认导入') : null,
                   h('button', { type: 'button', className: 'sbs-btn sbs-btn-danger', disabled: busy, onClick: cancelWorldbookDraft }, '取消导入')),
                 h('details', { className: 'sbs-details' },
-                  h('summary', null, `原条目（${wbDraft.book?.entries?.length ?? 0}）`),
-                  (wbDraft.book?.entries || []).map(entry => h('div', { className: 'sbs-subitem', key: entry.ref },
-                    h('div', null, `${entry.enabled === false ? '停用' : '启用'} · ${entry.title || entry.comment || '（无标题）'} · ${entry.ref}`),
-                    h('div', { className: 'sbs-muted' }, `键：${Array.isArray(entry.primaryKeys) && entry.primaryKeys.length ? entry.primaryKeys.join('、') : '—'}${Array.isArray(entry.secondaryKeys) && entry.secondaryKeys.length ? ` · 次键：${entry.secondaryKeys.join('、')}` : ''}`),
-                    h('div', { className: 'sbs-text' }, entry.content || ''))))) : null,
+                  h('summary', null, `原条目（${wbDraftEntries.length}）`),
+                  h('div', { className: 'sbs-pagination' },
+                    h('div', { className: 'sbs-muted' }, `第 ${wbEntryPageSafe}/${wbEntryPageCount} 页 · 共 ${wbDraftEntries.length} 条`),
+                    h('div', { className: 'sbs-actions' },
+                      h('button', { type: 'button', className: 'sbs-btn', disabled: wbEntryPageSafe <= 1, onClick: () => goToWbEntryPage(1) }, '第一页'),
+                      h('button', { type: 'button', className: 'sbs-btn', disabled: wbEntryPageSafe <= 1, onClick: () => goToWbEntryPage(wbEntryPageSafe - 1) }, '上一页'),
+                      h('input', {
+                        type: 'number',
+                        className: 'sbs-input',
+                        style: { width: '76px' },
+                        min: 1,
+                        max: wbEntryPageCount,
+                        value: wbEntryPageJump,
+                        placeholder: '页码',
+                        'aria-label': '跳转页码',
+                        onChange: event => setWbEntryPageJump(event.target.value),
+                        onKeyDown: event => {
+                          if (event.key !== 'Enter' || !wbEntryPageJump.trim()) return
+                          event.preventDefault()
+                          goToWbEntryPage(wbEntryPageJump)
+                        },
+                      }),
+                      h('button', { type: 'button', className: 'sbs-btn', disabled: !wbEntryPageJump.trim(), onClick: () => goToWbEntryPage(wbEntryPageJump) }, '跳转'),
+                      h('button', { type: 'button', className: 'sbs-btn', disabled: wbEntryPageSafe >= wbEntryPageCount, onClick: () => goToWbEntryPage(wbEntryPageSafe + 1) }, '下一页'),
+                      h('button', { type: 'button', className: 'sbs-btn', disabled: wbEntryPageSafe >= wbEntryPageCount, onClick: () => goToWbEntryPage(wbEntryPageCount) }, '最后一页'))),
+                  wbEntryPageEntries.map(entry => h('details', { className: 'sbs-entry', key: entry.ref },
+                    h('summary', null, `${entry.enabled === false ? '停用' : '启用'} · ${entry.title || entry.comment || '（无标题）'} · ${entry.ref}`),
+                    h('div', { className: 'sbs-entry-body' },
+                      h('div', { className: 'sbs-muted' }, `键：${Array.isArray(entry.primaryKeys) && entry.primaryKeys.length ? entry.primaryKeys.join('、') : '—'}${Array.isArray(entry.secondaryKeys) && entry.secondaryKeys.length ? ` · 次键：${entry.secondaryKeys.join('、')}` : ''}`),
+                      h('div', { className: 'sbs-text' }, entry.content || '')))))) : null,
               wbPreview ? h(React.Fragment, null,
                 h('div', { className: 'sbs-card' },
                   h('div', { className: 'sbs-card-title' }, '解析预览（确认前可逐条编辑或删除）'),

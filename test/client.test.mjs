@@ -52,9 +52,12 @@ test('浏览器入口加载并注册沙盒记忆面板，带兼容模式提示�
   for (const route of ['export-memory', 'import-memory', 'list-backups', 'restore-backup', 'read-logs', 'report-error']) {
     assert.match(source, new RegExp(route))
   }
-  for (const label of ['世界书', '读取并解析', '解析导入', '确认导入', '世界书基线', '原条目', '解析预览', '回退到此版本', '规则/机制', '注入下一轮', '正在解析', '解析完成', '解析失败', '解析并发数']) {
+  for (const label of ['世界书', '读取并解析', '解析导入', '确认导入', '世界书基线', '原条目', '解析预览', '回退到此版本', '规则/机制', '注入下一轮', '正在解析', '解析完成', '解析失败', '解析并发数', '第一页', '上一页', '下一页', '最后一页', '跳转']) {
     assert.match(source, new RegExp(label))
   }
+  assert.match(source, /WB_ENTRY_PAGE_SIZE = 30/)
+  assert.match(source, /className: 'sbs-entry'/)
+  assert.match(source, /className: 'sbs-pagination'/)
   for (const route of [
     'worldbook-catalog', 'worldbook-direct', 'worldbook-prepare', 'worldbook-parse',
     'worldbook-parse-start', 'worldbook-parse-status', 'worldbook-parse-result', 'worldbook-commit',
