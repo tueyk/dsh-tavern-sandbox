@@ -271,7 +271,7 @@ test('llm 只通过动态 inject 获取；opencode 会话头只补世界书自�
   assert.equal(typeof requestListener?.listener, 'function')
   assert.equal(requestListener?.options?.global, true)
   const request = {
-    sessionId: 'dsh-tavern-sandbox-worldbook:game-a:run-1',
+    sessionId: 'tavern-sandbox-worldbook:game-a:run-1',
     provider: 'opencode-joueyk',
     baseURL: 'https://opencode.ai/zen/go/v1',
   }

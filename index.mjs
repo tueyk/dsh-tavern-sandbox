@@ -43,33 +43,6 @@ function injectOpencodeSessionHeader(headers, sessionId) {
   return true
 }
 
-function hasOpencodeSessionHeader(headers) {
-  if (!headers || typeof headers !== 'object') return false
-  if (typeof headers.has === 'function') return headers.has(OPENCODE_SESSION_HEADER)
-  return Object.keys(headers).some(key => key.toLowerCase() === OPENCODE_SESSION_HEADER)
-}
-
-function wbdebug(event, request, extra = {}) {
-  try {
-    const raw = String(request?.sessionId ?? '')
-    const worldbook = raw.startsWith(WORLDBOOK_MODEL_SESSION_PREFIX)
-    const line = {
-      at: new Date().toISOString(),
-      event,
-      sessionIdPresent: raw !== '',
-      sessionIdLength: raw.length,
-      worldbookSession: worldbook,
-      ...(worldbook ? { sessionId: raw } : {}),
-      provider: request?.provider ?? null,
-      model: request?.model ?? null,
-      baseURL: request?.baseURL ?? request?.baseUrl ?? null,
-      purpose: request?.purpose ?? null,
-      ...extra,
-    }
-    console.warn('[dsh-tavern-sandbox][wbdbg]', JSON.stringify(line))
-  } catch { /* ignore */ }
-}
-
 export function apply(ctx) {
   const tavern = ctx?.tavern
   if (!tavern || typeof tavern !== 'object') return
@@ -101,44 +74,17 @@ export function apply(ctx) {
       // 没有自定义 header 字段，只能通过 pi-ai 的请求头 waterfall 补。这里只
       // 给世界书解析自己的模型请求补，避免依赖宿主是否已注册同名钩子。
       ctx.on('llm-pi-ai/request-headers', (request, headers, next) => {
-        wbdebug('request-headers-enter', request)
         const current = next()
         try {
           const sessionId = String(request?.sessionId ?? '')
-          const prefixMatch = sessionId.startsWith(WORLDBOOK_MODEL_SESSION_PREFIX)
-          const opencodeRequest = isOpencodeRequest(request)
-          const headerBefore = hasOpencodeSessionHeader(current)
-          const injected = prefixMatch && opencodeRequest
-            ? injectOpencodeSessionHeader(current, sessionId)
-            : false
-          wbdebug('request-headers-after', request, {
-            prefixMatch,
-            opencodeRequest,
-            headerBefore,
-            headerAfter: hasOpencodeSessionHeader(current),
-            injected,
-            sameObject: current === headers,
-          })
-          if (!prefixMatch || !opencodeRequest) return current
+          if (!sessionId.startsWith(WORLDBOOK_MODEL_SESSION_PREFIX)) return current
+          if (!isOpencodeRequest(request)) return current
+          injectOpencodeSessionHeader(current, sessionId)
         } catch (error) {
           warn('注入 opencode 会话头失败:', error?.message || error)
-          wbdebug('request-headers-error', request, { error: String(error?.message || error) })
         }
         return current
       }, { global: true })
-
-      ctx.on('llm/stream', (request, next) => {
-        const sessionId = String(request?.sessionId ?? '')
-        if (sessionId.startsWith(WORLDBOOK_MODEL_SESSION_PREFIX)
-          || request?.provider === 'opencode-joueyk'
-          || request?.model === 'deepseek-v4.1-flash') {
-          wbdebug('llm-stream-enter', request, {
-            hasSignal: Boolean(request?.signal),
-            messageCount: Array.isArray(request?.messages) ? request.messages.length : null,
-          })
-        }
-        return next()
-      }, { global: true, prepend: true })
     } catch (error) {
       warn('注册 opencode 会话头钩子失败:', error?.message || error)
     }

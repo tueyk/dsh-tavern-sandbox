@@ -608,6 +608,10 @@ test('服务：同一次解析的多个批次共用同一个模型会话 id，�
   assert.ok(sessionIds[0].startsWith(WORLDBOOK_MODEL_SESSION_PREFIX))
 })
 
+test('模型会话前缀不携带会被酒馆指纹清洗删除的 dsh 标记', () => {
+  assert.equal(/(?:^|[\s/;,=_-])dsh(?:$|[\s/;,=_-])/i.test(WORLDBOOK_MODEL_SESSION_PREFIX), false)
+})
+
 test('服务：开局快照里的内置世界书即使为空也优先于库当前版；直读绑定书保留全局生效元数据', async () => {
   const setup = createWorldbookHost()
   setup.host.getCard = async () => ({ name: '英雄卡', character_book: { name: '空快照', entries: [] } })
