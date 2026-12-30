@@ -535,7 +535,13 @@ window.__ModuleLoader__.load({
         if (viewDraft?.id === row.id) setViewDraft(null)
         if (ruleDraft?.id === row.id) setRuleDraft(null)
         if (itemDraft?.id === row.id) setItemDraft(null)
-        if (row.kind === 'entity' && expandedId === row.id) setExpandedId(null)
+        if (row.kind === 'entity') {
+          setProfileDraft(draft => draft?.ownerId === row.id ? null : draft)
+          setViewDraft(draft => draft?.ownerId === row.id ? null : draft)
+          setRuleDraft(draft => draft?.ownerId === row.id ? null : draft)
+          setItemDraft(draft => draft?.ownerId === row.id ? null : draft)
+          if (expandedId === row.id) setExpandedId(null)
+        }
       }
 
       const restore = async (id, rev, baseRev) => {

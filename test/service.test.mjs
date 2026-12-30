@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createMemoryService } from '../lib/service.mjs'
-import { TURN_SCHEMA } from '../lib/store.mjs'
+import { TURN_SCHEMA, addRecord, createEmptyStore } from '../lib/store.mjs'
 
 const clone = value => value == null ? value : JSON.parse(JSON.stringify(value))
 
@@ -14,6 +14,7 @@ function createHost(overrides = {}) {
   const keyFor = (gameId, turn) => keys.get(gameId)?.get(turn) ?? null
   const host = {
     apiVersion: 2,
+    capabilities: { turnDataPage: 1 },
     readGameData: async ({ gameId }) => gameData.has(gameId) ? JSON.parse(gameData.get(gameId)) : null,
     saveGameData: async ({ gameId, data }) => { gameData.set(gameId, JSON.stringify(data)) },
     getTurnState: async ({ gameId }) => {
@@ -379,6 +380,78 @@ test('宿主缺少必要接口时状态为不通过、写入拒绝、召回返�
     error => error.code === 'HOST_MISSING',
   )
   assert.equal(await service.recallText({ gameId: 'game-a', input: 'A' }), '')
+})
+
+test('宿主没有声明按轮分页能力时状态不通过', () => {
+  const { host } = createHost({ capabilities: { turnDataPage: 0 } })
+  const service = createMemoryService(host)
+  const status = service.hostStatus()
+  assert.equal(status.ok, false)
+  assert.deepEqual(status.missing, ['turnDataPage'])
+})
+
+test('面板读取查不到当前轮次时报告错误，不静默只显示初始世界；召回仍降级', async () => {
+  const { host, setTurn } = createHost({ getTurnState: async () => { throw new Error('state broken') } })
+  const service = createMemoryService(host)
+  setTurn('game-a', 2, 'v2')
+  await assert.rejects(() => service.read({ gameId: 'game-a' }), /state broken/)
+  assert.equal(await service.recallText({ gameId: 'game-a', input: '随便' }), '')
+})
+
+test('读取当前轮数据遇到正文版本变化时重试一次再写入', async () => {
+  const fixture = createHost()
+  const original = fixture.host.listTurnData
+  let calls = 0
+  fixture.host.listTurnData = async args => {
+    calls += 1
+    if (calls === 1) throw Object.assign(new Error('stale'), { code: 'TAVERN_PLUGIN_STALE_VERSION' })
+    return original(args)
+  }
+  fixture.setTurn('game-a', 1, 'v1')
+  const service = createMemoryService(fixture.host)
+  const saved = await service.saveEntity({ gameId: 'game-a', data: { entityType: 'person', name: '艾琳' } })
+  assert.ok(saved.id.startsWith('ent_'))
+  assert.ok(calls >= 2)
+  const read = await service.read({ gameId: 'game-a' })
+  assert.ok(read.store.manual.records[saved.id])
+})
+
+test('最近楼层只有正文、没有 input 字段时仍按正文匹配实体', async () => {
+  const { host, setTurn, history } = createHost()
+  const service = createMemoryService(host)
+  const place = await service.saveEntity({ gameId: 'game-a', data: { entityType: 'place', name: '霜降城', aliases: ['北城'] } })
+  setTurn('game-a', 1, 'v1')
+  await service.saveFact({ gameId: 'game-a', data: { category: 'fact', title: '北门', text: '戌时关闭', entityRefs: [place.id] } })
+  history.set('game-a', [{ turn: 1, text: '北城门口有人。' }])
+  const text = await service.recallText({ gameId: 'game-a', input: '然后呢' })
+  assert.match(text, /北门：戌时关闭/)
+})
+
+test('大状态读取走分页并能完整还原', async () => {
+  const fixture = createHost()
+  const root = createEmptyStore()
+  const big = 'x'.repeat(4.2 * 1024 * 1024)
+  addRecord(root, 'fact', { category: 'fact', title: '大文本', text: big }, '2026-12-30T00:00:00.000Z', 'fact_big')
+  await fixture.host.saveGameData({ gameId: 'game-big', data: root })
+  const service = createMemoryService(fixture.host)
+  const first = await service.readTransport({ gameId: 'game-big' })
+  assert.equal(typeof first.pageToken, 'string')
+  assert.equal(first.store, undefined)
+  const parts = []
+  let offset = 0
+  while (offset < first.length) {
+    const part = service.readChunk({ gameId: 'game-big', pageToken: first.pageToken, offset })
+    assert.ok(part.chunk.length > 0)
+    parts.push(part.chunk)
+    offset = part.nextOffset
+  }
+  assert.equal(service.readEnd({ gameId: 'game-big', pageToken: first.pageToken }).ended, true)
+  const parsed = JSON.parse(parts.join(''))
+  assert.equal(parsed.manual.records.fact_big.versions[0].data.text.length, big.length)
+  await assert.rejects(
+    async () => service.readChunk({ gameId: 'game-big', pageToken: first.pageToken, offset: 0 }),
+    error => error.code === 'NOT_FOUND',
+  )
 })
 
 test('召回读取失败时跳过，不抛出到宿主', async () => {

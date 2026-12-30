@@ -21,7 +21,8 @@ DSH Tavern 的酒馆记忆系统独立插件（首版：人工入口、实体聚
 - 首版不做后台自动抽取、自动常驻核心、冲突裁定与来源优先级、向量或 LLM 重排、离线回放。
 - 宿主按轮数据限制：每条记录 64 KB、每局 2000 条、合计 8 MB。初始世界不受整局 256 KB 旧文档口径限制（宿主代码不设该上限）；单轮增量超过 64 KB 会明确报错，不截断。
 - 数据格式 `dsh-tavern-sandbox/game@3`／`turn@1`；工具自动读取并迁移旧 `game@2` 根数据。
-- 需要宿主接口：`readGameData`、`saveGameData`、`saveTurnData`、`listTurnData`、`getTurnState`、`getHistory`、`turnSection` 及面板调用接口。
+- 需要宿主接口：`readGameData`、`saveGameData`、`saveTurnData`、`listTurnData`、`getTurnState`、`getHistory`、`turnSection` 及面板调用接口；宿主暴露能力清单时还要求 `capabilities.turnDataPage === 1`。
+- 最近楼层的玩家输入只有在宿主 `getHistory` 返回 `input` 时参与匹配；只返回正文时，最近楼层按正文匹配，当前输入仍始终参与。
 
 ## 开发与测试
 

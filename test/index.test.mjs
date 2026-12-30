@@ -10,6 +10,7 @@ function createHost(overrides = {}) {
   const keyFor = (gameId, turn) => keys.get(gameId)?.get(turn) ?? null
   const host = {
     apiVersion: 2,
+    capabilities: { turnDataPage: 1 },
     handle: () => {},
     turnSection: () => {},
     promptSection: () => { throw new Error('不应注册 promptSection') },

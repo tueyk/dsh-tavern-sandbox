@@ -231,6 +231,22 @@ test('恢复版本时引用记录存在即可：已删除实体可等待恢复�
   assert.throws(() => restoreRecord(broken, 'fact_b', 1, AT), error => error.code === 'INVALID_ARGUMENT')
 })
 
+test('人物子记录可在所属人物隐藏时恢复，人物恢复后一并恢复', () => {
+  const state = baseStore()
+  addRecord(state, 'profileVariable', { ownerId: 'ent_ailin', category: '倾向', text: '先敲门' }, AT, 'pv_1')
+  addRecord(state, 'roleView', { ownerId: 'ent_ailin', about: '北门宵禁', awareness: '知道', attitude: '相信' }, AT, 'view_1')
+  retireRecord(state, 'pv_1', 1, AT)
+  retireRecord(state, 'view_1', 1, AT)
+  retireRecord(state, 'ent_ailin', 1, AT)
+  restoreRecord(state, 'pv_1', 1, AT)
+  restoreRecord(state, 'view_1', 1, AT)
+  assert.equal(state.manual.records.pv_1.activeRev, 1)
+  assert.equal(state.manual.records.view_1.activeRev, 1)
+  restoreRecord(state, 'ent_ailin', 1, AT)
+  assert.equal(state.manual.records.ent_ailin.activeRev, 1)
+  assert.equal(collectActiveRecords(state).filter(item => item.kind === 'profileVariable' || item.kind === 'roleView').length, 2)
+})
+
 test('普通物品升为关键物品：保留 id 与版本历史，自动建立持有关系并记录转换操作', () => {
   const state = baseStore()
   addRecord(state, 'item', { ownerId: 'ent_ailin', name: '铜钥匙', quantity: '一把', note: '旧钥匙' }, AT, 'item_key')
@@ -266,6 +282,32 @@ test('按轮增量重放与直接执行的结果一致，并延续操作序号',
   assert.deepEqual(replay.manual.records.ent_ailin, empty.manual.records.ent_ailin)
   assert.deepEqual(replay.manual.operations, empty.manual.operations)
   assert.equal(replay.manual.nextSeq, empty.manual.nextSeq)
+})
+
+test('按轮增量重放拒绝不连续的操作序号、重复操作与跳号版本', () => {
+  const state = createEmptyStore()
+  const added = addRecord(state, 'entity', { entityType: 'person', name: '艾琳' }, AT, 'ent_a')
+  assert.throws(
+    () => applyTurnIncrement(createEmptyStore(), { schema: TURN_SCHEMA, ops: [{ ...added.op, seq: 2 }] }),
+    error => error.code === 'INVALID_STORE',
+  )
+  assert.throws(
+    () => applyTurnIncrement(createEmptyStore(), { schema: TURN_SCHEMA, ops: [added.op, added.op] }),
+    error => error.code === 'INVALID_STORE',
+  )
+  const edited = editRecord(state, 'ent_a', { entityType: 'person', name: '艾琳', aliases: ['小艾'] }, 1, AT)
+  const jumped = { ...edited.op, version: { ...edited.op.version, rev: 5 } }
+  assert.throws(
+    () => applyTurnIncrement(createEmptyStore(), { schema: TURN_SCHEMA, ops: [added.op, jumped] }),
+    error => error.code === 'INVALID_STORE',
+  )
+  const restoreBad = {
+    seq: 2, at: AT, action: 'restore', targetId: 'ent_a', fromRev: 1, toRev: 99,
+  }
+  assert.throws(
+    () => applyTurnIncrement(createEmptyStore(), { schema: TURN_SCHEMA, ops: [added.op, restoreBad] }),
+    error => error.code === 'INVALID_STORE',
+  )
 })
 
 test('损坏的记录与操作序号不会阻断归一化', () => {
