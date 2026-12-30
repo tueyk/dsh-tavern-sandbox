@@ -2,12 +2,45 @@
 // 初始世界根 + 按轮增量（带代次）；人工入口、实体召回、导出导入与日志、世界书导入。
 
 import { HANDLER_PREFIX, createMemoryService } from './lib/service.mjs'
+import { WORLDBOOK_MODEL_SESSION_PREFIX } from './lib/worldbook.mjs'
 
 export const name = 'dsh-tavern-sandbox'
 export const inject = ['tavern']
 
 function warn(...args) {
   try { console.warn('[dsh-tavern-sandbox]', ...args) } catch { /* ignore */ }
+}
+
+const OPENCODE_SESSION_HEADER = 'x-opencode-session'
+
+function isOpencodeEndpoint(baseURL) {
+  const raw = baseURL instanceof URL ? baseURL.href : String(baseURL ?? '').trim()
+  if (!raw) return false
+  try {
+    const host = new URL(raw).hostname.toLowerCase().replace(/\.$/, '')
+    return host === 'opencode.ai' || host.endsWith('.opencode.ai')
+  } catch {
+    return false
+  }
+}
+
+function isOpencodeRequest(request) {
+  if (isOpencodeEndpoint(request?.baseURL ?? request?.baseUrl)) return true
+  return /^opencode(?:$|[-_.])/i.test(String(request?.provider ?? ''))
+}
+
+function injectOpencodeSessionHeader(headers, sessionId) {
+  if (!headers || typeof headers !== 'object') return false
+  const value = String(sessionId ?? '').trim()
+  if (!value || /[\r\n]/.test(value)) return false
+  if (typeof headers.has === 'function' && typeof headers.set === 'function') {
+    if (headers.has(OPENCODE_SESSION_HEADER)) return false
+    headers.set(OPENCODE_SESSION_HEADER, value)
+    return true
+  }
+  if (Object.keys(headers).some(key => key.toLowerCase() === OPENCODE_SESSION_HEADER)) return false
+  headers[OPENCODE_SESSION_HEADER] = value
+  return true
 }
 
 export function apply(ctx) {
@@ -34,6 +67,28 @@ export function apply(ctx) {
   // “cannot get property 'llm' without inject”）；llm 只能经上面的动态 inject 回调取得。
   const getLlm = () => runtimeLlm
   const service = createMemoryService(tavern, { getLlm })
+
+  if (typeof ctx?.on === 'function') {
+    try {
+      // opencode.ai 网关要求请求带 x-opencode-session；DSH 的 GenerateOptions
+      // 没有自定义 header 字段，只能通过 pi-ai 的请求头 waterfall 补。这里只
+      // 给世界书解析自己的模型请求补，避免依赖宿主是否已注册同名钩子。
+      ctx.on('llm-pi-ai/request-headers', (request, headers, next) => {
+        const current = next()
+        try {
+          const sessionId = String(request?.sessionId ?? '')
+          if (!sessionId.startsWith(WORLDBOOK_MODEL_SESSION_PREFIX)) return current
+          if (!isOpencodeRequest(request)) return current
+          injectOpencodeSessionHeader(current, sessionId)
+        } catch (error) {
+          warn('注入 opencode 会话头失败:', error?.message || error)
+        }
+        return current
+      }, { global: true })
+    } catch (error) {
+      warn('注册 opencode 会话头钩子失败:', error?.message || error)
+    }
+  }
 
   const registerHandle = (route, handler) => {
     if (typeof tavern.handle !== 'function') return

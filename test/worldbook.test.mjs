@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  WORLDBOOK_MODEL_SESSION_PREFIX,
   addWorldbookVersion,
   batchEnabledEntries,
   buildWorldbookUserPrompt,
@@ -583,6 +584,28 @@ test('服务：流式解析只收正文 text-delta、忽略 reasoning-delta，�
     () => failingService.worldbookParse({ gameId: 'game-a', draftId: failingDraft.draftId }),
     error => error.code === 'MODEL_CALL_FAILED' && /思考内容/.test(error.message),
   )
+})
+
+test('服务：同一次解析的多个批次共用同一个模型会话 id，供 opencode 会话头使用', async () => {
+  const setup = createWorldbookHost()
+  const originalRead = setup.host.readWorldbook
+  const bigEntries = Array.from({ length: 21 }, (_, index) =>
+    entry(EXTRA_SOURCE, `entry:${index}`, `第 ${index} 条原文。`, { title: `第 ${index} 条` }))
+  setup.host.readWorldbook = async query => query.path === EXTRA_SOURCE.path
+    ? { source: EXTRA_SOURCE, name: '大批书', revision: 'rbig', globalEnabled: true, entries: bigEntries }
+    : originalRead(query)
+  const sessionIds = []
+  setup.llm.stream = async function* (request) {
+    sessionIds.push(request.sessionId)
+    yield { type: 'text-delta', text: '{}' }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  }
+  const service = createMemoryService(setup.host, { getLlm: () => setup.llm })
+  const prepared = await service.worldbookPrepare({ gameId: 'game-a', source: EXTRA_SOURCE })
+  await service.worldbookParse({ gameId: 'game-a', draftId: prepared.draftId })
+  assert.ok(sessionIds.length > 1)
+  assert.equal(new Set(sessionIds).size, 1)
+  assert.ok(sessionIds[0].startsWith(WORLDBOOK_MODEL_SESSION_PREFIX))
 })
 
 test('服务：开局快照里的内置世界书即使为空也优先于库当前版；直读绑定书保留全局生效元数据', async () => {

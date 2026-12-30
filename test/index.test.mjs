@@ -232,18 +232,22 @@ test('宿主缺插件数据或删局接口时阻塞；删局通知会清理日�
   assert.ok(status.missing.includes('onGameRemoved'))
 })
 
-test('llm 只通过动态 inject 获取：严格上下文不直接访问 ctx.llm 或 ctx.get', async () => {
+test('llm 只通过动态 inject 获取；opencode 会话头只补世界书自己的请求', async () => {
   const handles = new Map()
   const { host } = createHost({
     handle: (route, handler) => handles.set(route, handler),
     turnSection: () => {},
   })
   const injectCalls = []
+  const listeners = []
   const target = {
     tavern: host,
     inject(deps, callback) {
       injectCalls.push({ deps, callback })
       return () => {}
+    },
+    on(event, listener, options) {
+      listeners.push({ event, listener, options })
     },
   }
   const ctx = new Proxy(target, {
@@ -262,4 +266,25 @@ test('llm 只通过动态 inject 获取：严格上下文不直接访问 ctx.llm
   const dispose = injectCalls[0].callback({ llm: fakeLlm })
   assert.equal(typeof dispose, 'function')
   dispose()
+
+  const requestListener = listeners.find(row => row.event === 'llm-pi-ai/request-headers')
+  assert.equal(typeof requestListener?.listener, 'function')
+  assert.equal(requestListener?.options?.global, true)
+  const request = {
+    sessionId: 'dsh-tavern-sandbox-worldbook:game-a:run-1',
+    provider: 'opencode-joueyk',
+    baseURL: 'https://opencode.ai/zen/go/v1',
+  }
+  const headers = new Headers()
+  const returned = requestListener.listener(request, headers, () => headers)
+  assert.equal(returned.get('x-opencode-session'), request.sessionId)
+  const providerOnlyHeaders = new Headers()
+  requestListener.listener({ ...request, baseURL: 'http://127.0.0.1:9' }, providerOnlyHeaders, () => providerOnlyHeaders)
+  assert.equal(providerOnlyHeaders.get('x-opencode-session'), request.sessionId)
+  const otherHeaders = new Headers()
+  requestListener.listener({ ...request, sessionId: 'some-other-session' }, otherHeaders, () => otherHeaders)
+  assert.equal(otherHeaders.get('x-opencode-session'), null)
+  const existingHeaders = new Headers({ 'x-opencode-session': 'existing' })
+  requestListener.listener(request, existingHeaders, () => existingHeaders)
+  assert.equal(existingHeaders.get('x-opencode-session'), 'existing')
 })
