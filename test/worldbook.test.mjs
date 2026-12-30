@@ -538,6 +538,53 @@ test('服务：直读内置书取快照原文、额外导入其他卡书、缺�
   assert.equal(noModelHost.pluginData.value, null)
 })
 
+test('服务：流式解析只收正文 text-delta、忽略 reasoning-delta，失败 finish 透传提供方原因', async () => {
+  const setup = createWorldbookHost()
+  const service = createMemoryService(setup.host, { getLlm: () => setup.llm })
+  setup.llm.stream = async function* () {
+    yield { type: 'block-start', index: 0, blockType: 'text' }
+    yield { type: 'reasoning-delta', index: 0, text: '思考内容不应进入正文 JSON' }
+    yield { type: 'text-delta', index: 0, text: JSON.stringify(fakeProposal) }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  }
+  const prepared = await service.worldbookPrepare({
+    gameId: 'game-a', source: { kind: 'standalone', path: EXTRA_SOURCE.path },
+  })
+  const parsed = await service.worldbookParse({ gameId: 'game-a', draftId: prepared.draftId })
+  assert.equal(parsed.parsed.entities.length, 3)
+  await service.worldbookCancel({ gameId: 'game-a', draftId: prepared.draftId })
+
+  const failing = createWorldbookHost()
+  const failingService = createMemoryService(failing.host, { getLlm: () => failing.llm })
+  const failingDraft = await failingService.worldbookPrepare({
+    gameId: 'game-a', source: { kind: 'standalone', path: EXTRA_SOURCE.path },
+  })
+  failing.llm.stream = async function* () {
+    yield { type: 'finish', reason: { kind: 'error', failure: { message: '账户余额不足', code: 'INSUFFICIENT_BALANCE' } } }
+  }
+  await assert.rejects(
+    () => failingService.worldbookParse({ gameId: 'game-a', draftId: failingDraft.draftId }),
+    error => error.code === 'MODEL_CALL_FAILED' && /账户余额不足/.test(error.message) && /INSUFFICIENT_BALANCE/.test(error.message),
+  )
+
+  failing.llm.stream = async function* () {
+    yield { type: 'finish', reason: { kind: 'max-tokens' } }
+  }
+  await assert.rejects(
+    () => failingService.worldbookParse({ gameId: 'game-a', draftId: failingDraft.draftId }),
+    error => error.code === 'MODEL_CALL_FAILED' && /输出上限/.test(error.message),
+  )
+
+  failing.llm.stream = async function* () {
+    yield { type: 'reasoning-delta', index: 0, text: '只有思考' }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  }
+  await assert.rejects(
+    () => failingService.worldbookParse({ gameId: 'game-a', draftId: failingDraft.draftId }),
+    error => error.code === 'MODEL_CALL_FAILED' && /思考内容/.test(error.message),
+  )
+})
+
 test('服务：开局快照里的内置世界书即使为空也优先于库当前版；直读绑定书保留全局生效元数据', async () => {
   const setup = createWorldbookHost()
   setup.host.getCard = async () => ({ name: '英雄卡', character_book: { name: '空快照', entries: [] } })
