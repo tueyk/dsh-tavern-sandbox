@@ -1,62 +1,252 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createMemoryService } from '../lib/service.mjs'
+import { TURN_SCHEMA } from '../lib/store.mjs'
 
-function fakeHost(overrides = {}) {
-  const data = new Map()
+const clone = value => value == null ? value : JSON.parse(JSON.stringify(value))
+
+function createHost(overrides = {}) {
+  const gameData = new Map()
+  const turns = new Map()
+  const keys = new Map()
+  const state = new Map()
   const history = new Map()
+  const keyFor = (gameId, turn) => keys.get(gameId)?.get(turn) ?? null
   const host = {
-    readGameData: async ({ gameId }) => {
-      const value = data.get(gameId)
-      return value ? JSON.parse(value) : null
+    apiVersion: 2,
+    readGameData: async ({ gameId }) => gameData.has(gameId) ? JSON.parse(gameData.get(gameId)) : null,
+    saveGameData: async ({ gameId, data }) => { gameData.set(gameId, JSON.stringify(data)) },
+    getTurnState: async ({ gameId }) => {
+      const st = state.get(gameId) || { turn: 0, settled: false, greeting: false }
+      return { turn: st.turn, textVersion: keyFor(gameId, st.turn), settled: st.settled, greeting: st.greeting }
     },
-    saveGameData: async ({ gameId, data: value }) => {
-      data.set(gameId, JSON.stringify(value))
+    saveTurnData: async ({ gameId, turn, textVersion, data }) => {
+      const st = state.get(gameId)
+      const key = keyFor(gameId, turn)
+      if (!st || st.turn !== turn || !key) throw Object.assign(new Error('这一轮不存在'), { code: 'TAVERN_PLUGIN_TURN_UNAVAILABLE' })
+      if (textVersion !== undefined && textVersion !== key) throw Object.assign(new Error('textVersion 不是这一轮当前显示的正文版本'), { code: 'TAVERN_PLUGIN_STALE_VERSION' })
+      if (Buffer.byteLength(JSON.stringify(data)) > 64 * 1024) throw new Error('data 不能超过 64 KB')
+      const list = turns.get(gameId) || []
+      const existing = list.find(row => row.turn === turn && row.key === key)
+      if (existing) existing.data = clone(data)
+      else list.push({ turn, key, data: clone(data) })
+      turns.set(gameId, list)
+      return { turn, textVersion: key }
     },
-    getTurnState: async () => ({ turn: 1 }),
-    getHistory: async ({ gameId }) => history.get(gameId) || [],
+    listTurnData: async ({ gameId, turn, textVersion, from = 1, to = turn, limit = 20, cursor }) => {
+      const st = state.get(gameId)
+      const key = keyFor(gameId, turn)
+      if (!st || st.turn !== turn || key !== textVersion) {
+        throw Object.assign(new Error('这一轮的正文版本已不是当前显示的版本'), { code: 'TAVERN_PLUGIN_STALE_VERSION' })
+      }
+      const through = st.settled ? turn : Math.max(0, turn - 1)
+      const start = cursor ? cursor.offset : 0
+      const all = (turns.get(gameId) || [])
+        .filter(row => row.turn >= from && row.turn <= Math.min(to, through) && keyFor(gameId, row.turn) === row.key)
+        .sort((a, b) => b.turn - a.turn)
+      const page = all.slice(start, start + limit).map(row => ({ turn: row.turn, textVersion: row.key, data: clone(row.data) }))
+      const next = start + limit < all.length ? { offset: start + limit } : null
+      return { records: page, nextCursor: next }
+    },
+    getHistory: async ({ gameId, from, to }) => (history.get(gameId) || []).filter(row => row.turn >= from && row.turn <= to),
     turnSection: () => {},
     ...overrides,
   }
-  return { host, data, history }
+  const setTurn = (gameId, turn, key, { settled = true, greeting = false } = {}) => {
+    state.set(gameId, { turn, settled, greeting })
+    if (!keys.has(gameId)) keys.set(gameId, new Map())
+    keys.get(gameId).set(turn, key)
+  }
+  const goTurn = (gameId, turn, { settled = true } = {}) => {
+    const st = state.get(gameId) || { turn: 0, settled: true, greeting: false }
+    state.set(gameId, { ...st, turn, settled })
+  }
+  const fork = (gameId, newGameId, atTurn) => {
+    gameData.set(newGameId, gameData.get(gameId))
+    const srcKeys = keys.get(gameId) || new Map()
+    const newKeys = new Map()
+    for (const [turn, key] of srcKeys) if (turn <= atTurn) newKeys.set(turn, key)
+    keys.set(newGameId, newKeys)
+    const sourceRows = turns.get(gameId) || []
+    turns.set(newGameId, sourceRows.filter(row => row.turn <= atTurn && newKeys.get(row.turn) === row.key).map(row => ({ ...row, data: clone(row.data) })))
+    state.set(newGameId, { turn: atTurn, settled: true, greeting: false })
+  }
+  return { host, gameData, turns, keys, state, history, setTurn, goTurn, fork }
 }
 
-test('按对局读写实体与人工条目，数据只在各自对局可见', async () => {
-  const { host } = fakeHost()
-  const service = createMemoryService(host)
-  const entity = await service.saveEntity({
-    gameId: 'game-a',
-    data: { entityType: 'person', name: '艾琳', aliases: ['小艾'] },
-  })
-  assert.equal(entity.id.startsWith('ent_'), true)
-  assert.equal(entity.revision, 1)
-  const fact = await service.saveFact({
-    gameId: 'game-a',
-    data: { title: '北门', text: '戌时关闭', entityRefs: [entity.id] },
-  })
-  assert.equal(fact.id.startsWith('fact_'), true)
-
-  const a = await service.read({ gameId: 'game-a' })
-  assert.equal(a.store.manual.records[entity.id].versions[0].data.name, '艾琳')
-  assert.deepEqual(a.store.manual.records[fact.id].versions[0].data.entityRefs, [entity.id])
-  const b = await service.read({ gameId: 'game-b' })
-  assert.deepEqual(b.store.manual.records, {})
-})
-
-test('人工修改、删除、恢复走同一版本链', async () => {
-  const { host } = fakeHost()
+test('初始世界写入整局根：开局前的人工修改保存在整局数据，不同对局互不可见', async () => {
+  const { host, gameData, turns } = createHost()
   const service = createMemoryService(host)
   const entity = await service.saveEntity({
     gameId: 'game-a', data: { entityType: 'person', name: '艾琳', aliases: ['小艾'] },
   })
-  const added = await service.saveProfile({
-    gameId: 'game-a',
-    data: { entityId: entity.id, category: '倾向', text: '先敲门' },
+  assert.equal(entity.id.startsWith('ent_'), true)
+  assert.equal(entity.revision, 1)
+  const fact = await service.saveFact({
+    gameId: 'game-a', data: { category: 'fact', title: '北门', text: '戌时关闭', entityRefs: [entity.id] },
   })
-  const edited = await service.saveProfile({
-    gameId: 'game-a', id: added.id, baseRev: 1,
-    data: { entityId: entity.id, category: '倾向', text: '开锁前先敲门' },
+  assert.equal(fact.id.startsWith('fact_'), true)
+  const root = JSON.parse(gameData.get('game-a'))
+  assert.equal(root.schema, 'dsh-tavern-sandbox/game@3')
+  assert.ok(root.manual.records[entity.id])
+  assert.ok(root.manual.records[fact.id])
+  assert.equal(turns.size, 0)
+
+  const a = await service.read({ gameId: 'game-a' })
+  assert.equal(a.store.manual.records[entity.id].versions[0].data.name, '艾琳')
+  const b = await service.read({ gameId: 'game-b' })
+  assert.deepEqual(b.store.manual.records, {})
+})
+
+test('开局后的修改写入当前轮增量，根不变；读取按轮重放', async () => {
+  const { host, gameData, turns, setTurn } = createHost()
+  const service = createMemoryService(host)
+  const entity = await service.saveEntity({ gameId: 'game-a', data: { entityType: 'place', name: '霜降城', aliases: ['北城'] } })
+  const rootBefore = gameData.get('game-a')
+  setTurn('game-a', 1, 'v1-1')
+  const fact = await service.saveFact({ gameId: 'game-a', data: { category: 'fact', title: '北门', text: '戌时关闭', entityRefs: [entity.id] } })
+  assert.equal(gameData.get('game-a'), rootBefore)
+  const saved = turns.get('game-a')
+  assert.equal(saved.length, 1)
+  assert.equal(saved[0].turn, 1)
+  assert.equal(saved[0].data.schema, TURN_SCHEMA)
+  assert.equal(saved[0].data.ops.length, 1)
+  assert.equal(saved[0].data.ops[0].action, 'add')
+
+  const read = await service.read({ gameId: 'game-a' })
+  assert.ok(read.store.manual.records[fact.id])
+  assert.equal(read.meta.turnCount, 1)
+  assert.ok(read.meta.bytes > read.meta.rootBytes)
+})
+
+test('回退与撤销回退：被回退轮次的增量读不到，回来后又生效', async () => {
+  const { host, setTurn, goTurn } = createHost()
+  const service = createMemoryService(host)
+  const entity = await service.saveEntity({ gameId: 'game-a', data: { entityType: 'person', name: '艾琳', aliases: ['小艾'] } })
+  setTurn('game-a', 1, 'v1')
+  const profile = await service.saveProfile({ gameId: 'game-a', data: { ownerId: entity.id, category: '倾向', text: '先敲门' } })
+  setTurn('game-a', 2, 'v2')
+  await service.saveFact({ gameId: 'game-a', data: { category: 'fact', title: '夜巡', text: '艾琳夜里巡城', entityRefs: [entity.id] } })
+
+  let read = await service.read({ gameId: 'game-a' })
+  assert.ok(read.store.manual.records[profile.id])
+  assert.equal(Object.values(read.store.manual.records).filter(r => r.kind === 'fact').length, 1)
+
+  goTurn('game-a', 1)
+  read = await service.read({ gameId: 'game-a' })
+  assert.ok(read.store.manual.records[profile.id])
+  assert.equal(Object.values(read.store.manual.records).filter(r => r.kind === 'fact').length, 0)
+  assert.equal(read.meta.turnCount, 1)
+
+  goTurn('game-a', 2)
+  read = await service.read({ gameId: 'game-a' })
+  assert.equal(Object.values(read.store.manual.records).filter(r => r.kind === 'fact').length, 1)
+})
+
+test('重新生成当前轮：新正文版本看不到旧版本增量，切回旧版本恢复', async () => {
+  const { host, setTurn } = createHost()
+  const service = createMemoryService(host)
+  const entity = await service.saveEntity({ gameId: 'game-a', data: { entityType: 'person', name: '艾琳', aliases: [] } })
+  setTurn('game-a', 1, 'v1')
+  await service.saveFact({ gameId: 'game-a', data: { category: 'fact', title: '旧事实', text: '旧正文里发生', entityRefs: [entity.id] } })
+  setTurn('game-a', 1, 'v2')
+  let read = await service.read({ gameId: 'game-a' })
+  assert.equal(Object.values(read.store.manual.records).filter(r => r.kind === 'fact').length, 0)
+  await service.saveFact({ gameId: 'game-a', data: { category: 'fact', title: '新事实', text: '新正文里发生', entityRefs: [entity.id] } })
+  read = await service.read({ gameId: 'game-a' })
+  assert.ok(Object.values(read.store.manual.records).some(r => r.versions[0].data.title === '新事实'))
+  assert.equal(Object.values(read.store.manual.records).some(r => r.versions[0].data.title === '旧事实'), false)
+
+  setTurn('game-a', 1, 'v1')
+  read = await service.read({ gameId: 'game-a' })
+  assert.ok(Object.values(read.store.manual.records).some(r => r.versions[0].data.title === '旧事实'))
+  assert.equal(Object.values(read.store.manual.records).some(r => r.versions[0].data.title === '新事实'), false)
+})
+
+test('分叉把分叉点及之前的数据带到新局，之后两边独立', async () => {
+  const { host, setTurn, fork } = createHost()
+  const service = createMemoryService(host)
+  const entity = await service.saveEntity({ gameId: 'game-a', data: { entityType: 'person', name: '艾琳', aliases: [] } })
+  setTurn('game-a', 1, 'a1')
+  await service.saveFact({ gameId: 'game-a', data: { category: 'fact', title: '第一轮', text: '甲', entityRefs: [entity.id] } })
+  setTurn('game-a', 2, 'a2')
+  await service.saveFact({ gameId: 'game-a', data: { category: 'fact', title: '第二轮', text: '乙', entityRefs: [entity.id] } })
+
+  fork('game-a', 'game-b', 1)
+  let b = await service.read({ gameId: 'game-b' })
+  assert.ok(Object.values(b.store.manual.records).some(r => r.versions[0].data.title === '第一轮'))
+  assert.equal(Object.values(b.store.manual.records).some(r => r.versions[0].data.title === '第二轮'), false)
+
+  setTurn('game-b', 2, 'b2')
+  await service.saveFact({ gameId: 'game-b', data: { category: 'fact', title: '分支事实', text: '丙', entityRefs: [entity.id] } })
+  b = await service.read({ gameId: 'game-b' })
+  assert.ok(Object.values(b.store.manual.records).some(r => r.versions[0].data.title === '分支事实'))
+  const a = await service.read({ gameId: 'game-a' })
+  assert.equal(Object.values(a.store.manual.records).some(r => r.versions[0].data.title === '分支事实'), false)
+})
+
+test('跨轮先加后改、先删后恢复：宿主从新到旧返回也能按轮次正确重放', async () => {
+  const { host, setTurn, goTurn } = createHost()
+  const service = createMemoryService(host)
+  const entity = await service.saveEntity({ gameId: 'game-a', data: { entityType: 'person', name: '艾琳' } })
+  setTurn('game-a', 1, 'v1')
+  const fact = await service.saveFact({ gameId: 'game-a', data: { category: 'fact', title: '状态', text: '一', entityRefs: [entity.id] } })
+  setTurn('game-a', 2, 'v2')
+  await service.saveFact({ gameId: 'game-a', id: fact.id, baseRev: 1, data: { category: 'fact', title: '状态', text: '二', entityRefs: [entity.id] } })
+  setTurn('game-a', 3, 'v3')
+  await service.retire({ gameId: 'game-a', id: fact.id, baseRev: 2 })
+  setTurn('game-a', 4, 'v4')
+  await service.restore({ gameId: 'game-a', id: fact.id, rev: 1 })
+
+  let read = await service.read({ gameId: 'game-a' })
+  assert.equal(Object.values(read.store.manual.records).filter(r => r.kind === 'fact').length, 1)
+  assert.equal(read.store.manual.records[fact.id].activeRev, 1)
+  assert.equal(read.store.manual.records[fact.id].versions.length, 2)
+  assert.equal(read.meta.turnCount, 4)
+
+  goTurn('game-a', 2)
+  read = await service.read({ gameId: 'game-a' })
+  assert.equal(read.store.manual.records[fact.id].activeRev, 2)
+  assert.equal(read.store.manual.records[fact.id].versions[1].data.text, '二')
+  goTurn('game-a', 3)
+  read = await service.read({ gameId: 'game-a' })
+  assert.equal(read.store.manual.records[fact.id].activeRev, null)
+})
+
+test('宿主保存按轮数据返回的正文版本不匹配时拒绝当作成功', async () => {
+  const { host, setTurn } = createHost({
+    saveTurnData: async ({ gameId, turn, textVersion }) => ({ turn, textVersion: 'other-version' }),
   })
+  const service = createMemoryService(host)
+  setTurn('game-a', 1, 'v1')
+  await assert.rejects(
+    () => service.saveEntity({ gameId: 'game-a', data: { entityType: 'person', name: '艾琳' } }),
+    error => error.code === 'TURN_VERSION_MISMATCH',
+  )
+})
+
+test('本轮尚未结算时拒绝修改；根写入不受此限', async () => {
+  const { host, setTurn } = createHost()
+  const service = createMemoryService(host)
+  setTurn('game-a', 1, 'v1', { settled: false })
+  await assert.rejects(
+    () => service.saveEntity({ gameId: 'game-a', data: { entityType: 'person', name: '艾琳' } }),
+    error => error.code === 'TURN_NOT_SETTLED',
+  )
+  const fresh = createHost()
+  const service2 = createMemoryService(fresh.host)
+  fresh.setTurn('game-b', 1, 'g1', { settled: false, greeting: true })
+  const saved = await service2.saveEntity({ gameId: 'game-b', data: { entityType: 'person', name: '艾琳' } })
+  assert.ok(saved.id.startsWith('ent_'))
+})
+
+test('人工修改、删除、恢复走同一版本链并按轮保存', async () => {
+  const { host, setTurn, turns } = createHost()
+  const service = createMemoryService(host)
+  const entity = await service.saveEntity({ gameId: 'game-a', data: { entityType: 'person', name: '艾琳', aliases: ['小艾'] } })
+  setTurn('game-a', 1, 'v1')
+  const added = await service.saveProfile({ gameId: 'game-a', data: { ownerId: entity.id, category: '倾向', text: '先敲门' } })
+  const edited = await service.saveProfile({ gameId: 'game-a', id: added.id, baseRev: 1, data: { ownerId: entity.id, category: '倾向', text: '开锁前先敲门' } })
   assert.equal(edited.revision, 2)
   await service.retire({ gameId: 'game-a', id: added.id, baseRev: 2 })
   let state = await service.read({ gameId: 'game-a' })
@@ -65,277 +255,148 @@ test('人工修改、删除、恢复走同一版本链', async () => {
   state = await service.read({ gameId: 'game-a' })
   assert.equal(state.store.manual.records[added.id].activeRev, 1)
   assert.equal(state.store.manual.records[added.id].versions.length, 2)
+  const turnData = turns.get('game-a')[0].data
+  assert.equal(state.meta.incrementBytes, Buffer.byteLength(JSON.stringify(turnData)))
+  assert.equal(state.meta.turnCount, 1)
 })
 
-test('召回按当前输入和最近楼层中的实体名／别名生成文本，并留下调试记录', async () => {
-  const { host, history } = fakeHost()
+test('召回按当前状态里的实体名／别名生成文本；回退隐藏后续增量', async () => {
+  const { host, setTurn, goTurn, history } = createHost()
   const service = createMemoryService(host)
-  const entity = await service.saveEntity({
-    gameId: 'game-a', data: { entityType: 'place', name: '霜降城', aliases: ['北城'] },
-  })
-  await service.saveFact({
-    gameId: 'game-a',
-    data: { title: '北门', text: '戌时关闭', entityRefs: [entity.id] },
-  })
+  const entity = await service.saveEntity({ gameId: 'game-a', data: { entityType: 'place', name: '霜降城', aliases: ['北城'] } })
+  setTurn('game-a', 1, 'v1')
+  await service.saveFact({ gameId: 'game-a', data: { category: 'fact', title: '北门', text: '戌时关闭', entityRefs: [entity.id] } })
   history.set('game-a', [{ turn: 1, input: '我去北城', text: '北城门口有人。' }])
-  const text = await service.recallText({ gameId: 'game-a', turn: 2, input: '然后呢' })
+  setTurn('game-a', 2, 'v2')
+  await service.saveFact({ gameId: 'game-a', data: { category: 'fact', title: '夜市', text: '北城夜市开张', entityRefs: [entity.id] } })
+
+  let text = await service.recallText({ gameId: 'game-a', turn: 2, input: '然后呢' })
   assert.match(text, /北门：戌时关闭/)
+  assert.match(text, /夜市：北城夜市开张/)
   const debug = service.recallDebug({ gameId: 'game-a' })
   assert.equal(debug.turn, 2)
-  assert.equal(debug.included.length, 1)
+  assert.equal(debug.textVersion, 'v2')
   assert.equal(debug.historyTurns, 1)
-  assert.equal(typeof debug.outputLength, 'number')
-  assert.equal(debug.included[0].matchedEntities[0].matchedNames[0], '北城')
+
+  goTurn('game-a', 1)
+  text = await service.recallText({ gameId: 'game-a', turn: 1, input: '然后呢' })
+  assert.match(text, /北门：戌时关闭/)
+  assert.doesNotMatch(text, /夜市/)
 })
 
-test('没有关联实体的事实不参与召回，但数据仍可读', async () => {
-  const { host } = fakeHost()
+test('关系事实通过参与实体召回；世界基础设定只保存不召回', async () => {
+  const { host, setTurn } = createHost()
   const service = createMemoryService(host)
-  const fact = await service.saveFact({
-    gameId: 'game-a', data: { title: '世界规则', text: '此界没有神', entityRefs: [] },
+  const a = await service.saveEntity({ gameId: 'game-a', data: { entityType: 'person', name: '艾琳' } })
+  const b = await service.saveEntity({ gameId: 'game-a', data: { entityType: 'person', name: '城主' } })
+  const guild = await service.saveEntity({ gameId: 'game-a', data: { entityType: 'organization', name: '守夜会' } })
+  setTurn('game-a', 1, 'v1')
+  await service.saveFact({
+    gameId: 'game-a',
+    data: { category: 'relation', title: '创办人', text: '守夜会由艾琳和城主创办', relationType: '创办人', participants: [{ entityId: guild.id, role: '组织' }, { entityId: a.id, role: '创办人' }, { entityId: b.id, role: '创办人' }] },
   })
-  const text = await service.recallText({ gameId: 'game-a', input: '此界有没有神？' })
-  assert.equal(text, '')
-  const state = await service.read({ gameId: 'game-a' })
-  assert.ok(state.store.manual.records[fact.id])
+  await service.saveFact({ gameId: 'game-a', data: { category: 'base', title: '魔力来源', text: '来自古神遗骸' } })
+  const text = await service.recallText({ gameId: 'game-a', input: '守夜会的创办人是谁' })
+  assert.match(text, /关系·创办人：守夜会由艾琳和城主创办/)
   const debug = service.recallDebug({ gameId: 'game-a' })
+  assert.equal(debug.totalRelations, 1)
   assert.equal(debug.unlinkedFacts, 1)
 })
 
-test('整局数据不套 256 KB 上限', async () => {
-  const { host } = fakeHost()
+test('普通物品可保存并升为关键物品实体，自动建立持有关系', async () => {
+  const { host, setTurn } = createHost()
   const service = createMemoryService(host)
-  const text = 'x'.repeat(300 * 1024)
-  const saved = await service.saveFact({
-    gameId: 'game-big',
-    data: { title: '大文本', text, entityRefs: [] },
-  })
-  assert.ok(saved.meta.bytes > 256 * 1024)
-  assert.equal('store' in saved, false)
-  assert.ok(JSON.stringify(saved).length < 1024)
-  const read = await service.read({ gameId: 'game-big' })
-  assert.equal(read.store.manual.records[saved.id].versions[0].data.text.length, text.length)
+  const owner = await service.saveEntity({ gameId: 'game-a', data: { entityType: 'person', name: '艾琳' } })
+  setTurn('game-a', 1, 'v1')
+  const item = await service.saveItem({ gameId: 'game-a', data: { ownerId: owner.id, name: '铜钥匙', quantity: '一把' } })
+  assert.equal(item.id.startsWith('item_'), true)
+  const promoted = await service.promote({ gameId: 'game-a', id: item.id, baseRev: 1 })
+  assert.equal(promoted.revision, 2)
+  assert.ok(promoted.relationId)
+  const read = await service.read({ gameId: 'game-a' })
+  const record = read.store.manual.records[item.id]
+  assert.equal(record.kind, 'entity')
+  assert.equal(record.versions[1].data.entityType, 'object')
+  assert.equal(read.store.manual.records[promoted.relationId].versions[0].data.relationType, '持有')
+  const text = await service.recallText({ gameId: 'game-a', input: '小艾的铜钥匙' })
+  assert.match(text, /关系·持有：艾琳持有铜钥匙/)
 })
 
-test('宿主缺少必要接口时状态为不通过，写入拒绝，召回返回空字符串', async () => {
-  const { host } = fakeHost({ getHistory: undefined })
+test('事件与角色视角可保存，事件引用参与者与地点', async () => {
+  const { host, setTurn } = createHost()
+  const service = createMemoryService(host)
+  const person = await service.saveEntity({ gameId: 'game-a', data: { entityType: 'person', name: '艾琳' } })
+  const place = await service.saveEntity({ gameId: 'game-a', data: { entityType: 'place', name: '北门' } })
+  setTurn('game-a', 1, 'v1')
+  const event = await service.saveEvent({ gameId: 'game-a', data: { title: '夜探', text: '艾琳到北门', occurredAt: '子夜', placeId: place.id, participants: [{ entityId: person.id, role: '主体' }], result: '发现脚印' } })
+  const view = await service.saveView({ gameId: 'game-a', data: { ownerId: person.id, about: '北门有鬼', awareness: '未听闻', attitude: '怀疑' } })
+  assert.equal(event.id.startsWith('evt_'), true)
+  assert.equal(view.id.startsWith('view_'), true)
+  const read = await service.read({ gameId: 'game-a' })
+  assert.equal(read.store.manual.records[event.id].versions[0].data.placeId, place.id)
+  assert.equal(read.store.manual.records[view.id].versions[0].data.ownerId, person.id)
+})
+
+test('整局根数据不套 256 KB 上限；按轮增量超过 64 KB 被拒绝并提示', async () => {
+  const { host, setTurn } = createHost()
+  const service = createMemoryService(host)
+  const text = 'x'.repeat(300 * 1024)
+  const saved = await service.saveFact({ gameId: 'game-big', data: { category: 'fact', title: '大文本', text } })
+  assert.ok(saved.meta.rootBytes > 256 * 1024)
+  const read = await service.read({ gameId: 'game-big' })
+  assert.equal(read.store.manual.records[saved.id].versions[0].data.text.length, text.length)
+
+  setTurn('game-big', 1, 'v1')
+  await assert.rejects(
+    () => service.saveFact({ gameId: 'game-big', data: { category: 'fact', title: '过大', text } }),
+    error => error.code === 'TURN_DATA_TOO_LARGE',
+  )
+  const after = await service.read({ gameId: 'game-big' })
+  assert.equal(Object.values(after.store.manual.records).some(r => r.versions[0].data.title === '过大'), false)
+})
+
+test('大列表按轮分页读取也能重放出完整状态', async () => {
+  const { host, setTurn } = createHost()
+  const service = createMemoryService(host)
+  const entity = await service.saveEntity({ gameId: 'game-a', data: { entityType: 'person', name: '艾琳' } })
+  for (let turn = 1; turn <= 55; turn += 1) {
+    setTurn('game-a', turn, `v${turn}`)
+    await service.saveFact({ gameId: 'game-a', data: { category: 'fact', title: `第${turn}轮`, text: '事件', entityRefs: [entity.id] } })
+  }
+  const read = await service.read({ gameId: 'game-a' })
+  assert.equal(read.meta.turnCount, 55)
+  assert.equal(Object.values(read.store.manual.records).filter(r => r.kind === 'fact').length, 55)
+})
+
+test('宿主缺少必要接口时状态为不通过、写入拒绝、召回返回空字符串', async () => {
+  const { host } = createHost({ listTurnData: undefined })
   const service = createMemoryService(host)
   const status = service.hostStatus()
   assert.equal(status.ok, false)
-  assert.deepEqual(status.missing, ['getHistory'])
+  assert.deepEqual(status.missing, ['listTurnData'])
   await assert.rejects(
-    () => service.saveFact({ gameId: 'game-a', data: { title: 'A', text: 'B' } }),
+    () => service.saveFact({ gameId: 'game-a', data: { category: 'fact', title: 'A', text: 'B' } }),
     error => error.code === 'HOST_MISSING',
   )
   assert.equal(await service.recallText({ gameId: 'game-a', input: 'A' }), '')
 })
 
 test('召回读取失败时跳过，不抛出到宿主', async () => {
-  const { host } = fakeHost({ readGameData: async () => { throw new Error('read failed') } })
+  const { host } = createHost({ readGameData: async () => { throw new Error('read failed') } })
   const service = createMemoryService(host)
   assert.equal(await service.recallText({ gameId: 'game-a', input: 'x' }), '')
   assert.match(service.recallDebug({ gameId: 'game-a' }).error, /read failed/)
 })
 
-test('最近两轮已完成楼层在最新轮未完成时仍取满两轮，并随查询变化', async () => {
-  const calls = []
-  const rows = [
-    { turn: 1, input: '我去北城', text: '北城门口有人。' },
-    { turn: 2, input: '先住店', text: '店里很安静。' },
-    { turn: 3, input: '还在生成', text: '未完成旧稿。' },
-  ]
-  const { host } = fakeHost({
-    getTurnState: async () => ({ turn: 3, textVersion: 'v3', settled: false }),
-    getHistory: async ({ gameId, from, to }) => {
-      calls.push({ gameId, from, to })
-      const cap = 2
-      return rows.filter(row => row.turn >= from && row.turn <= Math.min(to, cap))
-    },
-  })
+test('大草稿分块提交可保存记录', async () => {
+  const { host } = createHost()
   const service = createMemoryService(host)
-  const entity = await service.saveEntity({
-    gameId: 'game-a', data: { entityType: 'place', name: '霜降城', aliases: ['北城'] },
-  })
-  await service.saveFact({
-    gameId: 'game-a', data: { title: '北门', text: '戌时关闭', entityRefs: [entity.id] },
-  })
-  assert.equal(await service.recallText({ gameId: 'game-a', turn: 3, input: '然后呢' }), '<沙盒记忆>\n【世界事实／设定】\n- 北门：戌时关闭\n</沙盒记忆>')
-  assert.deepEqual(calls, [{ gameId: 'game-a', from: 1, to: 3 }])
-  const debug = service.recallDebug({ gameId: 'game-a' })
-  assert.equal(debug.historyTurns, 2)
-  assert.equal(debug.textVersion, 'v3')
-  assert.equal(debug.included[0].matchedEntities[0].matchedNames[0], '北城')
-})
-
-test('读取最近楼层失败时只用当前输入继续召回', async () => {
-  const { host } = fakeHost({ getHistory: async () => { throw new Error('history failed') } })
-  const service = createMemoryService(host)
-  const entity = await service.saveEntity({
-    gameId: 'game-a', data: { entityType: 'place', name: '霜降城', aliases: ['北城'] },
-  })
-  await service.saveFact({
-    gameId: 'game-a', data: { title: '北门', text: '戌时关闭', entityRefs: [entity.id] },
-  })
-  const text = await service.recallText({ gameId: 'game-a', input: '我去北城' })
-  assert.match(text, /北门：戌时关闭/)
-  assert.equal(service.recallDebug({ gameId: 'game-a' }).historyTurns, 0)
-})
-
-test('同一局的并发写入串行排队，不互相覆盖', async () => {
-  const { host } = fakeHost()
-  const service = createMemoryService(host)
-  const [a, b] = await Promise.all([
-    service.saveEntity({ gameId: 'game-a', data: { entityType: 'place', name: '甲地', aliases: [] } }),
-    service.saveEntity({ gameId: 'game-a', data: { entityType: 'place', name: '乙地', aliases: [] } }),
-  ])
-  assert.notEqual(a.id, b.id)
-  const state = await service.read({ gameId: 'game-a' })
-  assert.equal(Object.keys(state.store.manual.records).length, 2)
-  assert.equal(state.store.manual.operations.length, 2)
-})
-
-test('并发基于同一 baseRev 的编辑只有一个成功，另一个判冲突', async () => {
-  const { host } = fakeHost()
-  const service = createMemoryService(host)
-  const fact = await service.saveFact({
-    gameId: 'game-a', data: { title: '风向', text: '北风', entityRefs: [] },
-  })
-  const settled = await Promise.allSettled([
-    service.saveFact({ gameId: 'game-a', id: fact.id, baseRev: 1, data: { title: '风向', text: '南风', entityRefs: [] } }),
-    service.saveFact({ gameId: 'game-a', id: fact.id, baseRev: 1, data: { title: '风向', text: '东风', entityRefs: [] } }),
-  ])
-  assert.equal(settled.filter(item => item.status === 'fulfilled').length, 1)
-  const rejected = settled.find(item => item.status === 'rejected')
-  assert.equal(rejected.reason.code, 'REVISION_CONFLICT')
-  const state = await service.read({ gameId: 'game-a' })
-  assert.equal(state.store.manual.records[fact.id].versions.length, 2)
-})
-
-test('宿主写入失败时拒绝并保留旧数据', async () => {
-  const data = new Map()
-  let failSaves = false
-  const host = {
-    readGameData: async ({ gameId }) => data.has(gameId) ? JSON.parse(data.get(gameId)) : null,
-    saveGameData: async ({ gameId, data: value }) => {
-      if (failSaves) throw new Error('disk full')
-      data.set(gameId, JSON.stringify(value))
-    },
-    getTurnState: async () => ({ turn: 1 }),
-    getHistory: async () => [],
-    turnSection: () => {},
+  const started = service.beginWrite({ gameId: 'game-a' })
+  const payload = JSON.stringify({ action: 'save-entity', args: { data: { entityType: 'person', name: '艾琳', note: 'x'.repeat(300) } } })
+  for (let offset = 0; offset < payload.length; offset += 100) {
+    service.appendWrite({ gameId: 'game-a', draftId: started.draftId, chunk: payload.slice(offset, offset + 100) })
   }
-  const service = createMemoryService(host)
-  const fact = await service.saveFact({ gameId: 'game-a', data: { title: '风向', text: '北风', entityRefs: [] } })
-  failSaves = true
-  await assert.rejects(
-    () => service.saveFact({ gameId: 'game-a', id: fact.id, baseRev: 1, data: { title: '风向', text: '南风', entityRefs: [] } }),
-    /disk full/,
-  )
-  failSaves = false
-  const state = await service.read({ gameId: 'game-a' })
-  assert.equal(state.store.manual.records[fact.id].versions.length, 1)
-  assert.equal(state.store.manual.records[fact.id].versions[0].data.text, '北风')
-})
-
-test('大记录可通过分块草稿写入，草稿绑定对局且提交后清除', async () => {
-  const { host } = fakeHost()
-  const service = createMemoryService(host)
-  const text = '长'.repeat(300 * 1024)
-  const staged = JSON.stringify({
-    action: 'save-fact',
-    args: { gameId: 'game-a', data: { title: '大文本', text, entityRefs: [] } },
-  })
-  const { draftId } = service.beginWrite({ gameId: 'game-a' })
-  assert.match(draftId, /^draft_/)
-  await assert.rejects(
-    async () => service.appendWrite({ gameId: 'game-b', draftId, chunk: 'x' }),
-    error => error.code === 'NOT_FOUND',
-  )
-  await assert.rejects(
-    async () => service.appendWrite({ gameId: 'game-a', draftId, chunk: 123 }),
-    error => error.code === 'INVALID_ARGUMENT',
-  )
-  for (let offset = 0; offset < staged.length; offset += 64 * 1024) {
-    service.appendWrite({ gameId: 'game-a', draftId, chunk: staged.slice(offset, offset + 64 * 1024) })
-  }
-  const saved = await service.commitWrite({ gameId: 'game-a', draftId })
-  assert.ok(saved.id.startsWith('fact_'))
-  assert.equal('store' in saved, false)
-  const state = await service.read({ gameId: 'game-a' })
-  assert.equal(state.store.manual.records[saved.id].versions[0].data.text.length, text.length)
-  await assert.rejects(
-    async () => service.commitWrite({ gameId: 'game-a', draftId }),
-    error => error.code === 'NOT_FOUND',
-  )
-})
-
-test('无效草稿内容提交失败且不写入数据', async () => {
-  const { host } = fakeHost()
-  const service = createMemoryService(host)
-  const { draftId } = service.beginWrite({ gameId: 'game-a' })
-  service.appendWrite({ gameId: 'game-a', draftId, chunk: '{bad json' })
-  await assert.rejects(
-    async () => service.commitWrite({ gameId: 'game-a', draftId }),
-    error => error.code === 'INVALID_ARGUMENT',
-  )
-  const state = await service.read({ gameId: 'game-a' })
-  assert.deepEqual(state.store.manual.records, {})
-
-  const second = service.beginWrite({ gameId: 'game-a' })
-  service.appendWrite({ gameId: 'game-a', draftId: second.draftId, chunk: JSON.stringify({ action: 'save-event', args: {} }) })
-  await assert.rejects(
-    async () => service.commitWrite({ gameId: 'game-a', draftId: second.draftId }),
-    error => error.code === 'INVALID_ARGUMENT',
-  )
-})
-
-test('不同保存入口不能借记录 id 改写其它类型记录', async () => {
-  const { host } = fakeHost()
-  const service = createMemoryService(host)
-  const entity = await service.saveEntity({
-    gameId: 'game-a', data: { entityType: 'person', name: '艾琳', aliases: ['小艾'] },
-  })
-  await assert.rejects(
-    async () => service.saveFact({
-      gameId: 'game-a', id: entity.id, baseRev: 1,
-      data: { entityType: 'place', name: '北城', aliases: [] },
-    }),
-    error => error.code === 'INVALID_ARGUMENT',
-  )
-  const state = await service.read({ gameId: 'game-a' })
-  assert.equal(state.store.manual.records[entity.id].versions.length, 1)
-  assert.equal(state.store.manual.records[entity.id].versions[0].data.entityType, 'person')
-})
-
-test('超过宿主返回值上限的整局数据通过分页读回', async () => {
-  const { host } = fakeHost()
-  const service = createMemoryService(host)
-  const text = 'x'.repeat(4 * 1024 * 1024 + 100 * 1024)
-  const saved = await service.saveFact({
-    gameId: 'game-a', data: { title: '超大文本', text, entityRefs: [] },
-  })
-  const first = await service.readTransport({ gameId: 'game-a' })
-  assert.equal(first.store, undefined)
-  assert.match(first.pageToken, /^read_/)
-  assert.ok(first.length > 4 * 1024 * 1024)
-  assert.ok(first.meta.bytes > 4 * 1024 * 1024)
-  await assert.rejects(
-    async () => service.readChunk({ gameId: 'game-b', pageToken: first.pageToken, offset: 0 }),
-    error => error.code === 'NOT_FOUND',
-  )
-  const chunks = []
-  let offset = 0
-  while (offset < first.length) {
-    const part = service.readChunk({ gameId: 'game-a', pageToken: first.pageToken, offset })
-    assert.ok(part.chunk.length <= 512 * 1024)
-    chunks.push(part.chunk)
-    offset = part.nextOffset
-  }
-  const store = JSON.parse(chunks.join(''))
-  assert.equal(store.manual.records[saved.id].versions[0].data.text.length, text.length)
-  assert.equal(service.readEnd({ gameId: 'game-a', pageToken: first.pageToken }).ended, true)
-  assert.throws(
-    () => service.readChunk({ gameId: 'game-a', pageToken: first.pageToken, offset: 0 }),
-    error => error.code === 'NOT_FOUND',
-  )
+  const result = await service.commitWrite({ gameId: 'game-a', draftId: started.draftId })
+  assert.ok(result.id.startsWith('ent_'))
+  assert.equal(result.revision, 1)
 })

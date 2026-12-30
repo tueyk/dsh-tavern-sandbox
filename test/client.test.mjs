@@ -17,7 +17,7 @@ function loadClient() {
   return { plugin, source }
 }
 
-test('浏览器入口加载并注册沙盒记忆面板，带兼容模式提示', () => {
+test('浏览器入口加载并注册沙盒记忆面板，带兼容模式提示与新页签', () => {
   const { plugin, source } = loadClient()
   assert.equal(plugin.name, 'dsh-tavern-sandbox')
   assert.deepEqual([...plugin.inject], ['tavernUi'])
@@ -35,6 +35,11 @@ test('浏览器入口加载并注册沙盒记忆面板，带兼容模式提示',
   assert.equal(typeof element.type, 'function')
   assert.match(source, /SillyTavern 兼容请求模式/)
   assert.match(source, /split\(\/\[[^\]]*、[^\]]*\]\//)
+  assert.match(source, /事实与连接/)
+  assert.match(source, /角色视角/)
+  assert.match(source, /地点规则/)
+  assert.match(source, /普通物品/)
+  assert.match(source, /升为关键物品/)
 })
 
 test('宿主接口版本不足时仍注册面板并显示阻塞', () => {

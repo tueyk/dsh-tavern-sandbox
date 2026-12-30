@@ -1,5 +1,5 @@
 // dsh-tavern-sandbox 宿主侧入口。
-// 首版：人工入口 + 整局存储 + 本地召回；不调用模型。
+// 初始世界根 + 按轮增量；人工入口与实体召回；不调用模型。
 
 import { HANDLER_PREFIX, createMemoryService } from './lib/service.mjs'
 
@@ -31,7 +31,12 @@ export function apply(ctx) {
   registerHandle('read-end', async args => service.readEnd(args))
   registerHandle('save-entity', async args => service.saveEntity(args))
   registerHandle('save-fact', async args => service.saveFact(args))
+  registerHandle('save-event', async args => service.saveEvent(args))
   registerHandle('save-profile', async args => service.saveProfile(args))
+  registerHandle('save-view', async args => service.saveView(args))
+  registerHandle('save-rule', async args => service.saveRule(args))
+  registerHandle('save-item', async args => service.saveItem(args))
+  registerHandle('promote-item', async args => service.promote(args))
   registerHandle('retire', async args => service.retire(args))
   registerHandle('restore', async args => service.restore(args))
   registerHandle('recall-debug', async args => service.recallDebug(args))
