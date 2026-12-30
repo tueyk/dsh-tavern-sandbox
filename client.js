@@ -11,7 +11,8 @@ window.__ModuleLoader__.load({
     const ENTITY_TYPES = [['person', '人物'], ['place', '地点'], ['object', '关键物品'], ['organization', '组织']]
     const TYPE_LABEL = Object.fromEntries(ENTITY_TYPES)
     const FACT_CATEGORIES = [['base', '世界基础设定'], ['fact', '世界事实／设定'], ['relation', '关系与连接']]
-    const FACT_LABEL = Object.fromEntries(FACT_CATEGORIES)
+    const FACT_LABEL = { ...Object.fromEntries(FACT_CATEGORIES), profile: '人物档案' }
+    const factCategoryOf = value => value === 'relation' ? 'relation' : value === 'base' ? 'base' : value === 'profile' ? 'profile' : 'fact'
     const EMPTY_ENTITY = { id: '', baseRev: null, entityType: 'person', name: '', aliases: '', note: '' }
     const EMPTY_FACT = { id: '', baseRev: null, category: 'fact', title: '', text: '', entityRefs: [], relationType: '', participants: [], validFrom: '', validTo: '', note: '' }
     const EMPTY_EVENT = { id: '', baseRev: null, title: '', text: '', occurredAt: '', placeId: '', participants: [], result: '', note: '' }
@@ -447,6 +448,7 @@ window.__ModuleLoader__.load({
       const [busy, setBusy] = React.useState(false)
       const [refreshToken, setRefreshToken] = React.useState(0)
       const [tab, setTab] = React.useState('entities')
+      const [factFilter, setFactFilter] = React.useState('')
       const [expandedId, setExpandedId] = React.useState(null)
       const [entityDraft, setEntityDraft] = React.useState(null)
       const [factDraft, setFactDraft] = React.useState(null)
@@ -496,6 +498,7 @@ window.__ModuleLoader__.load({
         setStore(null)
         setMeta(null)
         setExpandedId(null)
+        setFactFilter('')
         setEntityDraft(null)
         setFactDraft(null)
         setEventDraft(null)
@@ -897,12 +900,12 @@ window.__ModuleLoader__.load({
         }
       }
 
-      const reclassifyWorldbookBaseFacts = async () => {
+      const reclassifyWorldbookProfiles = async () => {
         if (busyRef.current || wbQualityBusy || !wbQuality) return
-        const count = wbQuality.characterBaseFacts?.length || 0
+        const count = wbQuality.characterProfileFacts?.length || 0
         if (!count) return
         if (typeof window.confirm === 'function'
-          && !window.confirm(`将 ${count} 条以人物为主体的世界基础设定移入世界事实，生成新版本？原版本会保留。`)) return
+          && !window.confirm(`将 ${count} 条人物直接属性的分类改为人物档案，人物经历仍保留为事实；生成新版本？原版本会保留。`)) return
         busyRef.current = true
         setBusy(true)
         setWbQualityBusy(true)
@@ -910,7 +913,7 @@ window.__ModuleLoader__.load({
         setNotice('')
         try {
           const result = await callWrite(ui, 'worldbook-repair-reclassify', { gameId, id: wbQuality.id, rev: wbQuality.rev })
-          setNotice(`已将 ${result.changed} 条人物基础设定移到世界事实，生成 v${result.rev}`)
+          setNotice(`已将 ${result.changed} 条人物直接属性归入人物档案，生成 v${result.rev}`)
           await loadWorldbookBaselines()
           setWbActiveRefresh(value => value + 1)
           await checkWorldbookQuality({ id: wbQuality.id })
@@ -1127,7 +1130,8 @@ window.__ModuleLoader__.load({
           return `${item.entityType} · ${item.name}${aliases} · 键 ${item.key || '—'}`
         }
         if (group === 'facts') {
-          const label = item.category === 'relation' ? `关系·${item.relationType || '—'}` : (item.category === 'base' ? '世界基础设定' : '世界事实')
+          const category = factCategoryOf(item.category)
+          const label = category === 'relation' ? `关系·${item.relationType || '—'}` : FACT_LABEL[category]
           return `${label} · ${item.title}：${item.text}`
         }
         if (group === 'events') return `事件 · ${item.title}：${item.text}`
@@ -1139,7 +1143,8 @@ window.__ModuleLoader__.load({
         if (!item || typeof item !== 'object') return String(item)
         if (group === 'entities') return `${TYPE_LABEL[item.entityType] || item.entityType || '实体'} · ${item.name || '（无名）'}`
         if (group === 'facts') {
-          const label = item.category === 'relation' ? `关系·${item.relationType || '—'}` : (item.category === 'base' ? '世界基础设定' : '世界事实')
+          const category = factCategoryOf(item.category)
+          const label = category === 'relation' ? `关系·${item.relationType || '—'}` : FACT_LABEL[category]
           return `${label} · ${item.title || '（无标题）'}`
         }
         if (group === 'events') return `事件 · ${item.title || '（无标题）'}`
@@ -1261,7 +1266,7 @@ window.__ModuleLoader__.load({
         return last?.data?.name || id || '（未关联）'
       }
       const factLabel = fact => {
-        const category = fact.data?.category === 'relation' ? 'relation' : fact.data?.category === 'base' ? 'base' : 'fact'
+        const category = factCategoryOf(fact.data?.category)
         return FACT_LABEL[category] || FACT_LABEL.fact
       }
       const participantText = participants => (Array.isArray(participants) ? participants : [])
@@ -1285,7 +1290,7 @@ window.__ModuleLoader__.load({
         setTab('facts')
         setFactDraft({
           id: row.id, baseRev: row.activeRev,
-          category: row.data.category === 'relation' ? 'relation' : row.data.category === 'base' ? 'base' : 'fact',
+          category: factCategoryOf(row.data.category),
           title: row.data.title, text: row.data.text,
           entityRefs: Array.isArray(row.data.entityRefs) ? row.data.entityRefs : [],
           relationType: row.data.relationType || '',
@@ -1527,7 +1532,7 @@ window.__ModuleLoader__.load({
       const entitySections = ENTITY_TYPES.map(([type, label]) => entitySection(type, label))
 
       const renderFact = row => {
-        const category = row.data.category === 'relation' ? 'relation' : row.data.category === 'base' ? 'base' : 'fact'
+        const category = factCategoryOf(row.data.category)
         const relation = category === 'relation'
         return h('div', { className: 'sbs-card', key: row.id },
           h('div', { className: 'sbs-card-title' }, `${FACT_LABEL[category]} · ${row.data.title}`),
@@ -1540,13 +1545,15 @@ window.__ModuleLoader__.load({
             h('button', { type: 'button', className: 'sbs-btn sbs-btn-danger', disabled: busy, onClick: () => retire(row) }, '删除')))
       }
       const factSection = category => {
+        const query = factFilter.trim().toLowerCase()
+        const matchesTitle = title => !query || String(title || '').toLowerCase().includes(query)
         const manualRows = facts.filter(fact => {
-          const actual = fact.data?.category === 'relation' ? 'relation' : fact.data?.category === 'base' ? 'base' : 'fact'
-          return actual === category && fact.id !== factDraft?.id
+          const actual = factCategoryOf(fact.data?.category)
+          return actual === category && fact.id !== factDraft?.id && matchesTitle(fact.data?.title)
         })
         const worldbookRows = wbActiveFacts.filter(({ item }) => {
-          const actual = item.category === 'relation' ? 'relation' : (item.category === 'base' ? 'base' : 'fact')
-          return actual === category
+          const actual = factCategoryOf(item.category)
+          return actual === category && matchesTitle(item.title)
         })
         const rows = [
           ...manualRows.map(row => ({ kind: 'manual', row })),
@@ -1679,6 +1686,18 @@ window.__ModuleLoader__.load({
         if (!wbRoleViewsByOwner.has(owner)) wbRoleViewsByOwner.set(owner, [])
         wbRoleViewsByOwner.get(owner).push(entry)
       }
+      const wbProfileByOwner = new Map()
+      const wbExperienceByOwner = new Map()
+      for (const entry of wbActiveFacts) {
+        const category = factCategoryOf(entry.item?.category)
+        if (category !== 'profile' && category !== 'fact') continue
+        for (const ref of Array.isArray(entry.item?.entityRefs) ? entry.item.entityRefs : []) {
+          if (!String(ref).startsWith('person:')) continue
+          const target = category === 'profile' ? wbProfileByOwner : wbExperienceByOwner
+          if (!target.has(ref)) target.set(ref, [])
+          target.get(ref).push(entry)
+        }
+      }
       const wbActiveLatent = wbActive.flatMap(baseline => (Array.isArray(baseline.parsed?.latentSettings) ? baseline.parsed.latentSettings : []).map(item => ({ item, baseline })))
       const wbActivePreset = wbActive.flatMap(baseline => (Array.isArray(baseline.parsed?.presetNodes) ? baseline.parsed.presetNodes : []).map(item => ({ item, baseline })))
       const wbActiveRules = wbActive.flatMap(baseline => (Array.isArray(baseline.rules) ? baseline.rules : []).map(rule => ({ rule, baseline })))
@@ -1686,13 +1705,41 @@ window.__ModuleLoader__.load({
       const wbParticipantText = participants => (Array.isArray(participants) ? participants : [])
         .map(participant => `${participant.entityRef || '—'}${participant.role ? `（${participant.role}）` : ''}`).join('、') || '—'
       const wbSourceText = (item, baseline) => `世界书《${baseline.name}》 · 来源：${wbListText(item.sources)}${item.uncertain ? ' · 存疑' : ''}`
+      const jumpToFact = title => {
+        if (!title) return
+        setFactFilter(String(title))
+        setTab('facts')
+      }
       const renderWbEntity = ({ item, baseline }) => {
         const roleViews = item.entityType === 'person' ? (wbRoleViewsByOwner.get(item.key) || []) : []
+        const profileFacts = item.entityType === 'person' ? (wbProfileByOwner.get(item.key) || []) : []
+        const experienceFacts = item.entityType === 'person'
+          ? (wbExperienceByOwner.get(item.key) || []).filter(entry => {
+            const name = String(item.name || '')
+            return name && String(entry.item?.title || '').includes(name)
+          })
+          : []
         return h('details', { className: 'sbs-entry', key: `${baseline.id}:${item.key}` },
           h('summary', null, `${TYPE_LABEL[item.entityType] || item.entityType || '实体'} · ${item.name || '（无名）'} · 《${baseline.name}》`),
           h('div', { className: 'sbs-entry-body' },
             h('div', { className: 'sbs-muted' }, `别名：${wbListText(item.aliases)}`),
             item.note ? h('div', { className: 'sbs-text' }, item.note) : null,
+            profileFacts.length
+              ? h('div', { className: 'sbs-section' },
+                h('div', { className: 'sbs-muted' }, `人物档案（${profileFacts.length}）`),
+                profileFacts.map((entry, index) => h('div', { className: 'sbs-subitem', key: `profile-${entry.baseline.id}:${entry.item.id || index}` },
+                  h('div', null, entry.item.title || '（无标题）'),
+                  h('div', { className: 'sbs-text' }, entry.item.text || ''),
+                  h('div', { className: 'sbs-muted' }, wbSourceText(entry.item, entry.baseline)))))
+              : null,
+            experienceFacts.length
+              ? h('div', { className: 'sbs-section' },
+                h('div', { className: 'sbs-muted' }, `人物经历（指向事实，${experienceFacts.length}）`),
+                experienceFacts.map((entry, index) => h('div', { className: 'sbs-subitem', key: `experience-${entry.baseline.id}:${entry.item.id || index}` },
+                  h('div', null, `${entry.item.title || '（无标题）'} · ${entry.item.id || '—'}`),
+                  h('div', { className: 'sbs-muted' }, wbSourceText(entry.item, entry.baseline)),
+                  h('button', { type: 'button', className: 'sbs-btn', onClick: () => jumpToFact(entry.item.title) }, '查看事实'))))
+              : null,
             roleViews.length
               ? h('div', { className: 'sbs-section' },
                 h('div', { className: 'sbs-muted' }, `角色视角（${roleViews.length}）`),
@@ -1703,7 +1750,7 @@ window.__ModuleLoader__.load({
             h('div', { className: 'sbs-muted' }, wbSourceText(item, baseline))))
       }
       const renderWbFact = ({ item, baseline }) => {
-        const category = item.category === 'relation' ? 'relation' : (item.category === 'base' ? 'base' : 'fact')
+        const category = factCategoryOf(item.category)
         return h('details', { className: 'sbs-entry', key: `${baseline.id}:${item.id}` },
           h('summary', null, `${FACT_LABEL[category]} · ${item.title || '（无标题）'} · 《${baseline.name}》`),
           h('div', { className: 'sbs-entry-body' },
@@ -1754,7 +1801,7 @@ window.__ModuleLoader__.load({
           : null
         const missing = Array.isArray(wbQuality.missingEntries) ? wbQuality.missingEntries : []
         const unresolved = Array.isArray(wbQuality.unresolved) ? wbQuality.unresolved : []
-        const characterBase = Array.isArray(wbQuality.characterBaseFacts) ? wbQuality.characterBaseFacts : []
+        const profileCandidates = Array.isArray(wbQuality.characterProfileFacts) ? wbQuality.characterProfileFacts : []
         const groups = [
           ...(wbQuality.duplicateGroups?.facts || []).map(group => ({ ...group, kind: 'fact' })),
           ...(wbQuality.duplicateGroups?.events || []).map(group => ({ ...group, kind: 'event' })),
@@ -1764,11 +1811,11 @@ window.__ModuleLoader__.load({
         const busyQuality = wbQualityLoading || wbQualityBusy
         return h('div', { className: 'sbs-card' },
           h('div', { className: 'sbs-card-title' }, `质量检查：${wbQuality.name} v${wbQuality.rev}`),
-          h('div', { className: 'sbs-muted' }, `漏解析条目 ${missing.length} · 未解析 ${unresolved.length} · 可疑人物基础设定 ${characterBase.length} · 重复项 ${groups.length} 组`),
+          h('div', { className: 'sbs-muted' }, `漏解析条目 ${missing.length} · 未解析 ${unresolved.length} · 待归入人物档案 ${profileCandidates.length} · 重复项 ${groups.length} 组`),
           h('div', { className: 'sbs-actions' },
             h('button', { type: 'button', className: 'sbs-btn', disabled: busyQuality, onClick: () => checkWorldbookQuality({ id: wbQuality.id }) }, wbQualityLoading ? '检查中…' : '刷新检查'),
             missing.length ? h('button', { type: 'button', className: 'sbs-btn sbs-btn-primary', disabled: busy || wbQualityBusy, onClick: () => startWorldbookMissingRepair(wbQuality) }, '补解析缺失条目') : null,
-            characterBase.length ? h('button', { type: 'button', className: 'sbs-btn', disabled: busy || wbQualityBusy, onClick: reclassifyWorldbookBaseFacts }, '人物基础设定移入事实') : null,
+            profileCandidates.length ? h('button', { type: 'button', className: 'sbs-btn', disabled: busy || wbQualityBusy, onClick: reclassifyWorldbookProfiles }, '人物信息归入人物档案') : null,
             groups.length ? h('button', { type: 'button', className: 'sbs-btn', disabled: busy || wbQualityBusy, onClick: mergeWorldbookDuplicates }, '合并同名重复项') : null),
           h('details', { className: 'sbs-details' },
             h('summary', null, `漏解析条目（${missing.length}）`),
@@ -1796,16 +1843,16 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'sbs-muted' }, `来源：${Array.isArray(item?.sources) && item.sources.length ? item.sources.join('、') : '—'}`)),
             })),
           h('details', { className: 'sbs-details' },
-            h('summary', null, `可疑人物基础设定（${characterBase.length}）`),
-            h('div', { className: 'sbs-muted' }, '以单个人物为主体的世界基础设定；可移到世界事实，内容不变。'),
+            h('summary', null, `待归入人物档案（${profileCandidates.length}）`),
+            h('div', { className: 'sbs-muted' }, '只移动人物的基础信息、性格、能力、身份等直接属性；人物经历、出身、持有变化等保留在事实中。'),
             h(PagedList, {
-              items: characterBase,
-              resetKey: `${wbQuality.id}:${wbQuality.rev}:base`,
-              emptyText: '没有可疑的人物基础设定。',
+              items: profileCandidates,
+              resetKey: `${wbQuality.id}:${wbQuality.rev}:profile`,
+              emptyText: '没有待归入人物档案的信息。',
               renderItem: item => h('div', { className: 'sbs-subitem', key: item.id },
                 h('div', null, `${item.title} · ${item.id}`),
                 h('div', { className: 'sbs-text' }, item.text || ''),
-                h('div', { className: 'sbs-muted' }, `关联：${Array.isArray(item.entityRefs) && item.entityRefs.length ? item.entityRefs.join('、') : '—'} · 来源：${Array.isArray(item.sources) && item.sources.length ? item.sources.join('、') : '—'}`)),
+                h('div', { className: 'sbs-muted' }, `原类别：${item.currentCategory === 'base' ? '世界基础设定' : '世界事实／设定'} · 关联：${Array.isArray(item.entityRefs) && item.entityRefs.length ? item.entityRefs.join('、') : '—'} · 来源：${Array.isArray(item.sources) && item.sources.length ? item.sources.join('、') : '—'}`)),
             })),
           h('details', { className: 'sbs-details' },
             h('summary', null, `重复项（${groups.length} 组）`),
@@ -1862,6 +1909,9 @@ window.__ModuleLoader__.load({
               ...entitySections) : null,
             tab === 'facts' ? h('div', { className: 'sbs-panel' },
               h('div', { className: 'sbs-toolbar' }, h('button', { type: 'button', className: 'sbs-btn sbs-btn-primary', disabled: busy, onClick: () => setFactDraft({ ...EMPTY_FACT }) }, '新增事实／连接')),
+              factFilter ? h('div', { className: 'sbs-toolbar' },
+                h('span', { className: 'sbs-muted' }, `筛选：${factFilter}`),
+                h('button', { type: 'button', className: 'sbs-btn', onClick: () => setFactFilter('') }, '清除筛选')) : null,
               factDraft ? h(FactForm, { draft: factDraft, setDraft: setFactDraft, entities: activeEntities, onSubmit: saveFact, onCancel: () => setFactDraft(null), busy }) : null,
               factSection('base'), factSection('fact'), factSection('relation')) : null,
             tab === 'events' ? h('div', { className: 'sbs-panel' },

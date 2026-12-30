@@ -5,7 +5,7 @@ import {
   buildReportFromParsed,
   mergeDuplicateItems,
   mergeParsedForMissing,
-  reclassifyCharacterBaseFacts,
+  reclassifyCharacterProfileFacts,
 } from '../lib/worldbook-quality.mjs'
 
 const entries = [
@@ -19,6 +19,7 @@ const parsed = {
     { id: 'fact_1', category: 'base', title: '甲基础信息', text: '甲是人类。', entityRefs: ['person:甲'], participants: [], sources: ['entry:1'], uncertain: false },
     { id: 'fact_2', category: 'fact', title: '同一身份', text: '短描述', entityRefs: ['person:甲'], participants: [], sources: ['entry:1'], uncertain: false },
     { id: 'fact_3', category: 'fact', title: '同一身份', text: '更完整的描述', entityRefs: ['person:甲'], participants: [], sources: ['entry:1'], uncertain: false },
+    { id: 'fact_4', category: 'fact', title: '甲的经历', text: '甲离开了家乡。', entityRefs: ['person:甲'], participants: [], sources: ['entry:1'], uncertain: false },
   ],
   events: [
     { id: 'event_1', title: '同一事件', text: '短事件', occurredAt: '圣光历1461年', participants: [], sources: ['entry:1'], uncertain: false },
@@ -29,23 +30,24 @@ const parsed = {
   presetNodes: [],
 }
 
-test('质量检查：找出漏解析条目、人物基础设定、重复组和未解析报告', () => {
+test('质量检查：找出漏解析条目、待归入人物档案的信息、重复组和未解析报告', () => {
   const report = { unresolved: [{ text: '坏候选', reason: '无来源', sources: ['entry:1'] }] }
   const quality = analyzeWorldbookQuality({ entries, parsed, rules: [], report })
   assert.deepEqual(quality.missingEntries.map(item => item.ref), ['entry:2'])
   assert.equal(quality.unresolved.length, 1)
-  assert.deepEqual(quality.characterBaseFacts.map(item => item.id), ['fact_1'])
+  assert.deepEqual(quality.characterProfileFacts.map(item => item.id), ['fact_1', 'fact_2', 'fact_3'])
   assert.equal(quality.duplicateGroups.facts.length, 1)
   assert.equal(quality.duplicateGroups.events.length, 1)
   assert.equal(quality.duplicateGroups.presets.length, 0)
 })
 
-test('基础设定重分类只移动人物中心的可疑 base，不改内容', () => {
-  const result = reclassifyCharacterBaseFacts(parsed)
-  assert.deepEqual(result.changed.map(item => item.id), ['fact_1'])
-  assert.equal(result.parsed.facts.find(item => item.id === 'fact_1').category, 'fact')
+test('人物档案重分类移动人物直接属性，人物经历仍保留为事实', () => {
+  const result = reclassifyCharacterProfileFacts(parsed)
+  assert.deepEqual(result.changed.map(item => item.id), ['fact_1', 'fact_2', 'fact_3'])
+  assert.equal(result.parsed.facts.find(item => item.id === 'fact_1').category, 'profile')
   assert.equal(result.parsed.facts.find(item => item.id === 'fact_1').text, '甲是人类。')
   assert.equal(parsed.facts.find(item => item.id === 'fact_1').category, 'base')
+  assert.equal(result.parsed.facts.find(item => item.id === 'fact_4').category, 'fact')
 })
 
 test('重复合并：保留更完整正文、更明确事件时间并重映射角色视角目标', () => {
@@ -62,7 +64,7 @@ test('重复合并：保留更完整正文、更明确事件时间并重映射�
 test('报告由解析数组重新生成并保留未解析清单', () => {
   const report = buildReportFromParsed(parsed, [{ text: '保留我', reason: 'x', sources: [] }])
   assert.equal(report.counts.entities, 1)
-  assert.equal(report.counts.facts, 3)
+  assert.equal(report.counts.facts, 4)
   assert.equal(report.unresolved.length, 1)
   assert.equal(report.conditionalUntriggered.length, 0)
 })

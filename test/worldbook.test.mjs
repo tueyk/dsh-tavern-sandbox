@@ -1205,23 +1205,23 @@ test('服务：worldbook-active 只读返回当前生效版本，不携带整本
   assert.equal(active.baselines[0].book, undefined)
 })
 
-test('服务：质量检查可重分类人物基础设定、合并重复并保留未解析报告', async () => {
+test('服务：质量检查可把人物信息归入人物档案、合并重复并保留未解析报告', async () => {
   const setup = createWorldbookHost()
   setup.pluginData.value = JSON.stringify(seededQualityPlugin())
   const service = createMemoryService(setup.host, { getLlm: () => setup.llm })
   const baselineId = sourceKeyOf(EXTRA_SOURCE)
   const quality = await service.worldbookQuality({ gameId: 'game-a', id: baselineId })
   assert.deepEqual(quality.missingEntries.map(item => item.ref), ['entry:1'])
-  assert.equal(quality.characterBaseFacts.length, 1)
+  assert.equal(quality.characterProfileFacts.length, 3)
   assert.equal(quality.duplicateGroups.facts.length, 1)
   assert.equal(quality.duplicateGroups.events.length, 1)
   assert.equal(quality.unresolved.length, 1)
 
   const reclassified = await service.worldbookRepairReclassify({ gameId: 'game-a', id: baselineId })
-  assert.equal(reclassified.changed, 1)
+  assert.equal(reclassified.changed, 3)
   assert.equal(reclassified.rev, 2)
   const afterClassify = await service.worldbookQuality({ gameId: 'game-a', id: baselineId })
-  assert.equal(afterClassify.characterBaseFacts.length, 0)
+  assert.equal(afterClassify.characterProfileFacts.length, 0)
   assert.equal(afterClassify.unresolved.length, 1)
 
   const deduped = await service.worldbookRepairDedupe({ gameId: 'game-a', id: baselineId })
@@ -1383,4 +1383,19 @@ test('服务：v2 导入写对局世界失败时回滚已替换的世界书基�
   assert.equal(after.worldbooks.baselines['standalone:worldbooks/extra.json'].versions[0].book.name, '旧书')
   assert.equal(after.worldbooks.baselines['card:cards/other.png'], undefined)
   assert.equal(after.games['game-a'].backups.length, 1)
+})
+
+test('提案归一化：人物档案接受 profile 类别并必须关联人物实体', () => {
+  const entries = normalizeBookEntries([entry(EXTRA_SOURCE, 'entry:0', '甲性格沉静，曾在北门守夜。')])
+  const { parsed, report } = normalizeWorldbookProposal({
+    entities: [{ entityType: 'person', name: '甲', sources: ['entry:0'] }],
+    facts: [
+      { category: '人物档案', title: '甲的性格', text: '甲性格沉静。', entityRefs: ['person:甲'], sources: ['entry:0'] },
+      { category: 'profile', title: '没有人物关联的档案', text: '缺少人物引用。', entityRefs: [], sources: ['entry:0'] },
+    ],
+  }, entries)
+  assert.equal(parsed.facts.length, 1)
+  assert.equal(parsed.facts[0].category, 'profile')
+  assert.equal(parsed.facts[0].title, '甲的性格')
+  assert.ok(report.unresolved.some(item => /人物档案需要关联人物实体/.test(item.reason)))
 })
