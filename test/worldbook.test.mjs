@@ -1,0 +1,556 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  addWorldbookVersion,
+  batchEnabledEntries,
+  buildWorldbookUserPrompt,
+  createEmptyWorldbooks,
+  entriesFromCardBook,
+  normalizeBookEntries,
+  normalizeWorldbookProposal,
+  normalizeWorldbooks,
+  parseModelJson,
+  restoreWorldbookVersion,
+  sourceKeyOf,
+  worldbookDocStats,
+} from '../lib/worldbook.mjs'
+import { createMemoryService } from '../lib/service.mjs'
+import { createEmptyStore, SCHEMA } from '../lib/store.mjs'
+import { buildExportDocument, checksumOf, validateExportDocument } from '../lib/transfer.mjs'
+import { createEmptyPluginData, fitPluginData, normalizePluginData } from '../lib/logs.mjs'
+
+const AT = '2026-12-30T04:00:00.000Z'
+const clone = value => value == null ? value : JSON.parse(JSON.stringify(value))
+
+function entry(source, ref, content, extra = {}) {
+  return {
+    uid: extra.uid ?? ref,
+    ref,
+    title: extra.title || '条目',
+    comment: extra.title || '条目',
+    enabled: extra.enabled !== false,
+    constant: extra.constant === true,
+    content,
+    primaryKeys: extra.keys || [],
+    secondaryKeys: extra.secondaryKeys || [],
+    order: 100,
+    position: 'before_char',
+    depth: 4,
+    role: 'system',
+    source,
+    revision: extra.revision ?? 'r1',
+  }
+}
+
+const EXTRA_SOURCE = { kind: 'standalone', path: 'worldbooks/extra.json' }
+const OTHER_SOURCE = { kind: 'card', cardPath: 'cards/other.png' }
+const BOUND_SOURCE = { kind: 'standalone', path: 'worldbooks/bound.json' }
+const HERO_SOURCE = { kind: 'card', cardPath: 'cards/hero.png' }
+
+const fakeProposal = {
+  entities: [
+    { entityType: 'person', name: '张三', aliases: ['老张'], sources: ['entry:0'] },
+    { entityType: 'person', name: '老张', sources: ['entry:0'], note: '别名的另一种写法' },
+    { entityType: 'place', name: '霜降城', sources: ['entry:0'] },
+    { entityType: 'organization', name: '守夜会', sources: ['entry:0'], uncertain: true },
+  ],
+  facts: [
+    { category: 'fact', title: '北门宵禁', text: '戌时后北门关闭', entityRefs: ['place:霜降城'], sources: ['entry:0'] },
+    {
+      category: 'relation', title: '守夜', text: '守夜会守卫北门', relationType: '守卫',
+      participants: [{ entityRef: 'organization:守夜会', role: '守卫' }, { entityRef: '老张', role: '守卫者' }],
+      sources: ['entry:0'],
+    },
+  ],
+  events: [{
+    title: '北门旧事', text: '北门曾失火后重修', occurredAt: '三年前',
+    placeRef: 'place:霜降城', participants: [{ entityRef: 'person:张三', role: '目击者' }], sources: ['entry:0'],
+  }],
+  roleViews: [
+    { ownerRef: 'person:张三', about: '北门宵禁', awareness: '知道', sources: ['entry:0'] },
+    { ownerRef: 'person:张三', about: '北门失火', awareness: '知道', sources: ['entry:0'] },
+    { ownerRef: 'person:张三', about: '不存在的事', awareness: '知道', sources: ['entry:0'] },
+  ],
+  latentSettings: [{ title: '血月', text: '血月升起时北门会打开', condition: '血月升起', entityRefs: ['place:霜降城'], sources: ['entry:0'] }],
+  presetNodes: [{
+    title: '北门失火', text: '三天后北门会失火', timeAnchor: '三天后', trigger: '第三天夜里',
+    entityRefs: ['place:霜降城'], dependsOn: ['北门宵禁'], branch: '主分支', sources: ['entry:0'],
+  }],
+  unresolved: [{ text: '某段无法归类', reason: '测试内容', sources: ['entry:0'] }],
+  uncertain: [],
+}
+
+// ---------- 纯逻辑 ----------
+
+test('快照条目映射：ST 字段转成宿主条目形状，保留原文与停用标记', () => {
+  const source = { kind: 'card', cardPath: 'cards/hero.png' }
+  const list = entriesFromCardBook({
+    name: '卡内书',
+    entries: [
+      { keys: ['北门', '城门'], secondary_keys: ['雪'], content: '北门在雪线北侧。', comment: '北门', enabled: true, insertion_order: 7, disable: false },
+      { key: '旧事', content: '停用内容', comment: '停用条', enabled: false, disable: true },
+    ],
+  }, source)
+  assert.equal(list.length, 2)
+  assert.equal(list[0].ref, 'entry:0')
+  assert.equal(list[0].title, '北门')
+  assert.equal(list[0].content, '北门在雪线北侧。')
+  assert.deepEqual(list[0].primaryKeys, ['北门', '城门'])
+  assert.deepEqual(list[0].secondaryKeys, ['雪'])
+  assert.equal(list[0].order, 7)
+  assert.equal(list[0].enabled, true)
+  assert.deepEqual(list[0].source, source)
+  assert.equal(list[1].enabled, false)
+  assert.equal(list[1].ref, 'entry:1')
+})
+
+test('来源键区分独立世界书与人物卡内置世界书；模型输出解析保留围栏内 JSON', () => {
+  assert.equal(sourceKeyOf({ kind: 'standalone', path: 'worldbooks/a.json' }), 'standalone:worldbooks/a.json')
+  assert.equal(sourceKeyOf({ kind: 'card', cardPath: 'cards/a.png' }), 'card:cards/a.png')
+  assert.throws(() => sourceKeyOf({ kind: 'unknown' }), error => error.code === 'INVALID_ARGUMENT')
+  const parsed = parseModelJson('说明\n```json\n{"entities":[]}\n```\n结束')
+  assert.deepEqual(parsed, { entities: [] })
+  assert.throws(() => parseModelJson('不是 JSON'), error => error.code === 'MODEL_OUTPUT_INVALID')
+})
+
+test('提案归一化：实体别名合并、引用解析、条件与预设分类、报告', () => {
+  const entries = normalizeBookEntries([
+    entry(EXTRA_SOURCE, 'entry:0', '北门与守夜会。'),
+    entry(EXTRA_SOURCE, 'entry:1', '三天后北门会失火。', { enabled: false }),
+  ])
+  const { parsed, report } = normalizeWorldbookProposal(fakeProposal, entries)
+  assert.equal(parsed.entities.length, 3)
+  const person = parsed.entities.find(item => item.key === 'person:张三')
+  assert.ok(person)
+  assert.deepEqual(person.aliases, ['老张'])
+  assert.deepEqual(person.sources, ['entry:0'])
+  assert.match(person.note, /别名的另一种写法/)
+  const relation = parsed.facts.find(item => item.category === 'relation')
+  assert.equal(relation.relationType, '守卫')
+  assert.deepEqual(new Set(relation.participants.map(item => item.entityRef)), new Set(['organization:守夜会', 'person:张三']))
+  assert.equal(parsed.facts.find(item => item.category === 'fact').entityRefs[0], 'place:霜降城')
+  assert.equal(parsed.events[0].placeRef, 'place:霜降城')
+  assert.equal(parsed.roleViews.length, 3)
+  const knownFact = parsed.roleViews.find(item => item.about === '北门宵禁')
+  assert.equal(knownFact.targetKind, 'fact')
+  assert.equal(knownFact.targetId, parsed.facts.find(item => item.title === '北门宵禁').id)
+  const knownPreset = parsed.roleViews.find(item => item.about === '北门失火')
+  assert.equal(knownPreset.targetKind, 'presetNode')
+  assert.equal(knownPreset.targetId, parsed.presetNodes[0].id)
+  const looseView = parsed.roleViews.find(item => item.about === '不存在的事')
+  assert.equal(looseView.targetKind, '')
+  assert.equal(parsed.latentSettings[0].condition, '血月升起')
+  assert.equal(parsed.presetNodes[0].state, 'untriggered')
+  assert.equal(parsed.presetNodes[0].timeAnchor, '三天后')
+  assert.equal(report.counts.entities, 3)
+  assert.equal(report.counts.facts, 2)
+  assert.equal(report.counts.relations, 1)
+  assert.equal(report.counts.roleViews, 3)
+  assert.equal(report.counts.latentSettings, 1)
+  assert.equal(report.counts.presetNodes, 1)
+  assert.ok(report.unresolved.some(item => item.reason === '测试内容'))
+  assert.ok(report.uncertain.some(item => item.kind === 'roleView' && /未找到对应的共享/.test(item.reason)))
+  assert.ok(report.uncertain.some(item => item.kind === 'entity' && item.title === '守夜会'))
+  assert.ok(report.conditionalUntriggered.some(item => item.kind === 'presetNode' && item.title === '北门失火'))
+})
+
+test('提案校验：无有效来源、无法解析的引用、只有知晓以外的认知都会被隔离', () => {
+  const entries = normalizeBookEntries([entry(EXTRA_SOURCE, 'entry:0', '原文')])
+  const { parsed, report } = normalizeWorldbookProposal({
+    entities: [
+      { entityType: 'person', name: '甲', sources: ['entry:99'] },
+      { entityType: 'place', name: '丙', sources: ['entry:0'] },
+    ],
+    facts: [
+      { category: 'fact', title: '无来源', text: '内容', sources: [] },
+      { category: 'fact', title: '坏引用', text: '内容', entityRefs: ['person:不存在'], sources: ['entry:0'] },
+    ],
+    events: [{ title: '坏地点', text: '内容', placeRef: 'bogus', sources: ['entry:0'] }],
+    roleViews: [{ ownerRef: 'person:甲', about: 'x', awareness: '相信', sources: ['entry:0'] }],
+    latentSettings: [{ title: '缺内容', text: '', sources: ['entry:0'] }],
+    presetNodes: [{ title: '节点', text: '未来', sources: ['entry:0'] }],
+  }, entries)
+  assert.equal(parsed.entities.length, 1)
+  assert.equal(parsed.entities[0].name, '丙')
+  assert.equal(parsed.facts.length, 0)
+  assert.equal(parsed.events.length, 0)
+  assert.equal(parsed.roleViews.length, 0)
+  assert.equal(parsed.presetNodes.length, 1)
+  assert.ok(report.unresolved.length >= 6)
+})
+
+test('分批只送启用条目，并合并为同一批模型输出', () => {
+  const entries = normalizeBookEntries([
+    entry(EXTRA_SOURCE, 'entry:0', '启用一'),
+    entry(EXTRA_SOURCE, 'entry:1', '停用内容', { enabled: false }),
+    entry(EXTRA_SOURCE, 'entry:2', '启用二'),
+  ])
+  const batches = batchEnabledEntries(entries)
+  assert.equal(batches.length, 1)
+  assert.deepEqual(batches[0].map(item => item.id), ['entry:0', 'entry:2'])
+  const prompt = buildWorldbookUserPrompt(batches[0])
+  assert.match(prompt, /entry:0/)
+  assert.doesNotMatch(prompt, /停用内容/)
+  const split = batchEnabledEntries(entries, { maxEntries: 1 })
+  assert.equal(split.length, 2)
+  const longText = '山门在雪线北侧，夜里只有守夜人点灯。'.repeat(40)
+  const longEntries = normalizeBookEntries([entry(EXTRA_SOURCE, 'entry:9', longText, { title: '长条目' })])
+  const chunks = batchEnabledEntries(longEntries, { maxChars: 500 })
+  assert.ok(chunks.length > 1)
+  assert.ok(chunks.every(batch => batch.every(item => item.id === 'entry:9')))
+  assert.equal(chunks.flat().map(item => item.content).join(''), longText)
+})
+
+test('基线版本追加、回退与存储校验', () => {
+  const worldbooks = createEmptyWorldbooks()
+  const book = { name: '书', source: EXTRA_SOURCE, revision: 'r1', globalEnabled: false, entries: normalizeBookEntries([entry(EXTRA_SOURCE, 'entry:0', '原文')]) }
+  const first = normalizeWorldbookProposal(fakeProposal, book.entries)
+  const added = addWorldbookVersion(worldbooks, { source: EXTRA_SOURCE, name: '书', book, parsed: first.parsed, report: first.report, at: AT })
+  assert.equal(added.version.rev, 1)
+  assert.equal(added.baseline.activeRev, 1)
+  const secondParsed = clone(first.parsed)
+  secondParsed.entities[0].note = '第二版修改'
+  addWorldbookVersion(worldbooks, { source: EXTRA_SOURCE, name: '书', book, parsed: secondParsed, report: first.report, at: '2026-12-30T05:00:00.000Z' })
+  assert.equal(worldbooks.baselines['standalone:worldbooks/extra.json'].versions.length, 2)
+  restoreWorldbookVersion(worldbooks, 'standalone:worldbooks/extra.json', 1)
+  assert.equal(worldbooks.baselines['standalone:worldbooks/extra.json'].activeRev, 1)
+  const normalized = normalizeWorldbooks(JSON.parse(JSON.stringify(worldbooks)), { strict: true })
+  assert.equal(normalized.baselines['standalone:worldbooks/extra.json'].versions.length, 2)
+  assert.deepEqual(worldbookDocStats(normalized), { worldbooks: 1, worldbookVersions: 2 })
+  assert.equal(normalized.baselines['standalone:worldbooks/extra.json'].versions[1].parsed.entities[0].note, '第二版修改')
+})
+
+test('导出 v2 携带世界书基线且校验和覆盖基线；v1 导出仍可验证', () => {
+  const worldbooks = createEmptyWorldbooks()
+  const book = { name: '书', source: EXTRA_SOURCE, revision: 'r1', globalEnabled: false, entries: normalizeBookEntries([entry(EXTRA_SOURCE, 'entry:0', '原文')]) }
+  const { parsed, report } = normalizeWorldbookProposal(fakeProposal, book.entries)
+  addWorldbookVersion(worldbooks, { source: EXTRA_SOURCE, name: '书', book, parsed, report, at: AT })
+  const doc = buildExportDocument(createEmptyStore(), new Date(AT), worldbooks)
+  assert.equal(doc.formatVersion, 2)
+  assert.equal(doc.stats.worldbooks, 1)
+  assert.equal(doc.stats.worldbookVersions, 1)
+  const valid = validateExportDocument(clone(doc))
+  assert.equal(valid.worldbooks.baselines['standalone:worldbooks/extra.json'].versions[0].book.entries[0].content, '原文')
+  const broken = clone(doc)
+  broken.worldbooks.baselines['standalone:worldbooks/extra.json'].versions[0].book.entries[0].content = '被改'
+  assert.throws(() => validateExportDocument(broken), error => error.code === 'INVALID_IMPORT')
+  const manual = clone(createEmptyStore().manual)
+  const v1 = {
+    format: 'dsh-tavern-sandbox/memory-export',
+    formatVersion: 1,
+    dataSchema: SCHEMA,
+    exportedAt: AT,
+    manual,
+    stats: { records: 0, versions: 0, operations: 0 },
+    checksum: checksumOf(SCHEMA, manual),
+  }
+  const validV1 = validateExportDocument(v1)
+  assert.equal(validV1.formatVersion, 1)
+  assert.equal(validV1.worldbooks, null)
+})
+
+test('插件数据归一化保留世界书基线，容量淘汰不影响基线', () => {
+  const doc = createEmptyPluginData()
+  assert.deepEqual(doc.worldbooks, createEmptyWorldbooks())
+  const book = { name: '书', source: EXTRA_SOURCE, revision: 'r1', globalEnabled: false, entries: normalizeBookEntries([entry(EXTRA_SOURCE, 'entry:0', '原文')]) }
+  const { parsed, report } = normalizeWorldbookProposal(fakeProposal, book.entries)
+  addWorldbookVersion(doc.worldbooks, { source: EXTRA_SOURCE, name: '书', book, parsed, report, at: AT })
+  doc.games['game-a'] = { recalls: [{ turn: 1 }, { turn: 2 }], events: [], errors: [], backups: [] }
+  const normalized = normalizePluginData(clone(doc))
+  assert.equal(normalized.worldbooks.baselines['standalone:worldbooks/extra.json'].versions.length, 1)
+  fitPluginData(normalized, 10)
+  assert.equal(normalized.worldbooks.baselines['standalone:worldbooks/extra.json'].versions.length, 1)
+  assert.equal(normalized.games['game-a'].recalls.length, 0)
+})
+
+// ---------- 服务层：模拟宿主 ----------
+
+function createWorldbookHost() {
+  const pluginData = { value: null }
+  const requests = []
+  const standaloneExtra = {
+    source: EXTRA_SOURCE, name: '额外书', revision: 'r1', globalEnabled: true,
+    entries: [
+      entry(EXTRA_SOURCE, 'entry:0', '旧城在河边。守夜会守北门。', { title: '旧城', keys: ['旧城'] }),
+      entry(EXTRA_SOURCE, 'entry:1', '三天后北门会失火。', { title: '未来' }),
+      entry(EXTRA_SOURCE, 'entry:2', '停用条目的内容。', { title: '停用条目', enabled: false }),
+    ],
+  }
+  const otherCardBook = {
+    source: OTHER_SOURCE, name: '其他卡书', revision: 'r3', globalEnabled: false,
+    entries: [entry(OTHER_SOURCE, 'entry:0', '其他人物卡的世界书内容。', { title: '其他卡条目' })],
+  }
+  const boundBook = {
+    source: BOUND_SOURCE, name: '绑定书', revision: 'rb', globalEnabled: false,
+    entries: [
+      entry(BOUND_SOURCE, 'entry:0', '绑定世界书的当前内容。', { title: '绑定条目' }),
+      entry(BOUND_SOURCE, 'entry:1', '绑定的另一条。', { title: '绑定二' }),
+    ],
+  }
+  const heroLibraryBook = {
+    source: HERO_SOURCE, name: '英雄卡内置', revision: 'r2', globalEnabled: false,
+    entries: [entry(HERO_SOURCE, 'entry:0', '库版英雄内容。', { title: '库版条目' })],
+  }
+  const snapshotBook = {
+    name: '英雄卡内置（快照）',
+    entries: [
+      { keys: ['快照键'], content: '快照内容·北门在雪线北侧。', comment: '快照条目', enabled: true, insertion_order: 10 },
+      { keys: ['停用键'], content: '快照停用条目的内容', comment: '停用条目', enabled: false },
+    ],
+  }
+  const host = {
+    apiVersion: 2,
+    capabilities: { turnDataPage: 1, boundWorldbookEntries: 1 },
+    async listWorldbooks() {
+      return {
+        standalone: [
+          { kind: 'standalone', path: EXTRA_SOURCE.path, name: '额外书', globalEnabled: true, entryCount: 3, enabledCount: 2, revision: 'r1' },
+          { kind: 'standalone', path: BOUND_SOURCE.path, name: '绑定书', entryCount: 2, enabledCount: 2, revision: 'rb' },
+        ],
+        embedded: [
+          { kind: 'card', cardPath: HERO_SOURCE.cardPath, cardName: '英雄卡', name: '英雄卡内置', entryCount: 2, enabledCount: 2, revision: 'r2' },
+          { kind: 'card', cardPath: OTHER_SOURCE.cardPath, cardName: '其他卡', name: '其他卡书', entryCount: 1, enabledCount: 1, revision: 'r3' },
+        ],
+        diagnostics: [],
+      }
+    },
+    async readWorldbook(query = {}) {
+      if (query.path === EXTRA_SOURCE.path) return standaloneExtra
+      if (query.path === BOUND_SOURCE.path) return boundBook
+      if (query.card === OTHER_SOURCE.cardPath) return otherCardBook
+      if (query.card === HERO_SOURCE.cardPath) return heroLibraryBook
+      throw Object.assign(new Error('not found'), { code: 'TAVERN_PLUGIN_NOT_FOUND' })
+    },
+    async getGameCardId() { return HERO_SOURCE.cardPath },
+    async getCard() { return { name: '英雄卡', character_book: snapshotBook } },
+    worldbook: {
+      async listEntries() {
+        return [
+          ...clone(heroLibraryBook.entries),
+          ...clone(boundBook.entries),
+        ]
+      },
+    },
+    async backgroundModel() { return { provider: 'test-provider', model: 'test-model' } },
+    async readPluginData() { return pluginData.value == null ? null : JSON.parse(pluginData.value) },
+    async savePluginData({ data }) { pluginData.value = data == null ? null : JSON.stringify(data) },
+    onGameRemoved() { return () => {} },
+  }
+  async function* stream(request) {
+    requests.push(request)
+    yield { type: 'text-delta', text: '```json\n' }
+    yield { type: 'text-delta', text: JSON.stringify(fakeProposal) }
+    yield { type: 'text-delta', text: '\n```' }
+  }
+  return {
+    host,
+    pluginData,
+    requests,
+    llm: { stream },
+  }
+}
+
+test('服务：目录与当前对局直读按快照优先列出内置与绑定世界书', async () => {
+  const { host, llm } = createWorldbookHost()
+  const service = createMemoryService(host, { getLlm: () => llm })
+  const catalog = await service.worldbookCatalog({ gameId: 'game-a' })
+  assert.equal(catalog.worldbooks.length, 4)
+  assert.ok(catalog.worldbooks.some(row => row.sourceKey === 'standalone:worldbooks/extra.json' && row.name === '额外书'))
+  const direct = await service.worldbookDirect({ gameId: 'game-a' })
+  assert.equal(direct.card.name, '英雄卡')
+  const embedded = direct.books.find(book => book.sourceKey === 'card:cards/hero.png')
+  assert.equal(embedded.fromSnapshot, true)
+  assert.equal(embedded.name, '英雄卡内置（快照）')
+  assert.equal(embedded.entryCount, 2)
+  assert.equal(embedded.enabledCount, 1)
+  const bound = direct.books.find(book => book.sourceKey === 'standalone:worldbooks/bound.json')
+  assert.equal(bound.kind, '绑定世界书')
+  assert.equal(bound.name, '绑定书')
+  assert.equal(direct.books.length, 2)
+})
+
+test('服务：准备不落库、解析不改基线，确认后才追加版本并可回退', async () => {
+  const { host, pluginData, requests, llm } = createWorldbookHost()
+  const service = createMemoryService(host, { getLlm: () => llm })
+  const source = { kind: 'standalone', path: EXTRA_SOURCE.path }
+  const prepared = await service.worldbookPrepare({ gameId: 'game-a', source })
+  assert.equal(prepared.name, '额外书')
+  assert.equal(prepared.book.entries.length, 3)
+  assert.equal(prepared.book.entries[2].enabled, false)
+  assert.equal(pluginData.value, null)
+  const parsed = await service.worldbookParse({ gameId: 'game-a', draftId: prepared.draftId })
+  assert.equal(pluginData.value, null)
+  assert.equal(requests.length, 1)
+  const promptText = requests[0].messages[0].content[0].text
+  assert.match(promptText, /旧城在河边/)
+  assert.doesNotMatch(promptText, /停用条目的内容/)
+  assert.equal(requests[0].system.includes('只依据'), true)
+  assert.equal(parsed.parsed.entities.length, 3)
+  assert.ok(parsed.report.unresolved.some(item => item.reason === '测试内容'))
+  assert.ok(parsed.report.uncertain.some(item => item.kind === 'entity'))
+
+  const edited = clone(parsed.parsed)
+  edited.entities.find(item => item.key === 'person:张三').note = '用户在预览里改过'
+  edited.latentSettings = []
+  const committed = await service.worldbookCommit({
+    gameId: 'game-a', draftId: prepared.draftId, preview: { parsed: edited },
+  })
+  assert.equal(committed.rev, 1)
+  assert.equal(committed.activeRev, 1)
+  const plugin = JSON.parse(pluginData.value)
+  const baseline = plugin.worldbooks.baselines['standalone:worldbooks/extra.json']
+  assert.equal(baseline.versions.length, 1)
+  assert.equal(baseline.versions[0].book.entries.length, 3)
+  assert.equal(baseline.versions[0].book.entries[2].content, '停用条目的内容。')
+  assert.equal(baseline.versions[0].parsed.entities.find(item => item.key === 'person:张三').note, '用户在预览里改过')
+  assert.equal(baseline.versions[0].parsed.latentSettings.length, 0)
+  assert.equal(baseline.versions[0].parsed.facts.length, 2)
+
+  // 重跑同一来源：生成第二版，第一版保留。
+  const again = await service.worldbookPrepare({ gameId: 'game-a', source })
+  const parsedAgain = await service.worldbookParse({ gameId: 'game-a', draftId: again.draftId })
+  const previewTwo = clone(parsedAgain.parsed)
+  previewTwo.entities.find(item => item.key === 'person:张三').note = '第二版修改'
+  const second = await service.worldbookCommit({ gameId: 'game-a', draftId: again.draftId, preview: { parsed: previewTwo } })
+  assert.equal(second.rev, 2)
+  const pluginTwo = JSON.parse(pluginData.value)
+  const baselineTwo = pluginTwo.worldbooks.baselines['standalone:worldbooks/extra.json']
+  assert.equal(baselineTwo.versions.length, 2)
+  assert.equal(baselineTwo.versions[0].parsed.entities.find(item => item.key === 'person:张三').note, '用户在预览里改过')
+  assert.equal(baselineTwo.versions[1].parsed.entities.find(item => item.key === 'person:张三').note, '第二版修改')
+
+  const list = await service.worldbookList({ gameId: 'game-a' })
+  assert.equal(list.baselines.length, 1)
+  assert.equal(list.baselines[0].activeRev, 2)
+  assert.equal(list.baselines[0].versions.length, 2)
+  const readV1 = await service.worldbookRead({ gameId: 'game-a', id: 'standalone:worldbooks/extra.json', rev: 1 })
+  assert.equal(readV1.version.parsed.entities.find(item => item.key === 'person:张三').note, '用户在预览里改过')
+  assert.equal(readV1.version.book.entries[2].content, '停用条目的内容。')
+
+  await service.worldbookRestore({ gameId: 'game-a', id: 'standalone:worldbooks/extra.json', rev: 1 })
+  const afterRestore = JSON.parse(pluginData.value).worldbooks.baselines['standalone:worldbooks/extra.json']
+  assert.equal(afterRestore.activeRev, 1)
+  assert.equal(afterRestore.versions.length, 2)
+})
+
+test('服务：直读内置书取快照原文、额外导入其他卡书、缺模型时解析失败不落库', async () => {
+  const { host, pluginData, llm } = createWorldbookHost()
+  const service = createMemoryService(host, { getLlm: () => llm })
+  const prepared = await service.worldbookPrepare({
+    gameId: 'game-a',
+    source: { kind: 'card', cardPath: 'cards/hero.png' },
+    direct: true,
+  })
+  assert.equal(prepared.name, '英雄卡内置（快照）')
+  assert.equal(prepared.fromSnapshot, true)
+  assert.equal(prepared.book.entries[0].content, '快照内容·北门在雪线北侧。')
+  assert.equal(prepared.book.entries[1].enabled, false)
+  await service.worldbookCancel({ gameId: 'game-a', draftId: prepared.draftId })
+
+  const other = await service.worldbookPrepare({
+    gameId: 'game-a',
+    source: { kind: 'card', cardPath: 'cards/other.png' },
+  })
+  assert.equal(other.name, '其他卡书')
+  assert.equal(other.book.entries[0].content, '其他人物卡的世界书内容。')
+  assert.equal(other.book.entries[0].ref, 'entry:0')
+
+  const noModelHost = createWorldbookHost()
+  const noModelService = createMemoryService(noModelHost.host)
+  const noModelPrepared = await noModelService.worldbookPrepare({
+    gameId: 'game-a', source: { kind: 'standalone', path: EXTRA_SOURCE.path },
+  })
+  await assert.rejects(
+    () => noModelService.worldbookParse({ gameId: 'game-a', draftId: noModelPrepared.draftId }),
+    error => error.code === 'MODEL_UNAVAILABLE',
+  )
+  assert.equal(noModelHost.pluginData.value, null)
+})
+
+function createCoreHost(initialPlugin = null) {
+  const pluginData = { value: initialPlugin == null ? null : JSON.stringify(initialPlugin) }
+  const gameData = new Map()
+  const host = {
+    apiVersion: 2,
+    capabilities: { turnDataPage: 1 },
+    async readGameData({ gameId }) { return gameData.has(gameId) ? JSON.parse(gameData.get(gameId)) : null },
+    async saveGameData({ gameId, data }) { gameData.set(gameId, JSON.stringify(data)) },
+    async getTurnState() {
+      return { turn: 0, textVersion: null, settled: true, greeting: false, generating: false, settling: false, busy: false }
+    },
+    async saveTurnData() { throw new Error('本测试不写按轮数据') },
+    async listTurnData() { return { records: [], nextCursor: null } },
+    async getHistory() { return [] },
+    turnSection() {},
+    async readPluginData() { return pluginData.value == null ? null : JSON.parse(pluginData.value) },
+    async savePluginData({ data }) { pluginData.value = data == null ? null : JSON.stringify(data) },
+    onGameRemoved() { return () => {} },
+  }
+  return { host, pluginData, gameData }
+}
+
+function makeWorldbooks(name, source, title) {
+  const worldbooks = createEmptyWorldbooks()
+  const book = {
+    name,
+    source,
+    revision: 'r1',
+    globalEnabled: false,
+    entries: normalizeBookEntries([entry(source, 'entry:0', `${name}原文`, { title: title || name })]),
+  }
+  const { parsed, report } = normalizeWorldbookProposal(fakeProposal, book.entries)
+  addWorldbookVersion(worldbooks, { source, name, book, parsed, report, at: AT })
+  return worldbooks
+}
+
+test('服务：导出包含世界书基线，覆盖导入 v2 替换基线并先备份旧基线，v1 导入不动基线，删对话保留基线', async () => {
+  const oldWorldbooks = makeWorldbooks('旧书', EXTRA_SOURCE, '旧书条目')
+  const newWorldbooks = makeWorldbooks('新书', OTHER_SOURCE, '新书条目')
+  const plugin = createEmptyPluginData()
+  plugin.worldbooks = oldWorldbooks
+  const { host, pluginData } = createCoreHost(plugin)
+  const service = createMemoryService(host)
+
+  const exported = await service.exportMemory({ gameId: 'game-a' })
+  const exportedDoc = JSON.parse(exported.text)
+  assert.equal(exportedDoc.formatVersion, 2)
+  assert.equal(exportedDoc.stats.worldbooks, 1)
+  assert.equal(exportedDoc.worldbooks.baselines['standalone:worldbooks/extra.json'].versions[0].book.entries[0].content, '旧书原文')
+  assert.equal(exported.meta.worldbooks, 1)
+
+  const importedDoc = buildExportDocument(createEmptyStore(), new Date(AT), newWorldbooks)
+  const imported = await service.importMemory({ gameId: 'game-a', text: JSON.stringify(importedDoc) })
+  assert.equal(imported.epoch, 2)
+  const afterImport = JSON.parse(pluginData.value)
+  assert.equal(afterImport.worldbooks.baselines['card:cards/other.png'].versions[0].book.name, '新书')
+  assert.equal(afterImport.worldbooks.baselines['standalone:worldbooks/extra.json'], undefined)
+  const backup = afterImport.games['game-a'].backups[0]
+  assert.equal(backup.snapshot.worldbooks.baselines['standalone:worldbooks/extra.json'].versions[0].book.name, '旧书')
+  assert.equal(backup.worldbooks, 1)
+
+  const manual = clone(createEmptyStore().manual)
+  const v1 = {
+    format: 'dsh-tavern-sandbox/memory-export',
+    formatVersion: 1,
+    dataSchema: SCHEMA,
+    exportedAt: AT,
+    manual,
+    stats: { records: 0, versions: 0, operations: 0 },
+    checksum: checksumOf(SCHEMA, manual),
+  }
+  const importedV1 = await service.importMemory({ gameId: 'game-a', text: JSON.stringify(v1) })
+  assert.equal(importedV1.epoch, 3)
+  const afterV1 = JSON.parse(pluginData.value)
+  assert.equal(afterV1.worldbooks.baselines['card:cards/other.png'].versions[0].book.name, '新书')
+
+  const restored = await service.restoreBackup({ gameId: 'game-a', id: imported.backupId })
+  assert.equal(restored.epoch, 4)
+  const afterRestore = JSON.parse(pluginData.value)
+  assert.equal(afterRestore.worldbooks.baselines['standalone:worldbooks/extra.json'].versions[0].book.name, '旧书')
+  assert.equal(afterRestore.worldbooks.baselines['card:cards/other.png'], undefined)
+
+  await service.forgetGame('game-a')
+  const afterForget = JSON.parse(pluginData.value)
+  assert.equal(afterForget.games['game-a'], undefined)
+  assert.equal(afterForget.worldbooks.baselines['standalone:worldbooks/extra.json'].versions[0].book.name, '旧书')
+})

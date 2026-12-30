@@ -93,6 +93,17 @@ window.__ModuleLoader__.load({
         throw failure
       }
     }
+    const callLarge = async (ui, path, args, gameId) => {
+      const first = await call(ui, path, args)
+      if (typeof first?.pageToken !== 'string' || !first.pageToken) return first
+      try {
+        return JSON.parse(await collectPagedText(ui, gameId, first))
+      } catch (failure) {
+        const error = clientError('worldbook-parse', '世界书数据无法解析')
+        await reportIfClient(ui, gameId, error)
+        throw error
+      }
+    }
     const callWrite = async (ui, path, args) => {
       if (JSON.stringify(args).length <= CALL_ARGS_GUARD) return call(ui, path, args)
       const gameId = args?.gameId
@@ -123,6 +134,10 @@ window.__ModuleLoader__.load({
     }[kind] || String(kind || ''))
     const actionLabel = action => ({ add: '新增', edit: '修改', retire: '删除', restore: '恢复', convert: '转为关键物品' }[action] || action)
     const eventActionLabel = action => ({ export: '导出', import: '导入', restore: '恢复备份', backup: '自动备份' }[action] || String(action || ''))
+    const WB_CANDIDATE_GROUPS = [
+      ['entities', '实体'], ['facts', '事实与关系'], ['events', '事件'],
+      ['roleViews', '角色视角'], ['latentSettings', '条件设定'], ['presetNodes', '预设节点'],
+    ]
     const downloadText = (filename, text) => {
       if (typeof window === 'undefined' || typeof window.document === 'undefined') return false
       if (typeof window.Blob !== 'function' || !window.URL || typeof window.URL.createObjectURL !== 'function') return false
@@ -383,6 +398,14 @@ window.__ModuleLoader__.load({
       const [backupsLoading, setBackupsLoading] = React.useState(false)
       const [logs, setLogs] = React.useState(null)
       const [logsLoading, setLogsLoading] = React.useState(false)
+      const [wbDirect, setWbDirect] = React.useState(null)
+      const [wbCatalog, setWbCatalog] = React.useState(null)
+      const [wbBaselines, setWbBaselines] = React.useState([])
+      const [wbBaselinesLoading, setWbBaselinesLoading] = React.useState(false)
+      const [wbDraft, setWbDraft] = React.useState(null)
+      const [wbPreview, setWbPreview] = React.useState(null)
+      const [wbEditing, setWbEditing] = React.useState(null)
+      const [wbView, setWbView] = React.useState(null)
       const busyRef = React.useRef(false)
 
       React.useEffect(() => {
@@ -407,6 +430,13 @@ window.__ModuleLoader__.load({
         setImportText('')
         setBackups([])
         setLogs(null)
+        setWbDirect(null)
+        setWbCatalog(null)
+        setWbBaselines([])
+        setWbDraft(null)
+        setWbPreview(null)
+        setWbEditing(null)
+        setWbView(null)
         ;(async () => {
           try {
             const nextStatus = await call(ui, 'status', {})
@@ -601,6 +631,212 @@ window.__ModuleLoader__.load({
         }
       }
 
+      const loadWorldbookBaselines = async () => {
+        setWbBaselinesLoading(true)
+        try {
+          const result = await call(ui, 'worldbook-list', { gameId })
+          setWbBaselines(Array.isArray(result?.baselines) ? result.baselines : [])
+        } catch (failure) {
+          setError(errorText(failure))
+        } finally {
+          setWbBaselinesLoading(false)
+        }
+      }
+
+      const loadWorldbookSources = async () => {
+        const wbStatus = status?.worldbook || {}
+        if (wbStatus.direct) {
+          try {
+            setWbDirect(await call(ui, 'worldbook-direct', { gameId }))
+          } catch (failure) {
+            setWbDirect({ card: null, books: [], warnings: [`读取当前对局世界书失败：${errorText(failure)}`] })
+          }
+        } else {
+          setWbDirect({ card: null, books: [], warnings: ['当前宿主未提供当前对局世界书读取接口'] })
+        }
+        if (wbStatus.catalog) {
+          try {
+            setWbCatalog(await call(ui, 'worldbook-catalog', { gameId }))
+          } catch (failure) {
+            setWbCatalog({ worldbooks: [], error: errorText(failure) })
+          }
+        } else {
+          setWbCatalog({ worldbooks: [], error: '当前宿主未提供世界书目录接口' })
+        }
+      }
+
+      const worldbookCountsText = counts => `实体 ${counts?.entities ?? 0} · 事实 ${counts?.facts ?? 0}（关系 ${counts?.relations ?? 0}） · 事件 ${counts?.events ?? 0} · 角色视角 ${counts?.roleViews ?? 0} · 条件设定 ${counts?.latentSettings ?? 0} · 预设节点 ${counts?.presetNodes ?? 0}`
+
+      const startWorldbookImport = async (book, direct) => {
+        if (busyRef.current) return
+        busyRef.current = true
+        setBusy(true)
+        setError('')
+        setNotice('')
+        try {
+          const prepared = await callLarge(ui, 'worldbook-prepare', { gameId, source: book.source, direct: Boolean(direct) }, gameId)
+          setWbDraft(prepared)
+          setWbPreview(null)
+          setWbEditing(null)
+          setWbView(null)
+          setNotice(`已读取《${prepared.name || book.name}》，正在解析…`)
+          const parsed = await callLarge(ui, 'worldbook-parse', { gameId, draftId: prepared.draftId }, gameId)
+          setWbPreview(parsed)
+          setNotice(`已解析《${prepared.name || book.name}》：${worldbookCountsText(parsed.report?.counts)}。请检查预览后点“确认导入”。`)
+        } catch (failure) {
+          setError(errorText(failure))
+        } finally {
+          busyRef.current = false
+          setBusy(false)
+        }
+      }
+
+      const parseWorldbookDraft = async () => {
+        if (busyRef.current || !wbDraft) return
+        busyRef.current = true
+        setBusy(true)
+        setError('')
+        setNotice('')
+        try {
+          const parsed = await callLarge(ui, 'worldbook-parse', { gameId, draftId: wbDraft.draftId }, gameId)
+          setWbPreview(parsed)
+          setNotice(`已解析《${wbDraft.name || '世界书'}》：${worldbookCountsText(parsed.report?.counts)}。请检查预览后点“确认导入”。`)
+        } catch (failure) {
+          setError(errorText(failure))
+        } finally {
+          busyRef.current = false
+          setBusy(false)
+        }
+      }
+
+      const cancelWorldbookDraft = async () => {
+        if (busyRef.current || !wbDraft) return
+        busyRef.current = true
+        setBusy(true)
+        setError('')
+        try {
+          await call(ui, 'worldbook-cancel', { gameId, draftId: wbDraft.draftId })
+        } catch { /* ignore */ }
+        setWbDraft(null)
+        setWbPreview(null)
+        setWbEditing(null)
+        setNotice('已取消世界书导入草稿')
+        busyRef.current = false
+        setBusy(false)
+      }
+
+      const commitWorldbook = async () => {
+        if (busyRef.current || !wbDraft || !wbPreview) return
+        busyRef.current = true
+        setBusy(true)
+        setError('')
+        setNotice('')
+        try {
+          const result = await callWrite(ui, 'worldbook-commit', {
+            gameId,
+            draftId: wbDraft.draftId,
+            preview: { parsed: wbPreview.parsed },
+          })
+          setNotice(`世界书已导入：${result.name || wbDraft.name} v${result.rev}（未解析 ${result.unresolved ?? 0} 条，存疑 ${result.uncertain ?? 0} 条）`)
+          setWbDraft(null)
+          setWbPreview(null)
+          setWbEditing(null)
+          await loadWorldbookBaselines()
+        } catch (failure) {
+          setError(errorText(failure))
+        } finally {
+          busyRef.current = false
+          setBusy(false)
+        }
+      }
+
+      const restoreWorldbookBaseline = async (baseline, rev) => {
+        if (busyRef.current) return
+        if (typeof window.confirm === 'function'
+          && !window.confirm(`把《${baseline.name}》回到第 ${rev} 版？各版本仍会保留，可再切回。`)) return
+        busyRef.current = true
+        setBusy(true)
+        setError('')
+        try {
+          await call(ui, 'worldbook-restore', { gameId, id: baseline.id, rev })
+          setNotice(`《${baseline.name}》已回到 v${rev}`)
+          await loadWorldbookBaselines()
+        } catch (failure) {
+          setError(errorText(failure))
+        } finally {
+          busyRef.current = false
+          setBusy(false)
+        }
+      }
+
+      const viewWorldbookBaseline = async (baseline, rev) => {
+        if (busyRef.current) return
+        busyRef.current = true
+        setBusy(true)
+        setError('')
+        try {
+          setWbView(await callLarge(ui, 'worldbook-read', { gameId, id: baseline.id, rev }, gameId))
+        } catch (failure) {
+          setError(errorText(failure))
+        } finally {
+          busyRef.current = false
+          setBusy(false)
+        }
+      }
+
+      const updateParsedGroup = (group, updater) => {
+        setWbPreview(prev => {
+          if (!prev) return prev
+          const parsed = prev.parsed && typeof prev.parsed === 'object' ? prev.parsed : {}
+          const list = Array.isArray(parsed[group]) ? parsed[group] : []
+          return { ...prev, parsed: { ...parsed, [group]: updater(list) } }
+        })
+      }
+
+      const deleteCandidate = (group, index) => {
+        updateParsedGroup(group, list => list.filter((_, itemIndex) => itemIndex !== index))
+        setWbEditing(current => current && current.group === group && current.index === index ? null : current)
+      }
+
+      const startEditCandidate = (group, index) => {
+        const item = wbPreview?.parsed?.[group]?.[index]
+        if (item === undefined) return
+        setWbEditing({ group, index, text: JSON.stringify(item, null, 2) })
+      }
+
+      const saveEditCandidate = () => {
+        if (!wbEditing) return
+        let value
+        try {
+          value = JSON.parse(wbEditing.text)
+        } catch {
+          setError('候选内容的 JSON 格式无效')
+          return
+        }
+        if (!value || typeof value !== 'object' || Array.isArray(value)) {
+          setError('候选内容必须是 JSON 对象')
+          return
+        }
+        updateParsedGroup(wbEditing.group, list => list.map((item, index) => index === wbEditing.index ? value : item))
+        setWbEditing(null)
+      }
+
+      const candidateSummary = (group, item) => {
+        if (!item || typeof item !== 'object') return JSON.stringify(item)
+        if (group === 'entities') {
+          const aliases = Array.isArray(item.aliases) && item.aliases.length ? `（别名：${item.aliases.join('、')}）` : ''
+          return `${item.entityType} · ${item.name}${aliases} · 键 ${item.key || '—'}`
+        }
+        if (group === 'facts') {
+          const label = item.category === 'relation' ? `关系·${item.relationType || '—'}` : (item.category === 'base' ? '世界基础设定' : '世界事实')
+          return `${label} · ${item.title}：${item.text}`
+        }
+        if (group === 'events') return `事件 · ${item.title}：${item.text}`
+        if (group === 'roleViews') return `${item.ownerRef} 知道「${item.about}」${item.targetId ? `（${item.targetKind} ${item.targetId}）` : ''}`
+        if (group === 'latentSettings') return `条件设定 · ${item.title}：${item.text}（条件：${item.condition || '—'}）`
+        return `预设节点 · ${item.title}：${item.text}（时间：${item.timeAnchor || '—'}，触发：${item.trigger || '—'}）`
+      }
+
       React.useEffect(() => {
         if (tab === 'debug' && status?.ok) loadDebug()
       }, [tab, gameId, status?.ok])
@@ -608,6 +844,10 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         if (!status?.ok) return
         if (tab === 'transfer') loadBackups()
+        if (tab === 'worldbook') {
+          loadWorldbookSources()
+          loadWorldbookBaselines()
+        }
         if (tab === 'logs') loadLogs()
       }, [tab, gameId, status?.ok])
 
@@ -974,9 +1214,41 @@ window.__ModuleLoader__.load({
         })
         : h('div', { className: 'sbs-empty' }, '没有历史记录。')
 
+      const wbCounts = wbPreview?.report?.counts || {}
+      const wbDirectKeys = new Set((wbDirect?.books || []).map(book => book.sourceKey))
+      const wbOtherBooks = (wbCatalog?.worldbooks || []).filter(row => !wbDirectKeys.has(row.sourceKey))
+      const renderCandidateList = (group, label) => {
+        const items = Array.isArray(wbPreview?.parsed?.[group]) ? wbPreview.parsed[group] : []
+        return h('div', { className: 'sbs-card', key: group },
+          h('div', { className: 'sbs-card-title' }, `${label}（${items.length}）`),
+          items.length
+            ? items.map((item, index) => {
+              const editing = wbEditing && wbEditing.group === group && wbEditing.index === index
+              return h('div', { className: 'sbs-subitem', key: `${group}-${index}` },
+                editing
+                  ? h(React.Fragment, null,
+                    h('textarea', {
+                      className: 'sbs-textarea',
+                      rows: 8,
+                      value: wbEditing.text,
+                      onChange: event => setWbEditing(prev => prev ? { ...prev, text: event.target.value } : prev),
+                    }),
+                    h('div', { className: 'sbs-actions' },
+                      h('button', { type: 'button', className: 'sbs-btn sbs-btn-primary', disabled: busy, onClick: saveEditCandidate }, '保存'),
+                      h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => setWbEditing(null) }, '取消')))
+                  : h(React.Fragment, null,
+                    h('div', { className: 'sbs-text' }, candidateSummary(group, item)),
+                    h('div', { className: 'sbs-muted' }, `来源：${Array.isArray(item.sources) && item.sources.length ? item.sources.join('、') : '—'}${item.uncertain ? ' · 不确定' : ''}`),
+                    h('div', { className: 'sbs-actions' },
+                      h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => startEditCandidate(group, index) }, '编辑'),
+                      h('button', { type: 'button', className: 'sbs-btn sbs-btn-danger', disabled: busy, onClick: () => deleteCandidate(group, index) }, '删除'))))
+            })
+            : h('div', { className: 'sbs-empty' }, '暂无'))
+      }
+
       const tabs = [
         ['entities', '实体'], ['facts', '事实与连接'], ['events', '事件'], ['history', '历史与回滚'],
-        ['transfer', '导入与备份'], ['logs', '日志'], ['debug', '召回调试'],
+        ['transfer', '导入与备份'], ['worldbook', '世界书'], ['logs', '日志'], ['debug', '召回调试'],
       ]
 
       return h('div', { className: 'sbs-root sbs-panel' },
@@ -1021,20 +1293,20 @@ window.__ModuleLoader__.load({
             tab === 'transfer' ? h('div', { className: 'sbs-panel' },
               h('div', { className: 'sbs-card' },
                 h('div', { className: 'sbs-card-title' }, '导出当前对话的记忆'),
-                h('div', { className: 'sbs-muted' }, '导出当前剧情线上的当前世界：全部记录、全部版本与操作历史；不含日志、备份、非当前线增量、世界书与人物卡。'),
+                h('div', { className: 'sbs-muted' }, '导出当前剧情线上的当前世界：全部记录、全部版本与操作历史，以及全部世界书基线（整本原文与解析结果）；不含日志、备份、非当前线增量与人物卡。'),
                 h('div', { className: 'sbs-actions' },
                   h('button', { type: 'button', className: 'sbs-btn sbs-btn-primary', disabled: busy, onClick: doExport }, busy ? '处理中…' : '生成导出'),
                   exportText ? h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: downloadExport }, '下载文件') : null,
                   exportText ? h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: copyExport }, '复制文本') : null),
                 exportMeta
-                  ? h('div', { className: 'sbs-muted' }, `导出预览：${exportMeta.records} 条记录 · ${exportMeta.versions} 个版本 · ${exportMeta.operations} 条操作 · ${exportMeta.bytes} 字节`)
+                  ? h('div', { className: 'sbs-muted' }, `导出预览：${exportMeta.records} 条记录 · ${exportMeta.versions} 个版本 · ${exportMeta.operations} 条操作 · 世界书 ${exportMeta.worldbooks ?? 0} 本 / ${exportMeta.worldbookVersions ?? 0} 个版本 · ${exportMeta.bytes} 字节`)
                   : null,
                 exportText
                   ? h('textarea', { className: 'sbs-textarea', readOnly: true, value: exportText, rows: 8 })
                   : null),
               h('div', { className: 'sbs-card' },
                 h('div', { className: 'sbs-card-title' }, '导入并覆盖'),
-                h('div', { className: 'sbs-muted' }, '选择导出文件或粘贴导出文本。导入会直接覆盖当前对话的记忆、影响该对话所有分支；导入前会自动备份当前记忆。'),
+                h('div', { className: 'sbs-muted' }, '选择导出文件或粘贴导出文本。导入会直接覆盖当前对话的记忆、影响该对话所有分支，并连同覆盖当前安装的世界书基线；导入前会自动备份当前记忆与世界书基线。'),
                 h('div', { className: 'sbs-actions' },
                   h('label', { className: 'sbs-btn' }, '选择文件',
                     h('input', { type: 'file', accept: '.json,application/json', style: { display: 'none' }, onChange: pickImportFile })),
@@ -1046,11 +1318,95 @@ window.__ModuleLoader__.load({
                   h('button', { type: 'button', className: 'sbs-btn', disabled: backupsLoading, onClick: loadBackups }, backupsLoading ? '读取中…' : '刷新备份')),
                 backups.length
                   ? backups.map(backup => h('div', { className: 'sbs-subitem', key: backup.id },
-                    h('div', null, `${backup.at} · ${backup.records} 条记录 / ${backup.versions} 个版本 / ${backup.operations} 条操作 · ${backup.bytes} 字节`),
+                    h('div', null, `${backup.at} · ${backup.records} 条记录 / ${backup.versions} 个版本 / ${backup.operations} 条操作 · 世界书 ${backup.worldbooks ?? 0} 本 · ${backup.bytes} 字节`),
                     h('div', { className: 'sbs-actions' },
                       h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => restoreFromBackup(backup) }, '用此备份恢复'))))
                   : h('div', { className: 'sbs-empty' }, backupsLoading ? '读取中…' : '暂无自动备份。')),
               h('div', { className: 'sbs-muted' }, '导入、导出、恢复与自动备份的成功或失败都会记入日志页的操作事件。')) : null,
+            tab === 'worldbook' ? h('div', { className: 'sbs-panel' },
+              h('div', { className: 'sbs-muted' }, '当前对局人物卡的内置与绑定世界书可便捷直读；其他世界书可从目录额外导入。读取后先解析成预览，确认后才写入世界书基线；基线按来源世界书跨对局共享并保留版本。'),
+              h('div', { className: 'sbs-card' },
+                h('div', { className: 'sbs-card-title' }, '当前对局的世界书（便捷直读）'),
+                wbDirect?.card
+                  ? h('div', { className: 'sbs-muted' }, `当前人物卡：${wbDirect.card.name || wbDirect.card.id || '—'}`)
+                  : null,
+                Array.isArray(wbDirect?.warnings) && wbDirect.warnings.length
+                  ? h('div', { className: 'sbs-warning' }, wbDirect.warnings.join('；'))
+                  : null,
+                wbDirect === null
+                  ? h('div', { className: 'sbs-empty' }, '尚未读取当前对局世界书。')
+                  : (wbDirect.books && wbDirect.books.length
+                    ? wbDirect.books.map(book => h('div', { className: 'sbs-subitem', key: book.sourceKey },
+                      h('div', null, `${book.name} · ${book.kind} · ${book.entryCount} 条（启用 ${book.enabledCount}）${book.fromSnapshot ? ' · 开局快照' : ''}`),
+                      h('div', { className: 'sbs-muted' }, `来源：${book.sourceKey}`),
+                      h('div', { className: 'sbs-actions' },
+                        h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => startWorldbookImport(book, true) }, '读取并解析'))))
+                    : h('div', { className: 'sbs-empty' }, '当前对局没有可读取的世界书。')),
+                h('div', { className: 'sbs-actions' },
+                  h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: loadWorldbookSources }, '刷新可导入世界书'))),
+              h('div', { className: 'sbs-card' },
+                h('div', { className: 'sbs-card-title' }, '额外导入其他世界书'),
+                h('div', { className: 'sbs-muted' }, '当前对局角色卡的内置与绑定世界书之外的世界书：独立世界书、其他人物卡的内置世界书。'),
+                wbCatalog?.error ? h('div', { className: 'sbs-warning' }, wbCatalog.error) : null,
+                wbCatalog === null
+                  ? h('div', { className: 'sbs-empty' }, '尚未读取世界书目录。')
+                  : (wbOtherBooks.length
+                    ? wbOtherBooks.map(row => h('div', { className: 'sbs-subitem', key: row.sourceKey },
+                      h('div', null, `${row.name} · ${row.kind === 'standalone' ? '独立世界书' : `人物卡内置（${row.cardName || '—'}）`} · ${row.entryCount} 条（启用 ${row.enabledCount}）`),
+                      h('div', { className: 'sbs-muted' }, `来源：${row.sourceKey}`),
+                      h('div', { className: 'sbs-actions' },
+                        h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => startWorldbookImport(row, false) }, '解析导入'))))
+                    : h('div', { className: 'sbs-empty' }, '没有其他可导入的世界书。'))),
+              wbDraft ? h('div', { className: 'sbs-card' },
+                h('div', { className: 'sbs-card-title' }, `世界书草稿：${wbDraft.name || wbDraft.book?.name || '—'}（${wbDraft.sourceKey}）`),
+                h('div', { className: 'sbs-muted' }, `${wbDraft.book?.entries?.length ?? 0} 条原条目，启用 ${(wbDraft.book?.entries || []).filter(entry => entry.enabled !== false).length} 条${wbDraft.fromSnapshot ? ' · 取当前对局人物卡快照' : ''}`),
+                wbPreview ? null : h('div', { className: 'sbs-warning' }, '尚无解析结果。可重试解析；解析失败不改任何已保存基线。'),
+                h('div', { className: 'sbs-actions' },
+                  wbPreview ? null : h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: parseWorldbookDraft }, '重新解析'),
+                  wbPreview ? h('button', { type: 'button', className: 'sbs-btn sbs-btn-primary', disabled: busy, onClick: commitWorldbook }, '确认导入') : null,
+                  h('button', { type: 'button', className: 'sbs-btn sbs-btn-danger', disabled: busy, onClick: cancelWorldbookDraft }, '取消导入')),
+                h('details', { className: 'sbs-details' },
+                  h('summary', null, `原条目（${wbDraft.book?.entries?.length ?? 0}）`),
+                  (wbDraft.book?.entries || []).map(entry => h('div', { className: 'sbs-subitem', key: entry.ref },
+                    h('div', null, `${entry.enabled === false ? '停用' : '启用'} · ${entry.title || entry.comment || '（无标题）'} · ${entry.ref}`),
+                    h('div', { className: 'sbs-muted' }, `键：${Array.isArray(entry.primaryKeys) && entry.primaryKeys.length ? entry.primaryKeys.join('、') : '—'}${Array.isArray(entry.secondaryKeys) && entry.secondaryKeys.length ? ` · 次键：${entry.secondaryKeys.join('、')}` : ''}`),
+                    h('div', { className: 'sbs-text' }, entry.content || ''))))) : null,
+              wbPreview ? h(React.Fragment, null,
+                h('div', { className: 'sbs-card' },
+                  h('div', { className: 'sbs-card-title' }, '解析预览（确认前可逐条编辑或删除）'),
+                  h('div', { className: 'sbs-muted' }, worldbookCountsText(wbCounts)),
+                  h('div', { className: 'sbs-muted' }, `报告：未解析 ${wbPreview.report?.unresolved?.length || 0} · 存疑 ${wbPreview.report?.uncertain?.length || 0} · 条件未触发 ${wbPreview.report?.conditionalUntriggered?.length || 0}`),
+                  h('details', { className: 'sbs-details' },
+                    h('summary', null, '查看报告'),
+                    h('pre', { className: 'sbs-pre' }, JSON.stringify({
+                      unresolved: wbPreview.report?.unresolved || [],
+                      uncertain: wbPreview.report?.uncertain || [],
+                      conditionalUntriggered: wbPreview.report?.conditionalUntriggered || [],
+                    }, null, 2)))),
+                WB_CANDIDATE_GROUPS.map(([group, label]) => renderCandidateList(group, label))) : null,
+              h('div', { className: 'sbs-card' },
+                h('div', { className: 'sbs-card-title' }, '已导入的世界书基线'),
+                h('div', { className: 'sbs-actions' },
+                  h('button', { type: 'button', className: 'sbs-btn', disabled: wbBaselinesLoading, onClick: loadWorldbookBaselines }, wbBaselinesLoading ? '读取中…' : '刷新基线')),
+                wbBaselines.length
+                  ? wbBaselines.map(baseline => h('div', { className: 'sbs-subitem', key: baseline.id },
+                    h('div', null, `《${baseline.name}》 · 当前 v${baseline.activeRev} · ${baseline.sourceKey}`),
+                    (baseline.versions || []).map(version => h('div', { className: 'sbs-version', key: `${baseline.id}-${version.rev}` },
+                      h('div', { className: 'sbs-muted' }, `v${version.rev} · ${version.at || ''} · 原条目 ${version.entries} 条 · 实体 ${version.counts?.entities ?? 0} · 事实 ${version.counts?.facts ?? 0} · 事件 ${version.counts?.events ?? 0}${baseline.activeRev === version.rev ? ' · 当前版本' : ''}`),
+                      h('div', { className: 'sbs-actions' },
+                        h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => viewWorldbookBaseline(baseline, version.rev) }, '查看'),
+                        baseline.activeRev === version.rev
+                          ? null
+                          : h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => restoreWorldbookBaseline(baseline, version.rev) }, '回退到此版本'))))))
+                  : h('div', { className: 'sbs-empty' }, wbBaselinesLoading ? '读取中…' : '还没有导入过世界书。')),
+              wbView ? h('div', { className: 'sbs-card' },
+                h('div', { className: 'sbs-card-title' }, `世界书基线内容：${wbView.name} v${wbView.version?.rev}`),
+                h('div', { className: 'sbs-muted' }, `当前使用 v${wbView.activeRev} · 原条目 ${wbView.version?.book?.entries?.length ?? 0} 条`),
+                h('pre', { className: 'sbs-pre' }, JSON.stringify(wbView.version?.parsed || null, null, 2)),
+                h('details', { className: 'sbs-details' },
+                  h('summary', null, '原条目与报告'),
+                  h('pre', { className: 'sbs-pre' }, JSON.stringify({ book: wbView.version?.book, report: wbView.version?.report }, null, 2)))) : null
+            ) : null,
             tab === 'logs' ? h('div', { className: 'sbs-panel' },
               h('div', { className: 'sbs-actions' },
                 h('button', { type: 'button', className: 'sbs-btn', disabled: logsLoading, onClick: loadLogs }, logsLoading ? '读取中…' : '刷新日志')),

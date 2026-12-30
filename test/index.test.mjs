@@ -103,6 +103,15 @@ test('宿主入口注册处理器与轮次注入，不注册 promptSection', () 
     'dsh-tavern-sandbox/save-rule',
     'dsh-tavern-sandbox/save-view',
     'dsh-tavern-sandbox/status',
+    'dsh-tavern-sandbox/worldbook-cancel',
+    'dsh-tavern-sandbox/worldbook-catalog',
+    'dsh-tavern-sandbox/worldbook-commit',
+    'dsh-tavern-sandbox/worldbook-direct',
+    'dsh-tavern-sandbox/worldbook-list',
+    'dsh-tavern-sandbox/worldbook-parse',
+    'dsh-tavern-sandbox/worldbook-prepare',
+    'dsh-tavern-sandbox/worldbook-read',
+    'dsh-tavern-sandbox/worldbook-restore',
   ])
   assert.equal(sections.length, 1)
   assert.equal(sections[0].name, 'sandbox-memory')

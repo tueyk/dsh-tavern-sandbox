@@ -4,7 +4,7 @@
   "version": "0.0.0-dev.0",
   "private": true,
   "type": "module",
-  "description": "DSH Tavern 沙盒系统：人工入口、按轮增量、记忆导出导入与日志",
+  "description": "DSH Tavern 沙盒系统：人工入口、按轮增量、世界书导入、记忆导出导入与日志",
   "exports": {
     ".": "./index.mjs",
     "./client": "./client.js"

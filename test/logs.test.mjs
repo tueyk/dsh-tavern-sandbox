@@ -118,12 +118,14 @@ test('导出快照结构、校验和与导入校验：正常通过，坏包整�
   const fact = addRecord(store, 'fact', { category: 'fact', title: '北门', text: '戌时关闭', entityRefs: [ent.id] }, AT, 'fact_a')
   const doc = buildExportDocument(store)
   assert.equal(doc.format, 'dsh-tavern-sandbox/memory-export')
-  assert.equal(doc.formatVersion, 1)
+  assert.equal(doc.formatVersion, 2)
   assert.equal(doc.dataSchema, SCHEMA)
   assert.equal(doc.stats.records, 2)
   assert.equal(doc.stats.versions, 2)
   assert.equal(doc.stats.operations, 2)
-  assert.equal(doc.checksum, checksumOf(SCHEMA, doc.manual))
+  assert.equal(doc.stats.worldbooks, 0)
+  assert.equal(doc.stats.worldbookVersions, 0)
+  assert.equal(doc.checksum, checksumOf(SCHEMA, doc.manual, doc.worldbooks))
   const valid = validateExportDocument(JSON.parse(JSON.stringify(doc)))
   assert.equal(valid.manual.records[fact.id].versions[0].data.text, '戌时关闭')
   assert.equal(valid.manual.nextSeq, 3)
@@ -136,11 +138,11 @@ test('导出快照结构、校验和与导入校验：正常通过，坏包整�
   assert.throws(() => validateExportDocument(badStats), error => error.code === 'INVALID_IMPORT')
   const badVersion = JSON.parse(JSON.stringify(doc))
   badVersion.manual.records[fact.id].activeRev = 9
-  badVersion.checksum = checksumOf(SCHEMA, badVersion.manual)
+  badVersion.checksum = checksumOf(SCHEMA, badVersion.manual, badVersion.worldbooks)
   assert.throws(() => validateExportDocument(badVersion), error => error.code === 'INVALID_IMPORT')
   const badRef = JSON.parse(JSON.stringify(doc))
   badRef.manual.records[fact.id].versions[0].data.entityRefs = ['ent_missing']
-  badRef.checksum = checksumOf(SCHEMA, badRef.manual)
+  badRef.checksum = checksumOf(SCHEMA, badRef.manual, badRef.worldbooks)
   assert.throws(() => validateExportDocument(badRef), error => error.code === 'INVALID_IMPORT')
   const badSchema = JSON.parse(JSON.stringify(doc))
   badSchema.dataSchema = 'dsh-tavern-sandbox/game@3'
@@ -216,12 +218,12 @@ test('导入校验拒绝非法操作结构、非法目标记录与危险记录 i
 
   const badOp = JSON.parse(JSON.stringify(doc))
   badOp.manual.operations[0].toRev = 2
-  badOp.checksum = checksumOf(SCHEMA, badOp.manual)
+  badOp.checksum = checksumOf(SCHEMA, badOp.manual, badOp.worldbooks)
   assert.throws(() => validateExportDocument(badOp), error => error.code === 'INVALID_IMPORT')
 
   const badTarget = JSON.parse(JSON.stringify(doc))
   badTarget.manual.operations[0].targetId = 'ent_missing'
-  badTarget.checksum = checksumOf(SCHEMA, badTarget.manual)
+  badTarget.checksum = checksumOf(SCHEMA, badTarget.manual, badTarget.worldbooks)
   assert.throws(() => validateExportDocument(badTarget), error => error.code === 'INVALID_IMPORT')
 
   const protoManual = JSON.parse('{"records":{"__proto__":{"kind":"entity","activeRev":1,"versions":[{"id":"__proto__","rev":1,"kind":"entity","data":{"entityType":"person","name":"甲","aliases":[],"note":""},"createdAt":"2026-12-30T00:00:00.000Z","source":{"primary":{"type":"manual","label":"x"},"refs":[]}}]}},"operations":[],"nextSeq":1}')
