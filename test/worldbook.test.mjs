@@ -653,6 +653,9 @@ test('服务：规则整条入基线，混合条目的运行规则可注入，�
   assert.ok(first.length <= 8000 && second.length <= 8000)
   assert.equal(service.takeRuleInjectionChunk({ gameId: 'game-a' }), '')
   assert.equal(RULE_INJECTION_SECTIONS, 8)
+  await service.worldbookInjectRule({ gameId: 'game-a', id: sourceKeyOf(source), ruleId: 'rule:runtime:1' })
+  await service.forgetGame('game-a')
+  assert.equal(service.takeRuleInjectionChunk({ gameId: 'game-a' }), '')
 })
 
 test('服务：额外导入拒绝当前对局的内置与绑定世界书，其他来源仍可导入', async () => {
