@@ -179,6 +179,32 @@ test('提案校验：无有效来源、无法解析的引用、只有知晓以�
   assert.ok(report.unresolved.length >= 6)
 })
 
+test('角色视角只按共享命题标题建立连接，正文相同不误连；同实体重复 note 去重', () => {
+  const entries = normalizeBookEntries([entry(EXTRA_SOURCE, 'entry:0', '原文')])
+  const { parsed, report } = normalizeWorldbookProposal({
+    entities: [
+      { entityType: 'person', name: '甲', note: '守夜人；北门卫兵', sources: ['entry:0'] },
+      { entityType: 'person', name: '甲', note: '守夜人；北门卫兵', sources: ['entry:0'] },
+    ],
+    facts: [{ category: 'fact', title: '正式标题', text: '正文内容', sources: ['entry:0'] }],
+    roleViews: [
+      { ownerRef: 'person:甲', about: '正式标题', sources: ['entry:0'] },
+      { ownerRef: 'person:甲', about: '正文内容', sources: ['entry:0'] },
+    ],
+  }, entries)
+  assert.equal(parsed.entities.length, 1)
+  assert.equal(parsed.entities[0].note, '守夜人；北门卫兵')
+  assert.equal(parsed.roleViews.length, 2)
+  const byTitle = parsed.roleViews.find(item => item.about === '正式标题')
+  assert.equal(byTitle.targetKind, 'fact')
+  assert.equal(byTitle.targetId, parsed.facts[0].id)
+  // about 等于某条事实的正文、不等于任何标题时，不再误连到那条事实。
+  const byBody = parsed.roleViews.find(item => item.about === '正文内容')
+  assert.equal(byBody.targetKind, '')
+  assert.equal(byBody.targetId, '')
+  assert.ok(report.uncertain.some(item => item.kind === 'roleView' && /正文内容/.test(item.title)))
+})
+
 test('分批只送启用条目，并合并为同一批模型输出', () => {
   const entries = normalizeBookEntries([
     entry(EXTRA_SOURCE, 'entry:0', '启用一'),
@@ -305,7 +331,7 @@ function createWorldbookHost() {
       return {
         standalone: [
           { kind: 'standalone', path: EXTRA_SOURCE.path, name: '额外书', globalEnabled: true, entryCount: 3, enabledCount: 2, revision: 'r1' },
-          { kind: 'standalone', path: BOUND_SOURCE.path, name: '绑定书', entryCount: 2, enabledCount: 2, revision: 'rb' },
+          { kind: 'standalone', path: BOUND_SOURCE.path, name: '绑定书', globalEnabled: true, entryCount: 2, enabledCount: 2, revision: 'rb' },
         ],
         embedded: [
           { kind: 'card', cardPath: HERO_SOURCE.cardPath, cardName: '英雄卡', name: '英雄卡内置', entryCount: 2, enabledCount: 2, revision: 'r2' },
@@ -467,6 +493,72 @@ test('服务：直读内置书取快照原文、额外导入其他卡书、缺�
   assert.equal(noModelHost.pluginData.value, null)
 })
 
+test('服务：开局快照里的内置世界书即使为空也优先于库当前版；直读绑定书保留全局生效元数据', async () => {
+  const setup = createWorldbookHost()
+  setup.host.getCard = async () => ({ name: '英雄卡', character_book: { name: '空快照', entries: [] } })
+  const service = createMemoryService(setup.host, { getLlm: () => setup.llm })
+  const direct = await service.worldbookDirect({ gameId: 'game-a' })
+  const embedded = direct.books.find(book => book.sourceKey === 'card:cards/hero.png')
+  assert.equal(embedded.fromSnapshot, true)
+  assert.equal(embedded.name, '空快照')
+  assert.equal(embedded.entryCount, 0)
+  const prepared = await service.worldbookPrepare({
+    gameId: 'game-a', source: { kind: 'card', cardPath: 'cards/hero.png' }, direct: true,
+  })
+  assert.equal(prepared.fromSnapshot, true)
+  assert.equal(prepared.book.entries.length, 0)
+
+  const normal = createWorldbookHost()
+  const normalService = createMemoryService(normal.host, { getLlm: () => normal.llm })
+  const boundPrepared = await normalService.worldbookPrepare({
+    gameId: 'game-a', source: { kind: 'standalone', path: BOUND_SOURCE.path }, direct: true,
+  })
+  assert.equal(boundPrepared.origin, 'direct')
+  assert.equal(boundPrepared.book.globalEnabled, true)
+})
+
+test('服务：没有内置世界书的卡不会列出宿主合成空书；拿不到卡时才回退读库版', async () => {
+  const emptyBook = {
+    source: { kind: 'card', cardPath: 'cards/hero.png' }, name: '英雄卡世界书',
+    revision: null, globalEnabled: false, entries: [],
+  }
+  // 卡存在但 character_book 为 null：卡本身没有内置世界书，不再回退。
+  const noBook = createWorldbookHost()
+  noBook.host.getCard = async () => ({ name: '英雄卡', character_book: null })
+  noBook.host.worldbook.listEntries = async () => []
+  noBook.host.listWorldbooks = async () => []
+  noBook.host.readWorldbook = async query => {
+    if (query.card === 'cards/hero.png') return emptyBook
+    throw Object.assign(new Error('not found'), { code: 'TAVERN_PLUGIN_NOT_FOUND' })
+  }
+  const noBookService = createMemoryService(noBook.host, { getLlm: () => noBook.llm })
+  assert.deepEqual((await noBookService.worldbookDirect({ gameId: 'game-a' })).books, [])
+
+  // 拿不到卡且目录也读不到时，合成空书同样不登记。
+  const noCard = createWorldbookHost()
+  noCard.host.getCard = async () => null
+  noCard.host.worldbook.listEntries = async () => []
+  noCard.host.listWorldbooks = async () => []
+  noCard.host.readWorldbook = async query => {
+    if (query.card === 'cards/hero.png') return emptyBook
+    throw Object.assign(new Error('not found'), { code: 'TAVERN_PLUGIN_NOT_FOUND' })
+  }
+  const noCardService = createMemoryService(noCard.host, { getLlm: () => noCard.llm })
+  assert.deepEqual((await noCardService.worldbookDirect({ gameId: 'game-a' })).books, [])
+
+  // 拿不到卡但目录里有这本内置书时，仍按库当前版回退列出。
+  const fallback = createWorldbookHost()
+  fallback.host.getCard = async () => null
+  fallback.host.worldbook.listEntries = async () => []
+  const fallbackService = createMemoryService(fallback.host, { getLlm: () => fallback.llm })
+  const book = (await fallbackService.worldbookDirect({ gameId: 'game-a' })).books
+    .find(item => item.sourceKey === 'card:cards/hero.png')
+  assert.ok(book)
+  assert.equal(book.fromSnapshot, false)
+  assert.equal(book.name, '英雄卡内置')
+  assert.equal(book.entryCount, 1)
+})
+
 function createCoreHost(initialPlugin = null) {
   const pluginData = { value: initialPlugin == null ? null : JSON.stringify(initialPlugin) }
   const gameData = new Map()
@@ -553,4 +645,41 @@ test('服务：导出包含世界书基线，覆盖导入 v2 替换基线并先�
   const afterForget = JSON.parse(pluginData.value)
   assert.equal(afterForget.games['game-a'], undefined)
   assert.equal(afterForget.worldbooks.baselines['standalone:worldbooks/extra.json'].versions[0].book.name, '旧书')
+})
+
+test('服务：非法基线标识按不存在处理，不抛内部错误', async () => {
+  const worldbooks = makeWorldbooks('书', EXTRA_SOURCE, '条目')
+  const plugin = createEmptyPluginData()
+  plugin.worldbooks = worldbooks
+  const { host } = createCoreHost(plugin)
+  const service = createMemoryService(host)
+  for (const id of ['__proto__', 'constructor', 'prototype', 'toString']) {
+    await assert.rejects(
+      () => service.worldbookRead({ gameId: 'game-a', id }),
+      error => error.code === 'NOT_FOUND',
+    )
+    await assert.rejects(
+      () => service.worldbookRestore({ gameId: 'game-a', id, rev: 1 }),
+      error => error.code === 'NOT_FOUND',
+    )
+  }
+})
+
+test('服务：v2 导入写对局世界失败时回滚已替换的世界书基线', async () => {
+  const oldWorldbooks = makeWorldbooks('旧书', EXTRA_SOURCE, '旧书条目')
+  const newWorldbooks = makeWorldbooks('新书', OTHER_SOURCE, '新书条目')
+  const plugin = createEmptyPluginData()
+  plugin.worldbooks = oldWorldbooks
+  const { host, pluginData } = createCoreHost(plugin)
+  host.saveGameData = async () => { throw new Error('disk full') }
+  const service = createMemoryService(host)
+  const doc = buildExportDocument(createEmptyStore(), new Date(AT), newWorldbooks)
+  await assert.rejects(
+    () => service.importMemory({ gameId: 'game-a', text: JSON.stringify(doc) }),
+    /disk full/,
+  )
+  const after = JSON.parse(pluginData.value)
+  assert.equal(after.worldbooks.baselines['standalone:worldbooks/extra.json'].versions[0].book.name, '旧书')
+  assert.equal(after.worldbooks.baselines['card:cards/other.png'], undefined)
+  assert.equal(after.games['game-a'].backups.length, 1)
 })

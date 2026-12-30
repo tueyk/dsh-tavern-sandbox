@@ -795,7 +795,13 @@ window.__ModuleLoader__.load({
 
       const deleteCandidate = (group, index) => {
         updateParsedGroup(group, list => list.filter((_, itemIndex) => itemIndex !== index))
-        setWbEditing(current => current && current.group === group && current.index === index ? null : current)
+        // 删除位于正在编辑项之前的候选会让后续下标前移，编辑目标的 index 必须同步前移，
+        // 否则保存时会把编辑内容写到错误的候选上。
+        setWbEditing(current => {
+          if (!current || current.group !== group) return current
+          if (current.index === index) return null
+          return current.index > index ? { ...current, index: current.index - 1 } : current
+        })
       }
 
       const startEditCandidate = (group, index) => {
