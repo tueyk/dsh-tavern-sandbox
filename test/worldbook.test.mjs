@@ -23,7 +23,13 @@ import {
 import { RULE_INJECTION_SECTIONS, createMemoryService } from '../lib/service.mjs'
 import { createEmptyStore, SCHEMA } from '../lib/store.mjs'
 import { buildExportDocument, checksumOf, validateExportDocument } from '../lib/transfer.mjs'
-import { createEmptyPluginData, fitPluginData, normalizePluginData } from '../lib/logs.mjs'
+import {
+  DEFAULT_WORLDBOOK_PARSE_CONCURRENCY,
+  MAX_WORLDBOOK_PARSE_CONCURRENCY,
+  createEmptyPluginData,
+  fitPluginData,
+  normalizePluginData,
+} from '../lib/logs.mjs'
 
 const AT = '2026-12-30T04:00:00.000Z'
 const clone = value => value == null ? value : JSON.parse(JSON.stringify(value))
@@ -724,9 +730,10 @@ test('服务：后台解析返回进度，按批推进并可由只读状态查�
   assert.equal(started.draftId, prepared.draftId)
   assert.equal(started.batchesTotal, 2)
   assert.equal(started.entriesTotal, 21)
+  assert.equal(started.concurrency, 2)
   const running = await waitFor(async () => {
     const status = await service.worldbookParseStatus({ gameId: 'game-a', draftId: prepared.draftId })
-    return status.batchesTotal === 2 && entered.length === 1 && releases.length === 1 ? status : null
+    return status.batchesTotal === 2 && entered.length === 2 && releases.length === 2 ? status : null
   })
   assert.equal(running.status, 'running')
   assert.equal(running.batchesDone, 0)
@@ -740,7 +747,7 @@ test('服务：后台解析返回进度，按批推进并可由只读状态查�
   releases[0]()
   const one = await waitFor(async () => {
     const status = await service.worldbookParseStatus({ gameId: 'game-a', draftId: prepared.draftId })
-    return status.batchesDone === 1 && entered.length === 2 && releases.length === 2 ? status : null
+    return status.batchesDone === 1 ? status : null
   })
   assert.equal(one.batchesDone, 1)
   assert.equal(one.entriesDone, 20)
@@ -755,6 +762,87 @@ test('服务：后台解析返回进度，按批推进并可由只读状态查�
   assert.equal(setup.pluginData.value, null)
   const result = await service.worldbookParseResult({ gameId: 'game-a', draftId: prepared.draftId })
   assert.ok(Array.isArray(result.parsed.entities))
+})
+
+test('服务：世界书解析并发数默认 2，可设置并持久化，旧数据回落到默认', async () => {
+  const setup = createWorldbookHost()
+  const service = createMemoryService(setup.host, { getLlm: () => setup.llm })
+  const initial = await service.worldbookSettings({ gameId: 'game-a' })
+  assert.equal(initial.parseConcurrency, DEFAULT_WORLDBOOK_PARSE_CONCURRENCY)
+  assert.equal(initial.maxParseConcurrency, MAX_WORLDBOOK_PARSE_CONCURRENCY)
+  const saved = await service.worldbookSaveSettings({ gameId: 'game-a', parseConcurrency: 3 })
+  assert.equal(saved.parseConcurrency, 3)
+  assert.equal((await service.worldbookSettings({ gameId: 'game-a' })).parseConcurrency, 3)
+  assert.equal(JSON.parse(setup.pluginData.value).settings.worldbookParseConcurrency, 3)
+  await assert.rejects(
+    () => service.worldbookSaveSettings({ gameId: 'game-a', parseConcurrency: 0 }),
+    error => error.code === 'INVALID_ARGUMENT',
+  )
+  await assert.rejects(
+    () => service.worldbookSaveSettings({ gameId: 'game-a', parseConcurrency: MAX_WORLDBOOK_PARSE_CONCURRENCY + 1 }),
+    error => error.code === 'INVALID_ARGUMENT',
+  )
+  const legacy = normalizePluginData({ schema: 'dsh-tavern-sandbox/plugin@1', games: {}, worldbooks: createEmptyWorldbooks() })
+  assert.equal(legacy.settings.worldbookParseConcurrency, DEFAULT_WORLDBOOK_PARSE_CONCURRENCY)
+})
+
+test('服务：解析按并发数限流请求，每批独立会话，结果仍按批次顺序合并', async () => {
+  const setup = createWorldbookHost()
+  const originalRead = setup.host.readWorldbook
+  const entries = Array.from({ length: 41 }, (_, index) =>
+    entry(EXTRA_SOURCE, `entry:${index}`, `第 ${index} 条并发原文。`, { title: `第 ${index} 条` }))
+  setup.host.readWorldbook = async query => query.path === EXTRA_SOURCE.path
+    ? { source: EXTRA_SOURCE, name: '并发书', revision: 'r1', globalEnabled: false, entries }
+    : originalRead(query)
+  const calls = []
+  let active = 0
+  let maxActive = 0
+  setup.llm.stream = async function* (request) {
+    const prompt = request.messages?.[0]?.content?.[0]?.text || ''
+    const match = prompt.match(/entry:(\d+)/)
+    const firstIndex = match ? Number(match[1]) : -1
+    const batchIndex = Math.floor(firstIndex / 20)
+    let release
+    const gate = new Promise(resolve => { release = resolve })
+    calls.push({ batchIndex, sessionId: request.sessionId, release })
+    active += 1
+    maxActive = Math.max(maxActive, active)
+    await gate
+    active -= 1
+    yield {
+      type: 'text-delta',
+      text: JSON.stringify({
+        facts: [{ category: 'fact', title: `批${batchIndex}`, text: `内容${batchIndex}`, sources: [`entry:${firstIndex}`] }],
+      }),
+    }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  }
+  const service = createMemoryService(setup.host, { getLlm: () => setup.llm })
+  const prepared = await service.worldbookPrepare({ gameId: 'game-a', source: EXTRA_SOURCE })
+  const started = await service.worldbookParseStart({ gameId: 'game-a', draftId: prepared.draftId })
+  assert.equal(started.concurrency, 2)
+  assert.equal(started.batchesTotal, 3)
+  await waitFor(async () => calls.length === 2)
+  assert.equal(active, 2)
+  assert.equal(maxActive, 2)
+  assert.equal(new Set(calls.slice(0, 2).map(call => call.sessionId)).size, 2)
+  calls[1].release()
+  await waitFor(async () => calls.length === 3)
+  assert.equal(maxActive, 2)
+  assert.equal(calls[2].batchIndex, 2)
+  assert.equal(new Set(calls.map(call => call.sessionId)).size, 3)
+  calls[0].release()
+  calls[2].release()
+  const done = await waitFor(async () => {
+    const status = await service.worldbookParseStatus({ gameId: 'game-a', draftId: prepared.draftId })
+    return status.status === 'succeeded' ? status : null
+  })
+  assert.equal(done.batchesDone, 3)
+  assert.equal(done.entriesDone, 41)
+  assert.equal(done.concurrency, 2)
+  assert.equal(maxActive, 2)
+  const result = await service.worldbookParseResult({ gameId: 'game-a', draftId: prepared.draftId })
+  assert.deepEqual(result.parsed.facts.map(fact => fact.title), ['批0', '批1', '批2'])
 })
 
 test('服务：后台解析失败记录状态与错误日志，重试成功后仍不提前写基线', async () => {
@@ -802,7 +890,7 @@ test('服务：后台解析失败记录状态与错误日志，重试成功后�
 test('服务：解析中取消会停止后续批次且不写基线', async () => {
   const setup = createWorldbookHost()
   const originalRead = setup.host.readWorldbook
-  const entries = Array.from({ length: 21 }, (_, index) =>
+  const entries = Array.from({ length: 41 }, (_, index) =>
     entry(EXTRA_SOURCE, `entry:${index}`, `第 ${index} 条取消原文。`, { title: `第 ${index} 条` }))
   setup.host.readWorldbook = async query => query.path === EXTRA_SOURCE.path
     ? { source: EXTRA_SOURCE, name: '取消书', revision: 'r1', globalEnabled: false, entries }
@@ -817,11 +905,12 @@ test('服务：解析中取消会停止后续批次且不写基线', async () =>
   const service = createMemoryService(setup.host, { getLlm: () => setup.llm })
   const prepared = await service.worldbookPrepare({ gameId: 'game-a', source: EXTRA_SOURCE })
   await service.worldbookParseStart({ gameId: 'game-a', draftId: prepared.draftId })
-  await waitFor(async () => entered.length === 1 && releases.length === 1)
+  await waitFor(async () => entered.length === 2 && releases.length === 2)
   assert.equal((await service.worldbookCancel({ gameId: 'game-a', draftId: prepared.draftId })).cancelled, true)
   releases[0]()
+  releases[1]()
   await new Promise(resolve => setTimeout(resolve, 40))
-  assert.equal(entered.length, 1)
+  assert.equal(entered.length, 2)
   await assert.rejects(
     () => service.worldbookParseStatus({ gameId: 'game-a', draftId: prepared.draftId }),
     error => error.code === 'NOT_FOUND',
@@ -935,7 +1024,7 @@ test('服务：流式解析只收正文 text-delta、忽略 reasoning-delta，�
   )
 })
 
-test('服务：同一次解析的多个批次共用同一个模型会话 id，供 opencode 会话头使用', async () => {
+test('服务：同一次解析的每个批次使用独立的模型会话 id，供 opencode 会话头使用', async () => {
   const setup = createWorldbookHost()
   const originalRead = setup.host.readWorldbook
   const bigEntries = Array.from({ length: 21 }, (_, index) =>
@@ -953,8 +1042,8 @@ test('服务：同一次解析的多个批次共用同一个模型会话 id，�
   const prepared = await service.worldbookPrepare({ gameId: 'game-a', source: EXTRA_SOURCE })
   await service.worldbookParse({ gameId: 'game-a', draftId: prepared.draftId })
   assert.ok(sessionIds.length > 1)
-  assert.equal(new Set(sessionIds).size, 1)
-  assert.ok(sessionIds[0].startsWith(WORLDBOOK_MODEL_SESSION_PREFIX))
+  assert.equal(new Set(sessionIds).size, sessionIds.length)
+  assert.ok(sessionIds.every(sessionId => sessionId.startsWith(WORLDBOOK_MODEL_SESSION_PREFIX)))
 })
 
 test('模型会话前缀不携带会被酒馆指纹清洗删除的 dsh 标记', () => {

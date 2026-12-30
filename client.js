@@ -23,6 +23,8 @@ window.__ModuleLoader__.load({
     const LOG_LEVEL_LABEL = Object.fromEntries(LOG_LEVELS.slice(1))
     const CALL_ARGS_GUARD = 200 * 1024
     const DRAFT_CHUNK_CHARS = 32 * 1024
+    const DEFAULT_WORLDBOOK_PARSE_CONCURRENCY = 2
+    const MAX_WORLDBOOK_PARSE_CONCURRENCY = 8
 
     const call = (ui, path, args) => ui.callHost(`${PLUGIN}/${path}`, args)
     const errorText = error => String(error?.message || error || '未知错误')
@@ -419,6 +421,9 @@ window.__ModuleLoader__.load({
       const [wbEditing, setWbEditing] = React.useState(null)
       const [wbView, setWbView] = React.useState(null)
       const [wbParse, setWbParse] = React.useState(null)
+      const [wbParseConcurrency, setWbParseConcurrency] = React.useState(DEFAULT_WORLDBOOK_PARSE_CONCURRENCY)
+      const [wbParseConcurrencyMax, setWbParseConcurrencyMax] = React.useState(MAX_WORLDBOOK_PARSE_CONCURRENCY)
+      const [wbParseConcurrencySaving, setWbParseConcurrencySaving] = React.useState(false)
       const busyRef = React.useRef(false)
 
       React.useEffect(() => {
@@ -683,6 +688,40 @@ window.__ModuleLoader__.load({
         }
       }
 
+      const loadWorldbookSettings = async () => {
+        try {
+          const result = await call(ui, 'worldbook-settings', { gameId })
+          const max = Number.isSafeInteger(result?.maxParseConcurrency) && result.maxParseConcurrency >= 1
+            ? result.maxParseConcurrency
+            : MAX_WORLDBOOK_PARSE_CONCURRENCY
+          const value = Number.isSafeInteger(result?.parseConcurrency)
+            ? Math.min(max, Math.max(1, result.parseConcurrency))
+            : DEFAULT_WORLDBOOK_PARSE_CONCURRENCY
+          setWbParseConcurrencyMax(max)
+          setWbParseConcurrency(value)
+        } catch {
+          // 旧宿主或一次性读取失败时保留默认值，不阻塞世界书页其余功能。
+        }
+      }
+
+      const changeWorldbookParseConcurrency = async value => {
+        if (wbParseConcurrencySaving) return
+        const next = Number(value)
+        if (!Number.isSafeInteger(next) || next < 1 || next > wbParseConcurrencyMax || next === wbParseConcurrency) return
+        setWbParseConcurrencySaving(true)
+        setError('')
+        try {
+          const result = await call(ui, 'worldbook-save-settings', { gameId, parseConcurrency: next })
+          const saved = Number.isSafeInteger(result?.parseConcurrency) ? result.parseConcurrency : next
+          setWbParseConcurrency(saved)
+          setNotice(`解析并发数已设为 ${saved}，下一次解析生效`)
+        } catch (failure) {
+          setError(errorText(failure))
+        } finally {
+          setWbParseConcurrencySaving(false)
+        }
+      }
+
       const worldbookCountsText = counts => `实体 ${counts?.entities ?? 0} · 事实 ${counts?.facts ?? 0}（关系 ${counts?.relations ?? 0}） · 事件 ${counts?.events ?? 0} · 角色视角 ${counts?.roleViews ?? 0} · 条件设定 ${counts?.latentSettings ?? 0} · 预设节点 ${counts?.presetNodes ?? 0}`
 
       const requestWorldbookParse = async draft => {
@@ -924,6 +963,7 @@ window.__ModuleLoader__.load({
         if (tab === 'worldbook') {
           loadWorldbookSources()
           loadWorldbookBaselines()
+          loadWorldbookSettings()
         }
         if (tab === 'logs') loadLogs()
       }, [tab, gameId, status?.ok])
@@ -1454,6 +1494,23 @@ window.__ModuleLoader__.load({
             tab === 'worldbook' ? h('div', { className: 'sbs-panel' },
               h('div', { className: 'sbs-muted' }, '当前对局人物卡的内置与绑定世界书可便捷直读；其他世界书可从目录额外导入。读取后先解析成预览，确认后才写入世界书基线；基线按来源世界书跨对局共享并保留版本。'),
               h('div', { className: 'sbs-card' },
+                h('div', { className: 'sbs-card-title' }, '解析设置'),
+                h('div', { className: 'sbs-muted' }, '同时运行的模型请求数，默认 2。设为 1 时逐批解析；调高可能更快，也更容易触发限流。修改后下一次解析生效。'),
+                h('div', { className: 'sbs-field-row' },
+                  h('label', { className: 'sbs-muted', htmlFor: 'sbs-wb-parse-concurrency' }, '解析并发数'),
+                  h('select', {
+                    id: 'sbs-wb-parse-concurrency',
+                    className: 'sbs-input',
+                    style: { maxWidth: '120px' },
+                    value: String(wbParseConcurrency),
+                    disabled: wbParseConcurrencySaving,
+                    onChange: event => changeWorldbookParseConcurrency(Number(event.target.value)),
+                  }, Array.from({ length: wbParseConcurrencyMax }, (_, index) => {
+                    const value = index + 1
+                    return h('option', { value: String(value), key: value }, String(value))
+                  })),
+                  wbParseConcurrencySaving ? h('span', { className: 'sbs-muted' }, '保存中…') : null)),
+              h('div', { className: 'sbs-card' },
                 h('div', { className: 'sbs-card-title' }, '当前对局的世界书（便捷直读）'),
                 wbDirect?.card
                   ? h('div', { className: 'sbs-muted' }, `当前人物卡：${wbDirect.card.name || wbDirect.card.id || '—'}`)
@@ -1491,7 +1548,7 @@ window.__ModuleLoader__.load({
                 wbParseState && (wbParsing || wbParseState.status === 'succeeded')
                   ? h('div', null,
                     h('div', { className: 'sbs-muted' }, wbParsing
-                      ? `正在解析… 已完成 ${wbParseState.batchesDone}/${wbParseState.batchesTotal} 批 · 已处理 ${wbParseState.entriesDone}/${wbParseState.entriesTotal} 条（${wbParsePercent}%）`
+                      ? `正在解析… 已完成 ${wbParseState.batchesDone}/${wbParseState.batchesTotal} 批 · 已处理 ${wbParseState.entriesDone}/${wbParseState.entriesTotal} 条（${wbParsePercent}%）${wbParseState.concurrency ? ` · 最多同时 ${wbParseState.concurrency} 批` : ''}`
                       : `解析完成：${wbParseState.batchesDone}/${wbParseState.batchesTotal} 批 · ${wbParseState.entriesDone}/${wbParseState.entriesTotal} 条`),
                     h('div', { className: 'sbs-progress', role: 'progressbar', 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': wbParsePercent },
                       h('div', { className: 'sbs-progress-fill', style: { width: `${wbParsePercent}%` } })))

@@ -116,6 +116,8 @@ test('宿主入口注册处理器与轮次注入，不注册 promptSection', () 
     'dsh-tavern-sandbox/worldbook-prepare',
     'dsh-tavern-sandbox/worldbook-read',
     'dsh-tavern-sandbox/worldbook-restore',
+    'dsh-tavern-sandbox/worldbook-save-settings',
+    'dsh-tavern-sandbox/worldbook-settings',
   ])
   assert.equal(sections.length, 9)
   const memorySection = sections.find(section => section.name === 'sandbox-memory')
