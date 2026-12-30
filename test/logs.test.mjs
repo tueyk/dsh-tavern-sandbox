@@ -204,6 +204,7 @@ test('旧 v2 未解析归属的角色视角／人物档案可导出再导入，�
   const valid = validateExportDocument(JSON.parse(JSON.stringify(doc)))
   assert.equal(valid.manual.records.view_x.versions[0].data.ownerId, '')
   assert.equal(valid.manual.records.view_x.versions[0].data.about, '北门有鬼')
+  assert.equal(valid.manual.records.view_x.versions[0].data.legacyCharacter, '无名角色')
   assert.equal(valid.manual.records.pv_x.versions[0].data.ownerId, '')
   assert.equal(valid.manual.records.pv_x.versions[0].data.text, '沉默')
 })
