@@ -302,7 +302,7 @@ test('插件数据归一化保留世界书基线，容量淘汰不影响基线',
   const book = { name: '书', source: EXTRA_SOURCE, revision: 'r1', globalEnabled: false, entries: normalizeBookEntries([entry(EXTRA_SOURCE, 'entry:0', '原文')]) }
   const { parsed, report } = normalizeWorldbookProposal(fakeProposal, book.entries)
   addWorldbookVersion(doc.worldbooks, { source: EXTRA_SOURCE, name: '书', book, parsed, report, at: AT })
-  doc.games['game-a'] = { recalls: [{ turn: 1 }, { turn: 2 }], events: [], errors: [], backups: [] }
+  doc.games['game-a'] = { recalls: [{ turn: 1 }, { turn: 2 }], events: [], logs: [], backups: [] }
   const normalized = normalizePluginData(clone(doc))
   assert.equal(normalized.worldbooks.baselines['standalone:worldbooks/extra.json'].versions.length, 1)
   fitPluginData(normalized, 10)
@@ -445,6 +445,8 @@ test('服务：准备不落库、解析不改基线，确认后才追加版本�
   assert.equal(committed.rev, 1)
   assert.equal(committed.activeRev, 1)
   const plugin = JSON.parse(pluginData.value)
+  assert.ok(plugin.games['game-a'].logs.some(item => item.level === 'debug' && item.category === 'worldbook-model'))
+  assert.ok(plugin.games['game-a'].logs.some(item => item.level === 'info' && /确认导入/.test(item.message)))
   const baseline = plugin.worldbooks.baselines['standalone:worldbooks/extra.json']
   assert.equal(baseline.versions.length, 1)
   assert.equal(baseline.versions[0].book.entries.length, 3)

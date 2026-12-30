@@ -19,6 +19,8 @@ window.__ModuleLoader__.load({
     const EMPTY_VIEW = { id: '', baseRev: null, ownerId: '', about: '', awareness: '', attitude: '', sourceRefs: '', note: '' }
     const EMPTY_RULE = { id: '', baseRev: null, ownerId: '', title: '', text: '', note: '' }
     const EMPTY_ITEM = { id: '', baseRev: null, ownerId: '', name: '', quantity: '', note: '' }
+    const LOG_LEVELS = [['all', '全部'], ['debug', '调试'], ['info', '信息'], ['warn', '警告'], ['error', '错误']]
+    const LOG_LEVEL_LABEL = Object.fromEntries(LOG_LEVELS.slice(1))
     const CALL_ARGS_GUARD = 200 * 1024
     const DRAFT_CHUNK_CHARS = 32 * 1024
 
@@ -202,6 +204,11 @@ window.__ModuleLoader__.load({
 .sbs-details summary { cursor: pointer; font-weight: 600; }
 .sbs-version { border-left: 2px solid color-mix(in srgb, currentColor 18%, transparent); padding-left: 8px; margin-top: 6px; }
 .sbs-badge { display: inline-block; border: 1px solid currentColor; border-radius: 999px; padding: 0 6px; font-size: 11px; opacity: .7; margin-left: 4px; }
+.sbs-log-level { margin-left: 0; opacity: 1; }
+.sbs-log-level-debug { color: #6b7280; }
+.sbs-log-level-info { color: #2f6fed; }
+.sbs-log-level-warn { color: #a35c00; }
+.sbs-log-level-error { color: #c73a3a; }
 .sbs-detail { border-top: 1px dashed var(--dsw-alias-border-l2, color-mix(in srgb, currentColor 16%, transparent)); padding-top: 8px; display: flex; flex-direction: column; gap: 10px; }
 .sbs-section { display: flex; flex-direction: column; gap: 6px; }
 .sbs-section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
@@ -398,6 +405,7 @@ window.__ModuleLoader__.load({
       const [backupsLoading, setBackupsLoading] = React.useState(false)
       const [logs, setLogs] = React.useState(null)
       const [logsLoading, setLogsLoading] = React.useState(false)
+      const [logLevel, setLogLevel] = React.useState('all')
       const [wbDirect, setWbDirect] = React.useState(null)
       const [wbCatalog, setWbCatalog] = React.useState(null)
       const [wbBaselines, setWbBaselines] = React.useState([])
@@ -430,6 +438,7 @@ window.__ModuleLoader__.load({
         setImportText('')
         setBackups([])
         setLogs(null)
+        setLogLevel('all')
         setWbDirect(null)
         setWbCatalog(null)
         setWbBaselines([])
@@ -511,7 +520,7 @@ window.__ModuleLoader__.load({
         setLogsLoading(true)
         try {
           const result = await readLogsData(ui, gameId)
-          setLogs(result && typeof result === 'object' ? result : { recalls: [], events: [], errors: [] })
+          setLogs(result && typeof result === 'object' ? result : { recalls: [], events: [], logs: [] })
         } catch (failure) {
           setError(errorText(failure))
         } finally {
@@ -1256,6 +1265,8 @@ window.__ModuleLoader__.load({
         ['entities', '实体'], ['facts', '事实与连接'], ['events', '事件'], ['history', '历史与回滚'],
         ['transfer', '导入与备份'], ['worldbook', '世界书'], ['logs', '日志'], ['debug', '召回调试'],
       ]
+      const logEntries = Array.isArray(logs?.logs) ? logs.logs : []
+      const visibleLogs = logLevel === 'all' ? logEntries : logEntries.filter(item => item.level === logLevel)
 
       return h('div', { className: 'sbs-root sbs-panel' },
         h('style', null, CSS),
@@ -1417,7 +1428,7 @@ window.__ModuleLoader__.load({
               h('div', { className: 'sbs-actions' },
                 h('button', { type: 'button', className: 'sbs-btn', disabled: logsLoading, onClick: loadLogs }, logsLoading ? '读取中…' : '刷新日志')),
               h('div', { className: 'sbs-muted' }, logs
-                ? `召回审计 ${logs.recalls?.length || 0} 条 · 操作事件 ${logs.events?.length || 0} 条 · 运行错误 ${logs.errors?.length || 0} 条；只显示当前对话，重启后仍在。`
+                ? `召回审计 ${logs.recalls?.length || 0} 条 · 操作事件 ${logs.events?.length || 0} 条 · 运行日志 ${logEntries.length} 条；只显示当前对话，重启后仍在。`
                 : '按当前对话显示日志。'),
               logs ? h('div', { className: 'sbs-card' },
                 h('div', { className: 'sbs-card-title' }, '召回审计'),
@@ -1436,12 +1447,23 @@ window.__ModuleLoader__.load({
                       : (item.summary ? Object.entries(item.summary).map(([key, value]) => `${key}: ${value}`).join(' · ') : ''))))
                   : h('div', { className: 'sbs-empty' }, '暂无操作事件。')) : null,
               logs ? h('div', { className: 'sbs-card' },
-                h('div', { className: 'sbs-card-title' }, '运行错误'),
-                (logs.errors || []).length
-                  ? (logs.errors || []).slice().reverse().map((item, index) => h('div', { className: 'sbs-subitem', key: `${item.at || ''}-${index}` },
-                    h('div', null, `${item.at || ''} · ${item.category || '错误'}${item.turn != null ? ` · 第 ${item.turn} 轮` : ''}`),
-                    h('div', { className: 'sbs-muted' }, item.message || '')))
-                  : h('div', { className: 'sbs-empty' }, '暂无运行错误。')) : null) : null,
+                h('div', { className: 'sbs-card-title' }, '运行日志'),
+                h('div', { className: 'sbs-actions' },
+                  LOG_LEVELS.map(([value, label]) => h('button', {
+                    key: value,
+                    type: 'button',
+                    className: `sbs-btn${logLevel === value ? ' sbs-btn-primary' : ''}`,
+                    onClick: () => setLogLevel(value),
+                  }, `${label} ${value === 'all' ? logEntries.length : logEntries.filter(item => item.level === value).length}`))),
+                visibleLogs.length
+                  ? visibleLogs.slice().reverse().map((item, index) => {
+                    const level = LOG_LEVEL_LABEL[item.level] ? item.level : 'info'
+                    return h('div', { className: 'sbs-subitem', key: `${item.at || ''}-${level}-${item.category || ''}-${index}` },
+                      h('div', null, `${item.at || ''} `, h('span', { className: `sbs-badge sbs-log-level sbs-log-level-${level}` }, LOG_LEVEL_LABEL[level]),
+                        ` · ${item.category || '日志'}${item.turn != null ? ` · 第 ${item.turn} 轮` : ''}`),
+                      h('div', { className: 'sbs-muted' }, item.message || ''))
+                  })
+                  : h('div', { className: 'sbs-empty' }, logLevel === 'all' ? '暂无运行日志。' : '该等级暂无运行日志。')) : null) : null,
             tab === 'debug' ? h('div', { className: 'sbs-panel' },
               h('div', { className: 'sbs-actions' }, h('button', { type: 'button', className: 'sbs-btn', disabled: debugLoading, onClick: loadDebug }, debugLoading ? '读取中…' : '刷新最近一次召回')),
               h('div', { className: 'sbs-muted' }, '这里只显示最近一次实际召回的记录；不写入整局数据，重启后可能为空。'),

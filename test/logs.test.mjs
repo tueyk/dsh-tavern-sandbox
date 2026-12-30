@@ -1,12 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  LOG_LEVELS,
   MAX_BACKUPS,
-  MAX_ERROR_ENTRIES,
   MAX_EVENT_ENTRIES,
+  MAX_LOG_ENTRIES,
   addBackupEntry,
-  appendErrorEntry,
   appendEventEntry,
+  appendLogEntry,
   appendRecallEntry,
   createEmptyPluginData,
   fitPluginData,
@@ -52,11 +53,13 @@ test('召回审计无轮次的失败条目单独保留，不被当作第 0 轮�
   assert.equal(recalls.filter(item => typeof item.turn === 'number').length, 100)
 })
 
-test('操作事件 100 条、运行错误 200 条、自动备份 3 份，超出滚动删除最旧', () => {
+test('操作事件 100 条、运行日志 500 条、自动备份 3 份，超出滚动删除最旧', () => {
   const doc = createEmptyPluginData()
   for (let index = 0; index < 220; index += 1) {
     appendEventEntry(doc, 'game-a', { at: `2026-12-30T00:${String(index).padStart(2, '0')}:00.000Z`, n: index })
-    appendErrorEntry(doc, 'game-a', { at: AT, n: index })
+  }
+  for (let index = 0; index < 520; index += 1) {
+    appendLogEntry(doc, 'game-a', { at: AT, level: LOG_LEVELS[index % LOG_LEVELS.length], n: index })
   }
   for (let index = 0; index < 5; index += 1) {
     addBackupEntry(doc, 'game-a', { id: `bak_${index}`, at: `2026-12-30T01:0${index}:00.000Z` })
@@ -64,9 +67,10 @@ test('操作事件 100 条、运行错误 200 条、自动备份 3 份，超出�
   const game = doc.games['game-a']
   assert.equal(game.events.length, MAX_EVENT_ENTRIES)
   assert.equal(game.events[0].n, 120)
-  assert.equal(game.errors.length, MAX_ERROR_ENTRIES)
-  assert.equal(game.errors[0].n, 20)
-  assert.equal(game.errors[game.errors.length - 1].n, 219)
+  assert.equal(game.logs.length, MAX_LOG_ENTRIES)
+  assert.equal(game.logs[0].n, 20)
+  assert.equal(game.logs[game.logs.length - 1].n, 519)
+  assert.ok(game.logs.every(item => LOG_LEVELS.includes(item.level)))
   assert.equal(game.backups.length, MAX_BACKUPS)
   assert.deepEqual(game.backups.map(item => item.id), ['bak_2', 'bak_3', 'bak_4'])
 })
@@ -76,14 +80,14 @@ test('插件数据超过上限时先淘汰最旧备份、再淘汰最旧日志�
   doc.games['game-a'] = {
     recalls: [{ at: '2026-12-30T00:00:00.000Z', turn: 1, textVersion: 'v1' }],
     events: [{ at: '2026-12-30T00:01:00.000Z', action: 'export', ok: true }],
-    errors: [],
+    logs: [],
     backups: [
       { id: 'bak_a', at: '2026-12-30T02:00:00.000Z', payload: 'y'.repeat(100) },
       { id: 'bak_b', at: '2026-12-30T03:00:00.000Z', payload: 'z'.repeat(100) },
     ],
   }
   doc.games['game-b'] = {
-    recalls: [], events: [], errors: [],
+    recalls: [], events: [], logs: [],
     backups: [{ id: 'bak_c', at: '2026-12-30T01:00:00.000Z', payload: 'x'.repeat(1000) }],
   }
   const before = Buffer.byteLength(JSON.stringify(doc), 'utf8')
@@ -106,10 +110,26 @@ test('插件数据超过上限时先淘汰最旧备份、再淘汰最旧日志�
 test('损坏的插件数据回到空文档，合法数据保留各对话分区', () => {
   assert.deepEqual(normalizePluginData(null), createEmptyPluginData())
   const doc = createEmptyPluginData()
-  doc.games['game-a'] = { recalls: [{ turn: 1 }], events: [], errors: [], backups: [] }
+  doc.games['game-a'] = { recalls: [{ turn: 1 }], events: [], logs: [], backups: [] }
   const normalized = normalizePluginData(doc)
   assert.equal(normalized.games['game-a'].recalls.length, 1)
   assert.equal(normalized.games['game-a'].backups.length, 0)
+})
+
+test('旧 errors 迁成 error 级日志，非法等级归为 info', () => {
+  const doc = createEmptyPluginData()
+  doc.games['legacy'] = {
+    recalls: [], events: [], errors: [{ at: AT, category: 'recall', message: '旧错误' }], backups: [],
+  }
+  doc.games['mixed'] = {
+    recalls: [], events: [],
+    logs: [{ at: AT, level: 'debug', message: '调试' }, { at: AT, level: 'bogus', message: '未知' }],
+    backups: [],
+  }
+  const normalized = normalizePluginData(doc)
+  assert.deepEqual(normalized.games.legacy.logs, [{ at: AT, level: 'error', category: 'recall', message: '旧错误' }])
+  assert.equal(normalized.games.legacy.errors, undefined)
+  assert.deepEqual(normalized.games.mixed.logs.map(item => item.level), ['debug', 'info'])
 })
 
 test('导出快照结构、校验和与导入校验：正常通过，坏包整包拒绝', () => {

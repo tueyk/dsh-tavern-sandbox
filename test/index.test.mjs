@@ -172,7 +172,7 @@ test('轮次注入回调失败时返回空字符串，不影响正文', async ()
   assert.match(debug.error, /broken store/)
 })
 
-test('入口处理器失败写入运行错误日志（含玩家侧校验失败）', async () => {
+test('入口处理器失败写入 error 级运行日志（含玩家侧校验失败）', async () => {
   const handles = new Map()
   const { host, pluginData } = createHost({
     handle: (route, handler) => handles.set(route, handler),
@@ -184,17 +184,19 @@ test('入口处理器失败写入运行错误日志（含玩家侧校验失败�
     error => error.code === 'INVALID_ARGUMENT',
   )
   const plugin = JSON.parse(pluginData.value)
-  assert.equal(plugin.games['game-a'].errors.length, 1)
-  assert.equal(plugin.games['game-a'].errors[0].category, 'save-entity')
-  assert.match(plugin.games['game-a'].errors[0].message, /不能为空/)
-  assert.ok(plugin.games['game-a'].errors[0].at)
+  assert.equal(plugin.games['game-a'].logs.length, 1)
+  assert.equal(plugin.games['game-a'].logs[0].level, 'error')
+  assert.equal(plugin.games['game-a'].logs[0].category, 'save-entity')
+  assert.match(plugin.games['game-a'].logs[0].message, /不能为空/)
+  assert.ok(plugin.games['game-a'].logs[0].at)
   const recorded = await handles.get('dsh-tavern-sandbox/report-error')({
     gameId: 'game-a', category: 'page-chunk', message: '读取分页数据不完整',
   })
   assert.equal(recorded.recorded, true)
   const after = JSON.parse(pluginData.value)
-  assert.equal(after.games['game-a'].errors.length, 2)
-  assert.equal(after.games['game-a'].errors[1].category, 'page-chunk')
+  assert.equal(after.games['game-a'].logs.length, 2)
+  assert.equal(after.games['game-a'].logs[1].level, 'error')
+  assert.equal(after.games['game-a'].logs[1].category, 'page-chunk')
 })
 
 test('宿主缺插件数据或删局接口时阻塞；删局通知会清理日志与备份', async () => {

@@ -649,7 +649,7 @@ test('召回审计同轮多条不覆盖、重启后仍在、导出不含日志�
   assert.ok(JSON.parse(pluginData.value).games['game-a'])
   await service.forgetGame('game-a')
   logs = await service.readLogs({ gameId: 'game-a' })
-  assert.deepEqual(logs, { recalls: [], events: [], errors: [] })
+  assert.deepEqual(logs, { recalls: [], events: [], logs: [] })
   assert.equal(JSON.parse(pluginData.value).games['game-a'], undefined)
 })
 
@@ -739,17 +739,34 @@ test('导出内联阈值按宿主信封长度判断，转义放大时改走分�
   assert.ok(logs.events.some(event => event.action === 'export' && event.ok === true))
 })
 
-test('召回失败同时写带原因的召回审计与运行错误日志；导出失败写操作事件', async () => {
+test('召回失败同时写带原因的召回审计与 error 级运行日志；导出失败写操作事件', async () => {
   const { host, pluginData } = createHost({ readGameData: async () => { throw new Error('read failed') } })
   const service = createMemoryService(host)
   assert.equal(await service.recallText({ gameId: 'game-a', turn: 2, input: 'x' }), '')
   const logs = await service.readLogs({ gameId: 'game-a' })
   assert.ok(logs.recalls.some(item => item.turn === 2 && /read failed/.test(item.error)))
-  assert.ok(logs.errors.some(item => item.category === 'recall' && /read failed/.test(item.message)))
+  assert.ok(logs.logs.some(item => item.level === 'error' && item.category === 'recall' && /read failed/.test(item.message)))
   assert.ok(pluginData.value)
   await assert.rejects(() => service.exportMemory({ gameId: 'game-a' }), /read failed/)
   const plugin = JSON.parse(pluginData.value)
   assert.ok(plugin.games['game-a'].events.some(event => event.action === 'export' && event.ok === false && /read failed/.test(event.error)))
+})
+
+test('服务：运行日志区分 debug/info/warn/error 四级，未知等级降为 info', async () => {
+  const { host } = createHost()
+  const service = createMemoryService(host)
+  for (const level of ['debug', 'info', 'warn', 'error']) {
+    assert.equal(await service.recordLog('game-a', level, 'test', `${level} 消息`), true)
+  }
+  assert.equal(await service.recordLog('game-a', 'verbose', 'test', '未知等级'), true)
+  const logs = await service.readLogs({ gameId: 'game-a' })
+  assert.deepEqual(logs.logs.map(item => [item.level, item.message]), [
+    ['debug', 'debug 消息'],
+    ['info', 'info 消息'],
+    ['warn', 'warn 消息'],
+    ['error', 'error 消息'],
+    ['info', '未知等级'],
+  ])
 })
 
 test('日志结果超过返回值上限时走分页返回完整日志', async () => {
@@ -762,7 +779,7 @@ test('日志结果超过返回值上限时走分页返回完整日志', async ()
       'game-a': {
         recalls: [{ at: '2026-12-30T00:00:00.000Z', turn: 1, textVersion: 'v1', included: [{ id: 'fact_big', note: big }] }],
         events: [],
-        errors: [],
+        logs: [],
         backups: [],
       },
     },
