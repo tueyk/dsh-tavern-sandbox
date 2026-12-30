@@ -1,0 +1,820 @@
+// dsh-tavern-sandbox 浏览器侧：实体聚合页、事实与连接、事件、历史回滚与召回调试。
+// 数据读写都通过宿主处理器，不直接访问宿主数据文件。
+
+window.__ModuleLoader__.load({
+  id: 'dsh-tavern-sandbox',
+  factory: (require) => {
+    const React = require('react')
+    const h = React.createElement
+    const PLUGIN = 'dsh-tavern-sandbox'
+    const CATEGORIES = ['原动力', '长期目标', '倾向', '底线', '人格']
+    const ENTITY_TYPES = [['person', '人物'], ['place', '地点'], ['object', '关键物品'], ['organization', '组织']]
+    const TYPE_LABEL = Object.fromEntries(ENTITY_TYPES)
+    const FACT_CATEGORIES = [['base', '世界基础设定'], ['fact', '世界事实／设定'], ['relation', '关系与连接']]
+    const FACT_LABEL = Object.fromEntries(FACT_CATEGORIES)
+    const EMPTY_ENTITY = { id: '', baseRev: null, entityType: 'person', name: '', aliases: '', note: '' }
+    const EMPTY_FACT = { id: '', baseRev: null, category: 'fact', title: '', text: '', entityRefs: [], relationType: '', participants: [], validFrom: '', validTo: '', note: '' }
+    const EMPTY_EVENT = { id: '', baseRev: null, title: '', text: '', occurredAt: '', placeId: '', participants: [], result: '', note: '' }
+    const EMPTY_PROFILE = { id: '', baseRev: null, ownerId: '', category: '倾向', text: '' }
+    const EMPTY_VIEW = { id: '', baseRev: null, ownerId: '', about: '', awareness: '', attitude: '', sourceRefs: '', note: '' }
+    const EMPTY_RULE = { id: '', baseRev: null, ownerId: '', title: '', text: '', note: '' }
+    const EMPTY_ITEM = { id: '', baseRev: null, ownerId: '', name: '', quantity: '', note: '' }
+    const CALL_ARGS_GUARD = 200 * 1024
+    const DRAFT_CHUNK_CHARS = 32 * 1024
+
+    const call = (ui, path, args) => ui.callHost(`${PLUGIN}/${path}`, args)
+    const readStore = async (ui, gameId) => {
+      const first = await call(ui, 'read', { gameId })
+      if (first?.store) return first
+      if (typeof first?.pageToken !== 'string' || !first.pageToken) throw new Error('宿主返回的读取结果无效')
+      const chunks = []
+      let offset = 0
+      try {
+        while (offset < first.length) {
+          const part = await call(ui, 'read-chunk', { gameId, pageToken: first.pageToken, offset })
+          if (typeof part?.chunk !== 'string' || !part.chunk.length) throw new Error('读取分页数据不完整')
+          chunks.push(part.chunk)
+          offset = Number.isFinite(Number(part.nextOffset)) ? Number(part.nextOffset) : offset + part.chunk.length
+        }
+      } finally {
+        try { await call(ui, 'read-end', { gameId, pageToken: first.pageToken }) } catch { /* ignore */ }
+      }
+      let store
+      try {
+        store = JSON.parse(chunks.join(''))
+      } catch {
+        throw new Error('读取分页数据无法解析')
+      }
+      return { store, meta: first.meta }
+    }
+    const callWrite = async (ui, path, args) => {
+      if (JSON.stringify(args).length <= CALL_ARGS_GUARD) return call(ui, path, args)
+      const gameId = args?.gameId
+      const started = await call(ui, 'draft-begin', { gameId })
+      const draftId = started?.draftId
+      if (typeof draftId !== 'string' || !draftId) throw new Error('宿主未返回草稿 ID')
+      try {
+        const staged = JSON.stringify({ action: path, args })
+        for (let offset = 0; offset < staged.length; offset += DRAFT_CHUNK_CHARS) {
+          await call(ui, 'draft-chunk', { gameId, draftId, chunk: staged.slice(offset, offset + DRAFT_CHUNK_CHARS) })
+        }
+        return await call(ui, 'draft-commit', { gameId, draftId })
+      } catch (failure) {
+        try { await call(ui, 'draft-cancel', { gameId, draftId }) } catch { /* ignore */ }
+        throw failure
+      }
+    }
+    const errorText = error => String(error?.message || error || '未知错误')
+    const splitList = value => String(value || '').split(/[,，、\n]/).map(item => item.trim()).filter(Boolean)
+    const joinList = values => (Array.isArray(values) ? values.join('、') : '')
+    const kindLabel = kind => ({
+      entity: '实体', fact: '事实', event: '事件', roleView: '角色视角',
+      profileVariable: '人物档案', placeRule: '地点规则', item: '普通物品',
+    }[kind] || String(kind || ''))
+    const actionLabel = action => ({ add: '新增', edit: '修改', retire: '删除', restore: '恢复', convert: '转为关键物品' }[action] || action)
+
+    const CSS = `
+.sbs-root { box-sizing: border-box; width: 100%; height: 100%; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; padding: 10px 12px 24px; }
+.sbs-root, .sbs-root * { box-sizing: border-box; }
+.sbs-panel { display: flex; flex-direction: column; gap: 12px; min-width: 0; color: var(--dsw-alias-label-primary, inherit); font-size: 13px; }
+.sbs-panel > * { flex-shrink: 0; }
+.sbs-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.sbs-head h2 { margin: 0; font-size: 16px; }
+.sbs-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.sbs-tabs { display: flex; flex-wrap: wrap; gap: 6px; border-bottom: 1px solid var(--dsw-alias-border-l2, color-mix(in srgb, currentColor 16%, transparent)); padding-bottom: 8px; }
+.sbs-tab { border: 0; background: transparent; color: inherit; padding: 6px 10px; border-radius: 6px; cursor: pointer; opacity: .75; }
+.sbs-tab-active { background: color-mix(in srgb, currentColor 10%, transparent); opacity: 1; font-weight: 600; }
+.sbs-card { border: 1px solid var(--dsw-alias-border-l2, color-mix(in srgb, currentColor 16%, transparent)); border-radius: 8px; padding: 10px; display: flex; flex-direction: column; gap: 6px; }
+.sbs-card-title { font-weight: 600; }
+.sbs-muted { opacity: .68; font-size: 12px; }
+.sbs-text { white-space: pre-wrap; line-height: 1.55; }
+.sbs-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.sbs-btn { border: 1px solid var(--dsw-alias-border-l2, color-mix(in srgb, currentColor 20%, transparent)); background: transparent; color: inherit; border-radius: 6px; padding: 5px 9px; cursor: pointer; }
+.sbs-btn:disabled { opacity: .45; cursor: default; }
+.sbs-btn-primary { background: color-mix(in srgb, currentColor 10%, transparent); font-weight: 600; }
+.sbs-btn-danger { border-color: color-mix(in srgb, #c73a3a 55%, transparent); }
+.sbs-form { border: 1px dashed var(--dsw-alias-border-l2, color-mix(in srgb, currentColor 22%, transparent)); border-radius: 8px; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+.sbs-field { display: flex; flex-direction: column; gap: 3px; }
+.sbs-field-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.sbs-field-row .sbs-field { flex: 1 1 120px; }
+.sbs-input, .sbs-textarea, .sbs-select { border: 1px solid var(--dsw-alias-border-l2, color-mix(in srgb, currentColor 18%, transparent)); background: transparent; color: inherit; border-radius: 6px; padding: 6px 8px; font: inherit; }
+.sbs-textarea { min-height: 80px; resize: vertical; }
+.sbs-multi { min-height: 84px; }
+.sbs-empty { opacity: .7; padding: 6px 0; }
+.sbs-error { color: #c73a3a; white-space: pre-wrap; }
+.sbs-notice { color: #2e7d49; }
+.sbs-warning { color: #a35c00; font-size: 12px; }
+.sbs-pre { white-space: pre-wrap; word-break: break-word; background: color-mix(in srgb, currentColor 5%, transparent); border-radius: 6px; padding: 8px; max-height: 360px; overflow: auto; }
+.sbs-details { border-top: 1px solid var(--dsw-alias-border-l2, color-mix(in srgb, currentColor 12%, transparent)); padding-top: 8px; }
+.sbs-details summary { cursor: pointer; font-weight: 600; }
+.sbs-version { border-left: 2px solid color-mix(in srgb, currentColor 18%, transparent); padding-left: 8px; margin-top: 6px; }
+.sbs-badge { display: inline-block; border: 1px solid currentColor; border-radius: 999px; padding: 0 6px; font-size: 11px; opacity: .7; margin-left: 4px; }
+.sbs-detail { border-top: 1px dashed var(--dsw-alias-border-l2, color-mix(in srgb, currentColor 16%, transparent)); padding-top: 8px; display: flex; flex-direction: column; gap: 10px; }
+.sbs-section { display: flex; flex-direction: column; gap: 6px; }
+.sbs-section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.sbs-section-title { font-weight: 600; }
+.sbs-subitem { border-left: 2px solid color-mix(in srgb, currentColor 16%, transparent); padding-left: 8px; display: flex; flex-direction: column; gap: 4px; }
+.sbs-participant { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.sbs-participant .sbs-select { flex: 1 1 140px; }
+.sbs-participant .sbs-input { flex: 1 1 100px; }
+`
+
+    function Field({ label, children }) {
+      return h('label', { className: 'sbs-field' }, h('span', null, label), children)
+    }
+
+    function FormActions({ busy, onCancel, label = '保存' }) {
+      return h('div', { className: 'sbs-actions' },
+        h('button', { type: 'submit', className: 'sbs-btn sbs-btn-primary', disabled: busy }, busy ? '保存中…' : label),
+        h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: onCancel }, '取消'))
+    }
+
+    function ParticipantsEditor({ value, entities, onChange }) {
+      const rows = Array.isArray(value) ? value : []
+      const update = (index, key, next) => {
+        onChange(rows.map((row, i) => i === index ? { ...row, [key]: next } : row))
+      }
+      return h('div', { className: 'sbs-section' },
+        h('div', { className: 'sbs-muted' }, '参与实体与角色（至少两项；每项选一个实体并写角色，如：主体／对象／创办人）'),
+        rows.map((row, index) => h('div', { className: 'sbs-participant', key: index },
+          h('select', {
+            className: 'sbs-select', value: row.entityId || '',
+            onChange: event => update(index, 'entityId', event.target.value),
+          },
+          h('option', { value: '' }, '选择实体'),
+          entities.map(entity => h('option', { key: entity.id, value: entity.id }, `${entity.data.name}（${TYPE_LABEL[entity.data.entityType] || entity.data.entityType}）`))),
+          h('input', { className: 'sbs-input', placeholder: '角色／关系', value: row.role || '', onChange: event => update(index, 'role', event.target.value) }),
+          h('button', { type: 'button', className: 'sbs-btn', onClick: () => onChange(rows.filter((_, i) => i !== index)) }, '移除'))),
+        h('div', { className: 'sbs-actions' },
+          h('button', { type: 'button', className: 'sbs-btn', onClick: () => onChange([...rows, { entityId: '', role: '' }]) }, '加一项')))
+    }
+
+    function EntityForm({ draft, setDraft, onSubmit, onCancel, busy }) {
+      const set = (key, value) => setDraft(prev => ({ ...prev, [key]: value }))
+      return h('form', { className: 'sbs-form', onSubmit: event => { event.preventDefault(); onSubmit() } },
+        h('div', { className: 'sbs-card-title' }, draft.id ? '编辑实体' : '新增实体'),
+        h('div', { className: 'sbs-field-row' },
+          h(Field, { label: '类型' }, h('select', { className: 'sbs-select', value: draft.entityType, onChange: event => set('entityType', event.target.value) },
+            ENTITY_TYPES.map(([value, label]) => h('option', { key: value, value }, label)))),
+          h(Field, { label: '名称' }, h('input', { className: 'sbs-input', value: draft.name, required: true, onChange: event => set('name', event.target.value) }))),
+        h(Field, { label: '别名（逗号或换行分隔）' }, h('input', { className: 'sbs-input', value: draft.aliases, onChange: event => set('aliases', event.target.value) })),
+        h(Field, { label: '备注（可空）' }, h('input', { className: 'sbs-input', value: draft.note, onChange: event => set('note', event.target.value) })),
+        h('div', { className: 'sbs-muted' }, '人物、地点可展开管理各自的档案、视角、规则与普通物品；普通物品只有升为关键物品时才成为实体。'),
+        h(FormActions, { busy, onCancel }))
+    }
+
+    function FactForm({ draft, setDraft, entities, onSubmit, onCancel, busy }) {
+      const set = (key, value) => setDraft(prev => ({ ...prev, [key]: value }))
+      const category = draft.category || 'fact'
+      const activeIds = new Set(entities.map(entity => entity.id))
+      const staleIds = category === 'relation'
+        ? (draft.participants || []).filter(item => item.entityId && !activeIds.has(item.entityId)).map(item => item.entityId)
+        : (draft.entityRefs || []).filter(id => !activeIds.has(id))
+      const clearStale = () => {
+        if (category === 'relation') set('participants', (draft.participants || []).filter(item => !item.entityId || activeIds.has(item.entityId)))
+        else set('entityRefs', (draft.entityRefs || []).filter(id => activeIds.has(id)))
+      }
+      return h('form', { className: 'sbs-form', onSubmit: event => { event.preventDefault(); onSubmit() } },
+        h('div', { className: 'sbs-card-title' }, draft.id ? '编辑事实／连接' : '新增事实／连接'),
+        h(Field, { label: '类别' }, h('select', { className: 'sbs-select', value: category, onChange: event => set('category', event.target.value) },
+          FACT_CATEGORIES.map(([value, label]) => h('option', { key: value, value }, label)))),
+        h(Field, { label: '标题' }, h('input', { className: 'sbs-input', value: draft.title, required: true, onChange: event => set('title', event.target.value) })),
+        h(Field, { label: '内容' }, h('textarea', { className: 'sbs-textarea', value: draft.text, required: true, onChange: event => set('text', event.target.value) })),
+        category === 'relation'
+          ? h(React.Fragment, null,
+            h(Field, { label: '关系类型' }, h('input', { className: 'sbs-input', value: draft.relationType, required: true, placeholder: '如：创办人、持有、隶属', onChange: event => set('relationType', event.target.value) })),
+            h(ParticipantsEditor, { value: draft.participants, entities, onChange: value => set('participants', value) }),
+            h('div', { className: 'sbs-muted' }, '关系本身就是事实；连接只是它的图示，参与实体会自动成为关联实体。'))
+          : h(Field, { label: category === 'base' ? '关联实体（可多选；不选时只保存，不自动召回）' : '关联实体（可多选；不选时只保存，不自动召回）' },
+            h('select', {
+              className: 'sbs-select sbs-multi', multiple: true, size: Math.min(6, Math.max(2, entities.length)),
+              value: draft.entityRefs,
+              onChange: event => set('entityRefs', Array.from(event.target.selectedOptions).map(option => option.value)),
+            }, entities.map(entity => h('option', { key: entity.id, value: entity.id }, `${entity.data.name}（${TYPE_LABEL[entity.data.entityType] || entity.data.entityType}）`)))),
+        staleIds.length
+          ? h('div', { className: 'sbs-warning' },
+            `引用了已删除或不存在的实体：${[...new Set(staleIds)].join('、')}。请先恢复实体或移除这些引用后再保存。`,
+            h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: clearStale }, '移除无效引用'))
+          : null,
+        h('div', { className: 'sbs-field-row' },
+          h(Field, { label: '故事内起（可空）' }, h('input', { className: 'sbs-input', value: draft.validFrom, onChange: event => set('validFrom', event.target.value) })),
+          h(Field, { label: '故事内止（可空）' }, h('input', { className: 'sbs-input', value: draft.validTo, onChange: event => set('validTo', event.target.value) }))),
+        h(Field, { label: '备注（可空）' }, h('input', { className: 'sbs-input', value: draft.note, onChange: event => set('note', event.target.value) })),
+        h(FormActions, { busy, onCancel }))
+    }
+
+    function EventForm({ draft, setDraft, entities, places, onSubmit, onCancel, busy }) {
+      const set = (key, value) => setDraft(prev => ({ ...prev, [key]: value }))
+      const activeIds = new Set(entities.map(entity => entity.id))
+      const stalePlace = Boolean(draft.placeId) && !activeIds.has(draft.placeId)
+      const staleParticipants = (draft.participants || []).filter(item => item.entityId && !activeIds.has(item.entityId)).map(item => item.entityId)
+      const clearStale = () => {
+        if (stalePlace) set('placeId', '')
+        if (staleParticipants.length) set('participants', (draft.participants || []).filter(item => !item.entityId || activeIds.has(item.entityId)))
+      }
+      return h('form', { className: 'sbs-form', onSubmit: event => { event.preventDefault(); onSubmit() } },
+        h('div', { className: 'sbs-card-title' }, draft.id ? '编辑事件' : '新增事件'),
+        h(Field, { label: '标题' }, h('input', { className: 'sbs-input', value: draft.title, required: true, onChange: event => set('title', event.target.value) })),
+        h(Field, { label: '内容' }, h('textarea', { className: 'sbs-textarea', value: draft.text, required: true, onChange: event => set('text', event.target.value) })),
+        h('div', { className: 'sbs-field-row' },
+          h(Field, { label: '发生时间（故事内，可空）' }, h('input', { className: 'sbs-input', value: draft.occurredAt, onChange: event => set('occurredAt', event.target.value) })),
+          h(Field, { label: '地点（可空）' }, h('select', { className: 'sbs-select', value: draft.placeId, onChange: event => set('placeId', event.target.value) },
+            h('option', { value: '' }, '无'),
+            stalePlace ? h('option', { value: draft.placeId }, '已删除的地点实体（请重选或移除）') : null,
+            places.map(place => h('option', { key: place.id, value: place.id }, place.data.name))))),
+        stalePlace || staleParticipants.length
+          ? h('div', { className: 'sbs-warning' },
+            `存在已删除或不存在的引用：${[stalePlace ? '地点' : '', ...staleParticipants].filter(Boolean).join('、')}。请先恢复实体或移除这些引用后再保存。`,
+            h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: clearStale }, '移除无效引用'))
+          : null,
+        h(ParticipantsEditor, { value: draft.participants, entities, onChange: value => set('participants', value) }),
+        h(Field, { label: '结果／变化（可空）' }, h('input', { className: 'sbs-input', value: draft.result, onChange: event => set('result', event.target.value) })),
+        h(Field, { label: '备注（可空）' }, h('input', { className: 'sbs-input', value: draft.note, onChange: event => set('note', event.target.value) })),
+        h(FormActions, { busy, onCancel }))
+    }
+
+    function ProfileForm({ draft, setDraft, onSubmit, onCancel, busy, ownerName }) {
+      const set = (key, value) => setDraft(prev => ({ ...prev, [key]: value }))
+      return h('form', { className: 'sbs-form', onSubmit: event => { event.preventDefault(); onSubmit() } },
+        h('div', { className: 'sbs-card-title' }, `${draft.id ? '编辑' : '新增'}人物档案 · ${ownerName}`),
+        h(Field, { label: '类别' }, h('select', { className: 'sbs-select', value: draft.category, onChange: event => set('category', event.target.value) },
+          CATEGORIES.map(category => h('option', { key: category, value: category }, category)))),
+        h(Field, { label: '内容' }, h('textarea', { className: 'sbs-textarea', value: draft.text, required: true, onChange: event => set('text', event.target.value) })),
+        h(FormActions, { busy, onCancel }))
+    }
+
+    function ViewForm({ draft, setDraft, onSubmit, onCancel, busy, ownerName }) {
+      const set = (key, value) => setDraft(prev => ({ ...prev, [key]: value }))
+      return h('form', { className: 'sbs-form', onSubmit: event => { event.preventDefault(); onSubmit() } },
+        h('div', { className: 'sbs-card-title' }, `${draft.id ? '编辑' : '新增'}角色视角 · ${ownerName}`),
+        h(Field, { label: '关于（命题或对象，可不必已有对应事实）' }, h('input', { className: 'sbs-input', value: draft.about, required: true, onChange: event => set('about', event.target.value) })),
+        h('div', { className: 'sbs-field-row' },
+          h(Field, { label: '知晓' }, h('input', { className: 'sbs-input', placeholder: '知道／未听闻／不知道', value: draft.awareness, onChange: event => set('awareness', event.target.value) })),
+          h(Field, { label: '态度' }, h('input', { className: 'sbs-input', placeholder: '相信／怀疑／不信', value: draft.attitude, onChange: event => set('attitude', event.target.value) }))),
+        h(Field, { label: '来源引用（记录 id，可空，逗号分隔）' }, h('input', { className: 'sbs-input', value: draft.sourceRefs, onChange: event => set('sourceRefs', event.target.value) })),
+        h(Field, { label: '备注（可空）' }, h('input', { className: 'sbs-input', value: draft.note, onChange: event => set('note', event.target.value) })),
+        h(FormActions, { busy, onCancel }))
+    }
+
+    function RuleForm({ draft, setDraft, onSubmit, onCancel, busy, ownerName }) {
+      const set = (key, value) => setDraft(prev => ({ ...prev, [key]: value }))
+      return h('form', { className: 'sbs-form', onSubmit: event => { event.preventDefault(); onSubmit() } },
+        h('div', { className: 'sbs-card-title' }, `${draft.id ? '编辑' : '新增'}地点规则 · ${ownerName}`),
+        h(Field, { label: '标题' }, h('input', { className: 'sbs-input', value: draft.title, required: true, onChange: event => set('title', event.target.value) })),
+        h(Field, { label: '内容' }, h('textarea', { className: 'sbs-textarea', value: draft.text, required: true, onChange: event => set('text', event.target.value) })),
+        h(Field, { label: '备注（可空）' }, h('input', { className: 'sbs-input', value: draft.note, onChange: event => set('note', event.target.value) })),
+        h(FormActions, { busy, onCancel }))
+    }
+
+    function ItemForm({ draft, setDraft, onSubmit, onCancel, busy, ownerName }) {
+      const set = (key, value) => setDraft(prev => ({ ...prev, [key]: value }))
+      return h('form', { className: 'sbs-form', onSubmit: event => { event.preventDefault(); onSubmit() } },
+        h('div', { className: 'sbs-card-title' }, `${draft.id ? '编辑' : '新增'}普通物品 · ${ownerName}`),
+        h('div', { className: 'sbs-field-row' },
+          h(Field, { label: '物品名' }, h('input', { className: 'sbs-input', value: draft.name, required: true, onChange: event => set('name', event.target.value) })),
+          h(Field, { label: '数量（可空）' }, h('input', { className: 'sbs-input', value: draft.quantity, onChange: event => set('quantity', event.target.value) }))),
+        h(Field, { label: '备注（可空）' }, h('input', { className: 'sbs-input', value: draft.note, onChange: event => set('note', event.target.value) })),
+        h('div', { className: 'sbs-muted' }, '普通物品只归这个人物管理；升为关键物品后成为独立实体并自动建立一条“持有”关系。'),
+        h(FormActions, { busy, onCancel }))
+    }
+
+    function Panel({ ui, gameId }) {
+      const [status, setStatus] = React.useState(null)
+      const [store, setStore] = React.useState(null)
+      const [meta, setMeta] = React.useState(null)
+      const [loading, setLoading] = React.useState(true)
+      const [error, setError] = React.useState('')
+      const [notice, setNotice] = React.useState('')
+      const [busy, setBusy] = React.useState(false)
+      const [refreshToken, setRefreshToken] = React.useState(0)
+      const [tab, setTab] = React.useState('entities')
+      const [expandedId, setExpandedId] = React.useState(null)
+      const [entityDraft, setEntityDraft] = React.useState(null)
+      const [factDraft, setFactDraft] = React.useState(null)
+      const [eventDraft, setEventDraft] = React.useState(null)
+      const [profileDraft, setProfileDraft] = React.useState(null)
+      const [viewDraft, setViewDraft] = React.useState(null)
+      const [ruleDraft, setRuleDraft] = React.useState(null)
+      const [itemDraft, setItemDraft] = React.useState(null)
+      const [debug, setDebug] = React.useState(null)
+      const [debugLoading, setDebugLoading] = React.useState(false)
+      const busyRef = React.useRef(false)
+
+      React.useEffect(() => {
+        let alive = true
+        setLoading(true)
+        setError('')
+        setNotice('')
+        setStatus(null)
+        setStore(null)
+        setMeta(null)
+        setExpandedId(null)
+        setEntityDraft(null)
+        setFactDraft(null)
+        setEventDraft(null)
+        setProfileDraft(null)
+        setViewDraft(null)
+        setRuleDraft(null)
+        setItemDraft(null)
+        setDebug(null)
+        ;(async () => {
+          try {
+            const nextStatus = await call(ui, 'status', {})
+            if (!alive) return
+            setStatus(nextStatus)
+            if (!nextStatus?.ok) return
+            const result = await readStore(ui, gameId)
+            if (!alive) return
+            setStore(result.store)
+            setMeta(result.meta)
+          } catch (failure) {
+            if (alive) setError(errorText(failure))
+          } finally {
+            if (alive) setLoading(false)
+          }
+        })()
+        return () => { alive = false }
+      }, [gameId, ui, refreshToken])
+
+      const runWrite = async (path, args, message) => {
+        if (busyRef.current) return null
+        busyRef.current = true
+        setBusy(true)
+        setError('')
+        setNotice('')
+        try {
+          const result = await callWrite(ui, path, args)
+          setNotice(message)
+          try {
+            const fresh = await readStore(ui, gameId)
+            if (fresh?.store) setStore(fresh.store)
+            if (fresh?.meta) setMeta(fresh.meta)
+          } catch (refreshFailure) {
+            setError(`保存已成功，但刷新读取失败：${errorText(refreshFailure)}`)
+          }
+          return result
+        } catch (failure) {
+          setError(errorText(failure))
+          return null
+        } finally {
+          busyRef.current = false
+          setBusy(false)
+        }
+      }
+
+      const loadDebug = async () => {
+        setDebugLoading(true)
+        setError('')
+        try {
+          const result = await call(ui, 'recall-debug', { gameId })
+          setDebug(result || null)
+        } catch (failure) {
+          setError(errorText(failure))
+        } finally {
+          setDebugLoading(false)
+        }
+      }
+
+      React.useEffect(() => {
+        if (tab === 'debug' && status?.ok) loadDebug()
+      }, [tab, gameId, status?.ok])
+
+      const records = store?.manual?.records || {}
+      const allVersions = record => Array.isArray(record?.versions)
+        ? record.versions.filter(item => item && typeof item === 'object')
+        : []
+      const rawActive = []
+      for (const [id, record] of Object.entries(records)) {
+        if (!record || typeof record !== 'object') continue
+        const version = allVersions(record).find(item => item.rev === record.activeRev)
+        if (version && version.data && typeof version.data === 'object') {
+          rawActive.push({ id, ...version, activeRev: record.activeRev, record })
+        }
+      }
+      const activeEntities = rawActive.filter(item => item.kind === 'entity')
+      const activeEntityIds = new Set(activeEntities.map(item => item.id))
+      // 端点被删除的关系连接从使用中隐藏；世界侧的事实、事件仍保留。
+      const active = rawActive.filter(item => !(item.kind === 'fact' && item.data?.category === 'relation'
+        && (Array.isArray(item.data.entityRefs) ? item.data.entityRefs : []).some(id => !activeEntityIds.has(id))))
+      const facts = active.filter(item => item.kind === 'fact')
+      const events = active.filter(item => item.kind === 'event')
+      const profiles = active.filter(item => item.kind === 'profileVariable')
+      const views = active.filter(item => item.kind === 'roleView')
+      const rules = active.filter(item => item.kind === 'placeRule')
+      const items = active.filter(item => item.kind === 'item')
+      const persons = activeEntities.filter(item => item.data?.entityType === 'person')
+      const places = activeEntities.filter(item => item.data?.entityType === 'place')
+
+      const entityName = id => {
+        const current = activeEntities.find(item => item.id === id)
+        if (current) return current.data?.name || id || '（未关联）'
+        const record = records[id]
+        const versions = allVersions(record)
+        const last = versions[versions.length - 1]
+        return last?.data?.name || id || '（未关联）'
+      }
+      const factLabel = fact => {
+        const category = fact.data?.category === 'relation' ? 'relation' : fact.data?.category === 'base' ? 'base' : 'fact'
+        return FACT_LABEL[category] || FACT_LABEL.fact
+      }
+      const participantText = participants => (Array.isArray(participants) ? participants : [])
+        .map(item => `${entityName(item.entityId)}${item.role ? `（${item.role}）` : ''}`).join('、')
+      const factsOfEntity = id => facts.filter(fact => Array.isArray(fact.data?.entityRefs) && fact.data.entityRefs.includes(id))
+      const eventsOfEntity = id => events.filter(event => event.data?.placeId === id
+        || (Array.isArray(event.data?.participants) && event.data.participants.some(item => item?.entityId === id)))
+
+      const openEntity = id => {
+        setExpandedId(current => current === id ? null : id)
+        setProfileDraft(null)
+        setViewDraft(null)
+        setRuleDraft(null)
+        setItemDraft(null)
+      }
+      const editEntity = row => {
+        setTab('entities')
+        setEntityDraft({ id: row.id, baseRev: row.activeRev, entityType: row.data.entityType, name: row.data.name, aliases: joinList(row.data.aliases), note: row.data.note || '' })
+      }
+      const editFact = row => {
+        setTab('facts')
+        setFactDraft({
+          id: row.id, baseRev: row.activeRev,
+          category: row.data.category === 'relation' ? 'relation' : row.data.category === 'base' ? 'base' : 'fact',
+          title: row.data.title, text: row.data.text,
+          entityRefs: Array.isArray(row.data.entityRefs) ? row.data.entityRefs : [],
+          relationType: row.data.relationType || '',
+          participants: Array.isArray(row.data.participants) ? row.data.participants.map(item => ({ entityId: item.entityId || '', role: item.role || '' })) : [],
+          validFrom: row.data.validFrom || '', validTo: row.data.validTo || '', note: row.data.note || '',
+        })
+      }
+      const editEvent = row => {
+        setTab('events')
+        setEventDraft({
+          id: row.id, baseRev: row.activeRev, title: row.data.title, text: row.data.text,
+          occurredAt: row.data.occurredAt || '', placeId: row.data.placeId || '',
+          participants: Array.isArray(row.data.participants) ? row.data.participants.map(item => ({ entityId: item.entityId || '', role: item.role || '' })) : [],
+          result: row.data.result || '', note: row.data.note || '',
+        })
+      }
+      const editProfile = row => setProfileDraft({ id: row.id, baseRev: row.activeRev, ownerId: row.data.ownerId || row.data.entityId || '', category: row.data.category, text: row.data.text })
+      const editView = row => setViewDraft({ id: row.id, baseRev: row.activeRev, ownerId: row.data.ownerId || '', about: row.data.about || '', awareness: row.data.awareness || '', attitude: row.data.attitude || '', sourceRefs: joinList(row.data.sourceRefs), note: row.data.note || '' })
+      const editRule = row => setRuleDraft({ id: row.id, baseRev: row.activeRev, ownerId: row.data.ownerId || '', title: row.data.title, text: row.data.text, note: row.data.note || '' })
+      const editItem = row => setItemDraft({ id: row.id, baseRev: row.activeRev, ownerId: row.data.ownerId || '', name: row.data.name, quantity: row.data.quantity || '', note: row.data.note || '' })
+
+      const withIdentity = (args, draft) => {
+        if (draft.id) Object.assign(args, { id: draft.id, baseRev: draft.baseRev })
+        return args
+      }
+      const saveEntity = async () => {
+        if (!entityDraft) return
+        const args = withIdentity({ gameId, data: { entityType: entityDraft.entityType, name: entityDraft.name, aliases: splitList(entityDraft.aliases), note: entityDraft.note } }, entityDraft)
+        const result = await runWrite('save-entity', args, '实体已保存')
+        if (result) setEntityDraft(null)
+      }
+      const saveFact = async () => {
+        if (!factDraft) return
+        const category = factDraft.category || 'fact'
+        const data = {
+          category, title: factDraft.title, text: factDraft.text,
+          entityRefs: category === 'relation' ? [] : factDraft.entityRefs,
+          relationType: category === 'relation' ? factDraft.relationType : '',
+          participants: category === 'relation' ? factDraft.participants : [],
+          validFrom: factDraft.validFrom, validTo: factDraft.validTo, note: factDraft.note,
+        }
+        const result = await runWrite('save-fact', withIdentity({ gameId, data }, factDraft), '事实已保存')
+        if (result) setFactDraft(null)
+      }
+      const saveEvent = async () => {
+        if (!eventDraft) return
+        const data = {
+          title: eventDraft.title, text: eventDraft.text, occurredAt: eventDraft.occurredAt,
+          placeId: eventDraft.placeId, participants: eventDraft.participants, result: eventDraft.result, note: eventDraft.note,
+        }
+        const result = await runWrite('save-event', withIdentity({ gameId, data }, eventDraft), '事件已保存')
+        if (result) setEventDraft(null)
+      }
+      const saveProfile = async () => {
+        if (!profileDraft) return
+        const data = { ownerId: profileDraft.ownerId, category: profileDraft.category, text: profileDraft.text }
+        const result = await runWrite('save-profile', withIdentity({ gameId, data }, profileDraft), '人物档案已保存')
+        if (result) setProfileDraft(null)
+      }
+      const saveView = async () => {
+        if (!viewDraft) return
+        const data = { ownerId: viewDraft.ownerId, about: viewDraft.about, awareness: viewDraft.awareness, attitude: viewDraft.attitude, sourceRefs: splitList(viewDraft.sourceRefs), note: viewDraft.note }
+        const result = await runWrite('save-view', withIdentity({ gameId, data }, viewDraft), '角色视角已保存')
+        if (result) setViewDraft(null)
+      }
+      const saveRule = async () => {
+        if (!ruleDraft) return
+        const data = { ownerId: ruleDraft.ownerId, title: ruleDraft.title, text: ruleDraft.text, note: ruleDraft.note }
+        const result = await runWrite('save-rule', withIdentity({ gameId, data }, ruleDraft), '地点规则已保存')
+        if (result) setRuleDraft(null)
+      }
+      const saveItem = async () => {
+        if (!itemDraft) return
+        const data = { ownerId: itemDraft.ownerId, name: itemDraft.name, quantity: itemDraft.quantity, note: itemDraft.note }
+        const result = await runWrite('save-item', withIdentity({ gameId, data }, itemDraft), '普通物品已保存')
+        if (result) setItemDraft(null)
+      }
+
+      const retire = async row => {
+        const labels = {
+          entity: `实体“${row.data.name}”`, fact: `事实“${row.data.title}”`, event: `事件“${row.data.title}”`,
+          roleView: '角色视角条目', profileVariable: '人物档案条目', placeRule: '地点规则', item: `普通物品“${row.data.name}”`,
+        }
+        const warning = row.kind === 'entity'
+          ? '关联的事实、事件和实体下的条目不会删除，但在实体恢复前不会显示或参与召回。'
+          : '历史会保留，可从历史页恢复。'
+        if (typeof window.confirm === 'function' && !window.confirm(`删除${labels[row.kind] || '记录'}？${warning}`)) return
+        const result = await runWrite('retire', { gameId, id: row.id, baseRev: row.activeRev }, '已删除，可在历史页恢复')
+        if (!result) return
+        if (entityDraft?.id === row.id) setEntityDraft(null)
+        if (factDraft?.id === row.id) setFactDraft(null)
+        if (eventDraft?.id === row.id) setEventDraft(null)
+        if (profileDraft?.id === row.id) setProfileDraft(null)
+        if (viewDraft?.id === row.id) setViewDraft(null)
+        if (ruleDraft?.id === row.id) setRuleDraft(null)
+        if (itemDraft?.id === row.id) setItemDraft(null)
+        if (row.kind === 'entity') {
+          setProfileDraft(draft => draft?.ownerId === row.id ? null : draft)
+          setViewDraft(draft => draft?.ownerId === row.id ? null : draft)
+          setRuleDraft(draft => draft?.ownerId === row.id ? null : draft)
+          setItemDraft(draft => draft?.ownerId === row.id ? null : draft)
+          if (expandedId === row.id) setExpandedId(null)
+        }
+      }
+
+      const restore = async (id, rev, baseRev) => {
+        const result = await runWrite('restore', { gameId, id, rev, baseRev }, '已恢复到所选版本')
+        if (result) {
+          setEntityDraft(null); setFactDraft(null); setEventDraft(null)
+          setProfileDraft(null); setViewDraft(null); setRuleDraft(null); setItemDraft(null)
+        }
+      }
+
+      const promote = async row => {
+        if (typeof window.confirm === 'function' && !window.confirm(`把普通物品“${row.data.name}”升为关键物品实体？原记录与历史保留，并自动建立“持有”关系。`)) return
+        const result = await runWrite('promote-item', { gameId, id: row.id, baseRev: row.activeRev }, '已升为关键物品实体')
+        if (result && itemDraft?.id === row.id) setItemDraft(null)
+      }
+
+      const tabButton = (id, label) => h('button', { key: id, type: 'button', className: `sbs-tab${tab === id ? ' sbs-tab-active' : ''}`, onClick: () => setTab(id) }, label)
+
+      const subList = (rows, renderRow) => rows.length
+        ? rows.map(renderRow)
+        : h('div', { className: 'sbs-empty' }, '暂无')
+
+      const profileSection = row => {
+        const rows = profiles.filter(item => (item.data.ownerId || item.data.entityId) === row.id && item.id !== profileDraft?.id)
+        return h('div', { className: 'sbs-section', key: `${row.id}-profiles` },
+          h('div', { className: 'sbs-section-head' },
+            h('div', { className: 'sbs-section-title' }, `人物档案（${rows.length}）`),
+            h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => setProfileDraft({ ...EMPTY_PROFILE, ownerId: row.id }) }, '新增档案')),
+          profileDraft && profileDraft.ownerId === row.id ? h(ProfileForm, { draft: profileDraft, setDraft: setProfileDraft, onSubmit: saveProfile, onCancel: () => setProfileDraft(null), busy, ownerName: row.data.name }) : null,
+          subList(rows, item => h('div', { className: 'sbs-subitem', key: item.id },
+            h('div', null, `${item.data.category}：${item.data.text}`),
+            h('div', { className: 'sbs-actions' },
+              h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => editProfile(item) }, '编辑'),
+              h('button', { type: 'button', className: 'sbs-btn sbs-btn-danger', disabled: busy, onClick: () => retire(item) }, '删除')))))
+      }
+
+      const viewSection = row => {
+        const rows = views.filter(item => item.data.ownerId === row.id && item.id !== viewDraft?.id)
+        return h('div', { className: 'sbs-section', key: `${row.id}-views` },
+          h('div', { className: 'sbs-section-head' },
+            h('div', { className: 'sbs-section-title' }, `角色视角（${rows.length}）`),
+            h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => setViewDraft({ ...EMPTY_VIEW, ownerId: row.id }) }, '新增视角')),
+          viewDraft && viewDraft.ownerId === row.id ? h(ViewForm, { draft: viewDraft, setDraft: setViewDraft, onSubmit: saveView, onCancel: () => setViewDraft(null), busy, ownerName: row.data.name }) : null,
+          subList(rows, item => h('div', { className: 'sbs-subitem', key: item.id },
+            h('div', { className: 'sbs-text' }, `${item.data.about}${item.data.awareness ? ` · 知晓：${item.data.awareness}` : ''}${item.data.attitude ? ` · 态度：${item.data.attitude}` : ''}`),
+            item.data.sourceRefs?.length ? h('div', { className: 'sbs-muted' }, `来源引用：${joinList(item.data.sourceRefs)}`) : null,
+            item.data.note ? h('div', { className: 'sbs-muted' }, `备注：${item.data.note}`) : null,
+            h('div', { className: 'sbs-actions' },
+              h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => editView(item) }, '编辑'),
+              h('button', { type: 'button', className: 'sbs-btn sbs-btn-danger', disabled: busy, onClick: () => retire(item) }, '删除')))))
+      }
+
+      const itemSection = row => {
+        const rows = items.filter(item => item.data.ownerId === row.id && item.id !== itemDraft?.id)
+        return h('div', { className: 'sbs-section', key: `${row.id}-items` },
+          h('div', { className: 'sbs-section-head' },
+            h('div', { className: 'sbs-section-title' }, `普通物品（${rows.length}）`),
+            h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => setItemDraft({ ...EMPTY_ITEM, ownerId: row.id }) }, '新增物品')),
+          itemDraft && itemDraft.ownerId === row.id ? h(ItemForm, { draft: itemDraft, setDraft: setItemDraft, onSubmit: saveItem, onCancel: () => setItemDraft(null), busy, ownerName: row.data.name }) : null,
+          subList(rows, item => h('div', { className: 'sbs-subitem', key: item.id },
+            h('div', null, `${item.data.name}${item.data.quantity ? ` × ${item.data.quantity}` : ''}`),
+            item.data.note ? h('div', { className: 'sbs-muted' }, `备注：${item.data.note}`) : null,
+            h('div', { className: 'sbs-actions' },
+              h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => editItem(item) }, '编辑'),
+              h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => promote(item) }, '升为关键物品'),
+              h('button', { type: 'button', className: 'sbs-btn sbs-btn-danger', disabled: busy, onClick: () => retire(item) }, '删除')))))
+      }
+
+      const ruleSection = row => {
+        const rows = rules.filter(item => item.data.ownerId === row.id && item.id !== ruleDraft?.id)
+        return h('div', { className: 'sbs-section', key: `${row.id}-rules` },
+          h('div', { className: 'sbs-section-head' },
+            h('div', { className: 'sbs-section-title' }, `地点规则（${rows.length}）`),
+            h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => setRuleDraft({ ...EMPTY_RULE, ownerId: row.id }) }, '新增规则')),
+          ruleDraft && ruleDraft.ownerId === row.id ? h(RuleForm, { draft: ruleDraft, setDraft: setRuleDraft, onSubmit: saveRule, onCancel: () => setRuleDraft(null), busy, ownerName: row.data.name }) : null,
+          subList(rows, item => h('div', { className: 'sbs-subitem', key: item.id },
+            h('div', null, h('span', { className: 'sbs-card-title' }, item.data.title), `：${item.data.text}`),
+            item.data.note ? h('div', { className: 'sbs-muted' }, `备注：${item.data.note}`) : null,
+            h('div', { className: 'sbs-actions' },
+              h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => editRule(item) }, '编辑'),
+              h('button', { type: 'button', className: 'sbs-btn sbs-btn-danger', disabled: busy, onClick: () => retire(item) }, '删除')))))
+      }
+
+      const relatedSection = row => {
+        const relFacts = factsOfEntity(row.id)
+        const relEvents = eventsOfEntity(row.id)
+        return h('div', { className: 'sbs-section', key: `${row.id}-related` },
+          h('div', { className: 'sbs-section-title' }, '相关事实与事件（只读引用）'),
+          relFacts.length
+            ? relFacts.map(fact => h('div', { className: 'sbs-subitem', key: `fact-${fact.id}` },
+              h('div', null, `事实（${factLabel(fact)}）· ${fact.data.title}：${fact.data.text}`)))
+            : h('div', { className: 'sbs-muted' }, '相关事实：暂无'),
+          relEvents.length
+            ? relEvents.map(event => h('div', { className: 'sbs-subitem', key: `event-${event.id}` },
+              h('div', null, `事件 · ${event.data.title}：${event.data.text}`),
+              h('div', { className: 'sbs-muted' }, `${event.data.occurredAt ? `时间：${event.data.occurredAt} · ` : ''}${event.data.placeId ? `地点：${entityName(event.data.placeId)} · ` : ''}参与：${participantText(event.data.participants) || '无'}${event.data.result ? ` · 结果：${event.data.result}` : ''}`)))
+            : h('div', { className: 'sbs-muted' }, '相关事件：暂无'))
+      }
+
+      const visibleEntities = activeEntities.filter(row => row.id !== entityDraft?.id)
+      const entityList = visibleEntities.length
+        ? visibleEntities.map(row => {
+          const open = expandedId === row.id
+          const type = row.data.entityType
+          return h('div', { className: 'sbs-card', key: row.id },
+            h('div', { className: 'sbs-card-title' }, `${TYPE_LABEL[type] || type} · ${row.data.name}`),
+            h('div', { className: 'sbs-muted' }, `别名：${joinList(row.data.aliases) || '无'} · 来源：人工录入／场外设定${row.data.note ? ` · 备注：${row.data.note}` : ''}`),
+            h('div', { className: 'sbs-actions' },
+              h('button', { type: 'button', className: 'sbs-btn', onClick: () => openEntity(row.id) }, open ? '收起' : '展开'),
+              h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => editEntity(row) }, '编辑'),
+              h('button', { type: 'button', className: 'sbs-btn sbs-btn-danger', disabled: busy, onClick: () => retire(row) }, '删除')),
+            open ? h('div', { className: 'sbs-detail' },
+              type === 'person' ? profileSection(row) : null,
+              type === 'person' ? viewSection(row) : null,
+              type === 'person' ? itemSection(row) : null,
+              type === 'place' ? ruleSection(row) : null,
+              relatedSection(row)) : null)
+        })
+        : h('div', { className: 'sbs-empty' }, activeEntities.length ? '正在编辑实体，其他实体暂无。' : '还没有实体。先建人物、地点、关键物品或组织。')
+
+      const renderFact = row => {
+        const category = row.data.category === 'relation' ? 'relation' : row.data.category === 'base' ? 'base' : 'fact'
+        const relation = category === 'relation'
+        return h('div', { className: 'sbs-card', key: row.id },
+          h('div', { className: 'sbs-card-title' }, `${FACT_LABEL[category]} · ${row.data.title}`),
+          h('div', { className: 'sbs-text' }, row.data.text),
+          relation
+            ? h('div', { className: 'sbs-muted' }, `关系类型：${row.data.relationType || '—'} · 参与：${participantText(row.data.participants) || '—'} · 来源：人工录入／场外设定${row.data.note ? ` · 备注：${row.data.note}` : ''}`)
+            : h('div', { className: 'sbs-muted' }, `${Array.isArray(row.data.entityRefs) && row.data.entityRefs.length ? `关联实体：${row.data.entityRefs.map(entityName).join('、')}` : '未关联实体（只保存，不自动召回）'} · 来源：人工录入／场外设定${row.data.validFrom || row.data.validTo ? ` · 有效：${row.data.validFrom || '—'}～${row.data.validTo || '—'}` : ''}${row.data.note ? ` · 备注：${row.data.note}` : ''}`),
+          h('div', { className: 'sbs-actions' },
+            h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => editFact(row) }, '编辑'),
+            h('button', { type: 'button', className: 'sbs-btn sbs-btn-danger', disabled: busy, onClick: () => retire(row) }, '删除')))
+      }
+      const factSection = category => {
+        const rows = facts.filter(fact => {
+          const actual = fact.data?.category === 'relation' ? 'relation' : fact.data?.category === 'base' ? 'base' : 'fact'
+          return actual === category && fact.id !== factDraft?.id
+        })
+        return h('div', { className: 'sbs-section', key: category },
+          h('div', { className: 'sbs-section-title' }, `${FACT_LABEL[category]}（${rows.length}）`),
+          rows.length ? rows.map(renderFact) : h('div', { className: 'sbs-empty' }, '暂无'))
+      }
+
+      const visibleEvents = events.filter(row => row.id !== eventDraft?.id)
+      const eventList = visibleEvents.length
+        ? visibleEvents.map(row => h('div', { className: 'sbs-card', key: row.id },
+          h('div', { className: 'sbs-card-title' }, row.data.title),
+          h('div', { className: 'sbs-text' }, row.data.text),
+          h('div', { className: 'sbs-muted' }, `${row.data.occurredAt ? `时间：${row.data.occurredAt} · ` : ''}${row.data.placeId ? `地点：${entityName(row.data.placeId)} · ` : ''}参与：${participantText(row.data.participants) || '无'}${row.data.result ? ` · 结果：${row.data.result}` : ''}${row.data.note ? ` · 备注：${row.data.note}` : ''} · 来源：人工录入／场外设定`),
+          h('div', { className: 'sbs-actions' },
+            h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => editEvent(row) }, '编辑'),
+            h('button', { type: 'button', className: 'sbs-btn sbs-btn-danger', disabled: busy, onClick: () => retire(row) }, '删除'))))
+        : h('div', { className: 'sbs-empty' }, events.length ? '正在编辑事件，其他事件暂无。' : '还没有事件。')
+
+      const historyEntries = Object.entries(records)
+        .filter(([, record]) => record && typeof record === 'object')
+        .sort((a, b) => String(a[0]).localeCompare(String(b[0])))
+      const operations = Array.isArray(store?.manual?.operations)
+        ? store.manual.operations.filter(item => item && typeof item === 'object').slice().reverse()
+        : []
+      const historyTitle = version => {
+        if (!version) return ''
+        const data = version.data || {}
+        if (version.kind === 'entity') return data.name || '（无名）'
+        if (version.kind === 'fact') return data.title || '（无标题）'
+        if (version.kind === 'event') return data.title || '（无标题）'
+        if (version.kind === 'profileVariable') return `${entityName(data.ownerId || data.entityId)}（${data.category || ''}）`
+        if (version.kind === 'roleView') return `${entityName(data.ownerId)} · ${data.about || ''}`
+        if (version.kind === 'placeRule') return `${entityName(data.ownerId)} · ${data.title || ''}`
+        if (version.kind === 'item') return `${entityName(data.ownerId)} · ${data.name || ''}`
+        return ''
+      }
+      const versionPreview = version => {
+        if (!version) return ''
+        const data = version.data || {}
+        if (version.kind === 'entity') return `${TYPE_LABEL[data.entityType] || data.entityType || ''} · ${data.name || ''}`
+        if (version.kind === 'fact') return `${data.title || ''}：${data.text || ''}${data.category === 'relation' ? `（关系：${data.relationType || ''}）` : ''}`
+        if (version.kind === 'event') return `${data.title || ''}：${data.text || ''}`
+        if (version.kind === 'profileVariable') return `${data.category || ''}：${data.text || ''}`
+        if (version.kind === 'roleView') return `${data.about || ''}${data.awareness ? ` · 知晓：${data.awareness}` : ''}${data.attitude ? ` · 态度：${data.attitude}` : ''}`
+        if (version.kind === 'placeRule') return `${data.title || ''}：${data.text || ''}`
+        if (version.kind === 'item') return `${data.name || ''}${data.quantity ? ` × ${data.quantity}` : ''}`
+        return ''
+      }
+      const historyList = historyEntries.length
+        ? historyEntries.map(([id, record]) => {
+          const versions = allVersions(record).slice().reverse()
+          const latest = versions[0]
+          return h('div', { className: 'sbs-card', key: id },
+            h('div', { className: 'sbs-card-title' }, `${kindLabel(record.kind)} · ${historyTitle(latest)}`, h('span', { className: 'sbs-badge' }, record.activeRev == null ? '已删除' : '使用中')),
+            h('div', { className: 'sbs-muted' }, `记录 ${id} · 共 ${versions.length} 个版本`),
+            versions.map(version => h('div', { className: 'sbs-version', key: version.rev },
+              h('div', { className: 'sbs-muted' }, `v${version.rev} · ${kindLabel(version.kind)} · ${version.createdAt}${record.activeRev === version.rev ? ' · 当前版本' : ''}`),
+              h('div', { className: 'sbs-text' }, versionPreview(version)),
+              record.activeRev === version.rev || version.kind !== record.kind
+                ? null
+                : h('div', { className: 'sbs-actions' }, h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => restore(id, version.rev, record.activeRev) }, '恢复此版本')))))
+        })
+        : h('div', { className: 'sbs-empty' }, '没有历史记录。')
+
+      const tabs = [
+        ['entities', '实体'], ['facts', '事实与连接'], ['events', '事件'], ['history', '历史与回滚'], ['debug', '召回调试'],
+      ]
+
+      return h('div', { className: 'sbs-root sbs-panel' },
+        h('style', null, CSS),
+        h('div', { className: 'sbs-head' },
+          h('h2', null, '沙盒记忆'),
+          h('div', { className: 'sbs-toolbar' }, h('button', { type: 'button', className: 'sbs-btn', disabled: loading || busy, onClick: () => setRefreshToken(value => value + 1) }, '刷新'))),
+        h('div', { className: 'sbs-muted' }, '人工录入的实体、事实与连接、事件、人物档案和角色视角；初始世界作为共同根，之后的修改按当前剧情轮次增量保存，回退、重新生成和分叉时随当前线变化。'),
+        h('div', { className: 'sbs-muted' }, '使用 SillyTavern 兼容请求模式时，轮次注入不会生效；这不是插件错误。'),
+        error ? h('div', { className: 'sbs-error' }, error) : null,
+        notice ? h('div', { className: 'sbs-notice' }, notice) : null,
+        loading ? h('div', { className: 'sbs-empty' }, '读取中…') : null,
+        status && !status.ok
+          ? h('div', { className: 'sbs-card' },
+            h('div', { className: 'sbs-card-title' }, '当前宿主缺少接口，沙盒记忆暂不可用'),
+            h('div', { className: 'sbs-muted' }, `缺少：${(status.missing || []).join('、') || '未知'}。需要 DSH Tavern 的整局数据、按轮数据、历史读取和轮次注入接口；正文生成仍可继续。`))
+          : null,
+        status?.ok && !loading
+          ? h(React.Fragment, null,
+            h('div', { className: 'sbs-tabs' }, tabs.map(([id, label]) => tabButton(id, label))),
+            meta ? h('div', { className: 'sbs-muted' }, `当前世界 ${meta.bytes} 字节 · 初始世界 ${meta.rootBytes ?? meta.bytes} 字节 · 按轮增量 ${meta.turnCount ?? 0} 轮 / ${meta.incrementBytes ?? 0} 字节 · 第 ${meta.turn ?? '—'} 轮 · 正文版本 ${meta.textVersion ?? '—'} · 召回预算 ${meta.recallBudget} 字`) : null,
+            tab === 'entities' ? h('div', { className: 'sbs-panel' },
+              h('div', { className: 'sbs-toolbar' }, h('button', { type: 'button', className: 'sbs-btn sbs-btn-primary', disabled: busy, onClick: () => setEntityDraft({ ...EMPTY_ENTITY }) }, '新增实体')),
+              entityDraft ? h(EntityForm, { draft: entityDraft, setDraft: setEntityDraft, onSubmit: saveEntity, onCancel: () => setEntityDraft(null), busy }) : null,
+              entityList) : null,
+            tab === 'facts' ? h('div', { className: 'sbs-panel' },
+              h('div', { className: 'sbs-toolbar' }, h('button', { type: 'button', className: 'sbs-btn sbs-btn-primary', disabled: busy, onClick: () => setFactDraft({ ...EMPTY_FACT }) }, '新增事实／连接')),
+              factDraft ? h(FactForm, { draft: factDraft, setDraft: setFactDraft, entities: activeEntities, onSubmit: saveFact, onCancel: () => setFactDraft(null), busy }) : null,
+              factSection('base'), factSection('fact'), factSection('relation')) : null,
+            tab === 'events' ? h('div', { className: 'sbs-panel' },
+              h('div', { className: 'sbs-toolbar' }, h('button', { type: 'button', className: 'sbs-btn sbs-btn-primary', disabled: busy, onClick: () => setEventDraft({ ...EMPTY_EVENT }) }, '新增事件')),
+              eventDraft ? h(EventForm, { draft: eventDraft, setDraft: setEventDraft, entities: activeEntities, places, onSubmit: saveEvent, onCancel: () => setEventDraft(null), busy }) : null,
+              eventList) : null,
+            tab === 'history' ? h('div', { className: 'sbs-panel' },
+              h('div', { className: 'sbs-muted' }, `记录 ${historyEntries.length} 条 · 操作 ${operations.length} 条`),
+              historyList,
+              h('details', { className: 'sbs-details' },
+                h('summary', null, '操作历史'),
+                operations.length
+                  ? operations.map(operation => h('div', { className: 'sbs-muted', key: operation.seq }, `#${operation.seq} · ${operation.at} · ${actionLabel(operation.action)} · ${operation.targetId} · ${operation.fromRev == null ? '—' : `v${operation.fromRev}`} → ${operation.toRev == null ? '—' : `v${operation.toRev}`}`))
+                  : h('div', { className: 'sbs-empty' }, '暂无操作记录。'))) : null,
+            tab === 'debug' ? h('div', { className: 'sbs-panel' },
+              h('div', { className: 'sbs-actions' }, h('button', { type: 'button', className: 'sbs-btn', disabled: debugLoading, onClick: loadDebug }, debugLoading ? '读取中…' : '刷新最近一次召回')),
+              h('div', { className: 'sbs-muted' }, '这里只显示最近一次实际召回的记录；不写入整局数据，重启后可能为空。'),
+              debug ? h('pre', { className: 'sbs-pre' }, JSON.stringify(debug, null, 2)) : h('div', { className: 'sbs-empty' }, '本轮尚未召回，发一轮消息后再看。')) : null)
+          : null)
+    }
+
+    return {
+      name: PLUGIN,
+      inject: ['tavernUi'],
+      apply(ctx) {
+        const ui = ctx?.tavernUi
+        if (!ui || typeof ui.registerPanel !== 'function') return
+        const supported = Number(ui.apiVersion) >= 2 && typeof ui.callHost === 'function'
+        try {
+          ui.registerPanel({
+            id: 'sandbox-memory',
+            title: '沙盒记忆',
+            render: ({ gameId }) => supported
+              ? h(Panel, { ui, gameId })
+              : h('div', { className: 'sbs-root sbs-panel' },
+                h('style', null, CSS),
+                h('div', { className: 'sbs-card' },
+                  h('div', { className: 'sbs-card-title' }, '当前宿主缺少接口，沙盒记忆暂不可用'),
+                  h('div', { className: 'sbs-muted' }, '需要 DSH Tavern 的侧栏面板与宿主调用接口（tavernUi 第 2 版）；正文生成仍可继续。'))),
+          })
+        } catch (error) {
+          try { console.warn('[dsh-tavern-sandbox] 注册面板失败:', error?.message || error) } catch { /* ignore */ }
+        }
+      },
+    }
+  },
+})

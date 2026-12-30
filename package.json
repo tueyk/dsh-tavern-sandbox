@@ -1,0 +1,29 @@
+{
+  "name": "dsh-tavern-sandbox",
+  "displayName": "沙盒系统",
+  "version": "0.0.0-dev.0",
+  "private": true,
+  "type": "module",
+  "description": "DSH Tavern 沙盒系统：人工入口与召回（首版）",
+  "exports": {
+    ".": "./index.mjs",
+    "./client": "./client.js"
+  },
+  "files": [
+    "index.mjs",
+    "client.js",
+    "lib",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test --test-isolation=none"
+  },
+  "dsh": {
+    "client": {
+      "platform": "web",
+      "inject": [
+        "dsh-tavern-plugin"
+      ]
+    }
+  }
+}
