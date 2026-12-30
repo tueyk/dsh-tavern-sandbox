@@ -1373,6 +1373,10 @@ window.__ModuleLoader__.load({
             : h('div', { className: 'sbs-muted' }, '相关事件：暂无'))
       }
 
+      const wbActiveKey = wbActive.map(baseline => `${baseline.id}:${baseline.activeRev}`).join('|')
+      const wbActiveEntities = wbActive.flatMap(baseline => (Array.isArray(baseline.parsed?.entities) ? baseline.parsed.entities : []).map(item => ({ item, baseline })))
+      const wbActiveFacts = wbActive.flatMap(baseline => (Array.isArray(baseline.parsed?.facts) ? baseline.parsed.facts : []).map(item => ({ item, baseline })))
+      const wbActiveEvents = wbActive.flatMap(baseline => (Array.isArray(baseline.parsed?.events) ? baseline.parsed.events : []).map(item => ({ item, baseline })))
       const visibleEntities = activeEntities.filter(row => row.id !== entityDraft?.id)
       const renderEntity = row => {
           const open = expandedId === row.id
@@ -1391,11 +1395,15 @@ window.__ModuleLoader__.load({
               type === 'place' ? ruleSection(row) : null,
               relatedSection(row)) : null)
       }
+      const entityRows = [
+        ...visibleEntities.map(row => ({ kind: 'manual', row })),
+        ...wbActiveEntities.map(entry => ({ kind: 'worldbook', ...entry })),
+      ]
       const entityList = h(PagedList, {
-        items: visibleEntities,
-        renderItem: renderEntity,
-        resetKey: gameId,
-        emptyText: activeEntities.length ? '正在编辑实体，其他实体暂无。' : '还没有实体。先建人物、地点、关键物品或组织。',
+        items: entityRows,
+        renderItem: entry => entry.kind === 'manual' ? renderEntity(entry.row) : renderWbEntity(entry),
+        resetKey: `${gameId}:${wbActiveKey}`,
+        emptyText: wbActiveLoading ? '读取世界书内容中…' : (activeEntities.length ? '正在编辑实体，其他实体暂无。' : '还没有实体。先建人物、地点、关键物品或组织。'),
       })
 
       const renderFact = row => {
@@ -1412,13 +1420,26 @@ window.__ModuleLoader__.load({
             h('button', { type: 'button', className: 'sbs-btn sbs-btn-danger', disabled: busy, onClick: () => retire(row) }, '删除')))
       }
       const factSection = category => {
-        const rows = facts.filter(fact => {
+        const manualRows = facts.filter(fact => {
           const actual = fact.data?.category === 'relation' ? 'relation' : fact.data?.category === 'base' ? 'base' : 'fact'
           return actual === category && fact.id !== factDraft?.id
         })
+        const worldbookRows = wbActiveFacts.filter(({ item }) => {
+          const actual = item.category === 'relation' ? 'relation' : (item.category === 'base' ? 'base' : 'fact')
+          return actual === category
+        })
+        const rows = [
+          ...manualRows.map(row => ({ kind: 'manual', row })),
+          ...worldbookRows.map(entry => ({ kind: 'worldbook', ...entry })),
+        ]
         return h('div', { className: 'sbs-section', key: category },
           h('div', { className: 'sbs-section-title' }, `${FACT_LABEL[category]}（${rows.length}）`),
-          h(PagedList, { items: rows, renderItem: renderFact, resetKey: `${gameId}:${category}`, emptyText: '暂无' }))
+          h(PagedList, {
+            items: rows,
+            renderItem: entry => entry.kind === 'manual' ? renderFact(entry.row) : renderWbFact(entry),
+            resetKey: `${gameId}:${category}:${wbActiveKey}`,
+            emptyText: wbActiveLoading ? '读取世界书内容中…' : '暂无',
+          }))
       }
 
       const visibleEvents = events.filter(row => row.id !== eventDraft?.id)
@@ -1430,10 +1451,13 @@ window.__ModuleLoader__.load({
             h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => editEvent(row) }, '编辑'),
             h('button', { type: 'button', className: 'sbs-btn sbs-btn-danger', disabled: busy, onClick: () => retire(row) }, '删除')))
       const eventList = h(PagedList, {
-        items: visibleEvents,
-        renderItem: renderEvent,
-        resetKey: gameId,
-        emptyText: events.length ? '正在编辑事件，其他事件暂无。' : '还没有事件。',
+        items: [
+          ...visibleEvents.map(row => ({ kind: 'manual', row })),
+          ...wbActiveEvents.map(entry => ({ kind: 'worldbook', ...entry })),
+        ],
+        renderItem: entry => entry.kind === 'manual' ? renderEvent(entry.row) : renderWbEvent(entry),
+        resetKey: `${gameId}:${wbActiveKey}`,
+        emptyText: wbActiveLoading ? '读取世界书内容中…' : (events.length ? '正在编辑事件，其他事件暂无。' : '还没有事件。'),
       })
 
       const historyEntries = Object.entries(records)
@@ -1527,14 +1551,10 @@ window.__ModuleLoader__.load({
       const logEntries = Array.isArray(logs?.logs) ? logs.logs : []
       const visibleLogs = logLevel === 'all' ? logEntries : logEntries.filter(item => item.level === logLevel)
       const wbViewRules = Array.isArray(wbView?.version?.rules) ? wbView.version.rules : []
-      const wbActiveEntities = wbActive.flatMap(baseline => (Array.isArray(baseline.parsed?.entities) ? baseline.parsed.entities : []).map(item => ({ item, baseline })))
-      const wbActiveFacts = wbActive.flatMap(baseline => (Array.isArray(baseline.parsed?.facts) ? baseline.parsed.facts : []).map(item => ({ item, baseline })))
-      const wbActiveEvents = wbActive.flatMap(baseline => (Array.isArray(baseline.parsed?.events) ? baseline.parsed.events : []).map(item => ({ item, baseline })))
       const wbActiveRoleViews = wbActive.flatMap(baseline => (Array.isArray(baseline.parsed?.roleViews) ? baseline.parsed.roleViews : []).map(item => ({ item, baseline })))
       const wbActiveLatent = wbActive.flatMap(baseline => (Array.isArray(baseline.parsed?.latentSettings) ? baseline.parsed.latentSettings : []).map(item => ({ item, baseline })))
       const wbActivePreset = wbActive.flatMap(baseline => (Array.isArray(baseline.parsed?.presetNodes) ? baseline.parsed.presetNodes : []).map(item => ({ item, baseline })))
       const wbActiveRules = wbActive.flatMap(baseline => (Array.isArray(baseline.rules) ? baseline.rules : []).map(rule => ({ rule, baseline })))
-      const wbActiveKey = wbActive.map(baseline => `${baseline.id}:${baseline.activeRev}`).join('|')
       const wbListText = value => (Array.isArray(value) && value.length ? value.join('、') : '—')
       const wbParticipantText = participants => (Array.isArray(participants) ? participants : [])
         .map(participant => `${participant.entityRef || '—'}${participant.role ? `（${participant.role}）` : ''}`).join('、') || '—'
@@ -1635,18 +1655,15 @@ window.__ModuleLoader__.load({
             tab === 'entities' ? h('div', { className: 'sbs-panel' },
               h('div', { className: 'sbs-toolbar' }, h('button', { type: 'button', className: 'sbs-btn sbs-btn-primary', disabled: busy, onClick: () => setEntityDraft({ ...EMPTY_ENTITY }) }, '新增实体')),
               entityDraft ? h(EntityForm, { draft: entityDraft, setDraft: setEntityDraft, onSubmit: saveEntity, onCancel: () => setEntityDraft(null), busy }) : null,
-              entityList,
-              renderWorldbookSection('世界书实体', wbActiveEntities, renderWbEntity, '世界书里没有实体。')) : null,
+              entityList) : null,
             tab === 'facts' ? h('div', { className: 'sbs-panel' },
               h('div', { className: 'sbs-toolbar' }, h('button', { type: 'button', className: 'sbs-btn sbs-btn-primary', disabled: busy, onClick: () => setFactDraft({ ...EMPTY_FACT }) }, '新增事实／连接')),
               factDraft ? h(FactForm, { draft: factDraft, setDraft: setFactDraft, entities: activeEntities, onSubmit: saveFact, onCancel: () => setFactDraft(null), busy }) : null,
-              factSection('base'), factSection('fact'), factSection('relation'),
-              renderWorldbookSection('世界书事实与连接', wbActiveFacts, renderWbFact, '世界书里没有事实与连接。')) : null,
+              factSection('base'), factSection('fact'), factSection('relation')) : null,
             tab === 'events' ? h('div', { className: 'sbs-panel' },
               h('div', { className: 'sbs-toolbar' }, h('button', { type: 'button', className: 'sbs-btn sbs-btn-primary', disabled: busy, onClick: () => setEventDraft({ ...EMPTY_EVENT }) }, '新增事件')),
               eventDraft ? h(EventForm, { draft: eventDraft, setDraft: setEventDraft, entities: activeEntities, places, onSubmit: saveEvent, onCancel: () => setEventDraft(null), busy }) : null,
-              eventList,
-              renderWorldbookSection('世界书事件', wbActiveEvents, renderWbEvent, '世界书里没有事件。')) : null,
+              eventList) : null,
             tab === 'worldbookRules' ? h('div', { className: 'sbs-panel' },
               h('div', { className: 'sbs-muted' }, '已确认世界书基线中的规则与机制，只读显示；可在条目中注入下一轮。'),
               renderWorldbookSection('规则与机制', wbActiveRules, renderWbRule, '世界书里没有规则与机制。')) : null,
