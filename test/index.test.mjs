@@ -110,6 +110,9 @@ test('宿主入口注册处理器与轮次注入，不注册 promptSection', () 
     'dsh-tavern-sandbox/worldbook-inject-rule',
     'dsh-tavern-sandbox/worldbook-list',
     'dsh-tavern-sandbox/worldbook-parse',
+    'dsh-tavern-sandbox/worldbook-parse-result',
+    'dsh-tavern-sandbox/worldbook-parse-start',
+    'dsh-tavern-sandbox/worldbook-parse-status',
     'dsh-tavern-sandbox/worldbook-prepare',
     'dsh-tavern-sandbox/worldbook-read',
     'dsh-tavern-sandbox/worldbook-restore',
@@ -120,7 +123,9 @@ test('宿主入口注册处理器与轮次注入，不注册 promptSection', () 
   assert.equal(typeof memorySection.text, 'function')
   const ruleSections = sections.filter(section => section.name.startsWith('sandbox-worldbook-rules-'))
   assert.equal(ruleSections.length, 8)
-  assert.ok(ruleSections.every(section => section.position === 'last' && typeof section.text === 'function'))
+  assert.ok(ruleSections.every(section => section.position === 'last'
+    && section.writingReference === true
+    && typeof section.text === 'function'))
   assert.equal(promptSections.length, 0)
 })
 

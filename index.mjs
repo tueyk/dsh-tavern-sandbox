@@ -133,6 +133,9 @@ export function apply(ctx) {
   registerHandle('worldbook-direct', async args => service.worldbookDirect(args))
   registerHandle('worldbook-prepare', async args => service.worldbookPrepare(args))
   registerHandle('worldbook-parse', async args => service.worldbookParse(args))
+  registerHandle('worldbook-parse-start', async args => service.worldbookParseStart(args))
+  registerHandle('worldbook-parse-status', async args => service.worldbookParseStatus(args))
+  registerHandle('worldbook-parse-result', async args => service.worldbookParseResult(args))
   registerHandle('worldbook-commit', async args => service.worldbookCommit(args))
   registerHandle('worldbook-cancel', async args => service.worldbookCancel(args))
   registerHandle('worldbook-list', async args => service.worldbookList(args))
@@ -168,6 +171,7 @@ export function apply(ctx) {
         tavern.turnSection({
           name: `sandbox-worldbook-rules-${index}`,
           position: 'last',
+          writingReference: true,
           text: async args => service.takeRuleInjectionChunk(args),
         })
       } catch (error) {

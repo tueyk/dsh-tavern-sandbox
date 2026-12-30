@@ -27,6 +27,15 @@ import { createEmptyPluginData, fitPluginData, normalizePluginData } from '../li
 
 const AT = '2026-12-30T04:00:00.000Z'
 const clone = value => value == null ? value : JSON.parse(JSON.stringify(value))
+const waitFor = async (check, timeout = 5000) => {
+  const deadline = Date.now() + timeout
+  while (Date.now() < deadline) {
+    const value = await check()
+    if (value) return value
+    await new Promise(resolve => setTimeout(resolve, 5))
+  }
+  throw new Error('waitFor 超时')
+}
 
 function entry(source, ref, content, extra = {}) {
   return {
@@ -267,6 +276,7 @@ test('条目分类：整条规则、结构标记、混合 EJS 与普通设定分
     entry(EXTRA_SOURCE, 'entry:9', '<% const bond = 1 %>\n羁绊设定正文', { title: '世界/四传奇·羁绊' }),
     entry(EXTRA_SOURCE, 'entry:10', '<% const maze = 1 %>\n迷宫设定正文', { title: '体系/迷宫' }),
     entry(EXTRA_SOURCE, 'entry:11', '停用的规则', { title: '[停用规则]', enabled: false }),
+    entry(EXTRA_SOURCE, 'entry:12', '<指令>\n**以下开始**', { title: '非世界观标签' }),
   ])
   assert.equal(isRuleEntry(entries[0]), true)
   assert.equal(isRuleEntry(entries[1]), true)
@@ -281,6 +291,7 @@ test('条目分类：整条规则、结构标记、混合 EJS 与普通设定分
   assert.equal(isMixedEjsEntry(entries[9]), true)
   assert.equal(isMixedEjsEntry(entries[10]), false)
   assert.equal(isMixedEjsEntry(entries[5]), false)
+  assert.equal(isStructureMarkerEntry(entries[12]), false)
 
   const staticRules = rulesFromBookEntries(entries)
   assert.deepEqual(staticRules.map(rule => rule.id), [
@@ -294,7 +305,7 @@ test('条目分类：整条规则、结构标记、混合 EJS 与普通设定分
 
   const batches = batchEnabledEntries(entries)
   const batchedIds = batches.flat().map(item => item.id).sort()
-  assert.deepEqual(batchedIds, ['entry:10', 'entry:5', 'entry:7', 'entry:8', 'entry:9'])
+  assert.deepEqual(batchedIds, ['entry:10', 'entry:12', 'entry:5', 'entry:7', 'entry:8', 'entry:9'])
   const mixed = batches.flat().find(item => item.id === 'entry:8')
   assert.equal(mixed.runtime, true)
   assert.equal(batches.flat().some(item => item.id === 'entry:0' || item.id === 'entry:6'), false)
@@ -319,6 +330,8 @@ test('混合条目的运行规则与整条规则分开归一化，非混合来�
     entry(EXTRA_SOURCE, 'entry:0', '世界设定正文', { title: '世界' }),
     entry(EXTRA_SOURCE, 'entry:1', '规则全文', { title: '[战斗回合协议]' }),
     entry(EXTRA_SOURCE, 'entry:2', '<% const era = 1 %>\n纪元设定正文', { title: '纪元触发器' }),
+    entry(EXTRA_SOURCE, 'entry:3', '<% const old = 1 %>\n停用设定', { title: '纪元触发器', enabled: false }),
+    entry(EXTRA_SOURCE, 'entry:4', '<% const era2 = 1 %>\n纪元设定正文二', { title: '纪元触发器' }),
   ])
   const normalized = normalizeWorldbookProposal({
     entities: [],
@@ -326,12 +339,15 @@ test('混合条目的运行规则与整条规则分开归一化，非混合来�
       { title: '纪元切换', text: '条件满足时切换纪元。', trigger: '每年', sources: ['entry:2'] },
       { title: '错误来源', text: '这条不应成为规则。', sources: ['entry:0'] },
       { title: '重复', text: '相同规则。', sources: ['entry:2'] },
-      { title: '重复', text: '相同规则。', sources: ['entry:2'] },
+      { title: '重复', text: '相同规则。', sources: ['entry:4', 'entry:0'] },
+      { title: '停用来源', text: '不应成为规则。', sources: ['entry:3'] },
     ],
   }, entries)
   assert.equal(normalized.rules.length, 2)
   assert.equal(normalized.rules[0].title, '纪元切换')
+  assert.deepEqual(normalized.rules[1].sources, ['entry:2', 'entry:4'])
   assert.ok(normalized.report.unresolved.some(item => item.text === '错误来源' && /不是混合条目/.test(item.reason)))
+  assert.ok(normalized.report.unresolved.some(item => item.text === '停用来源' && /不是混合条目/.test(item.reason)))
   const rules = buildWorldbookRules(entries, normalized.rules)
   assert.deepEqual(rules.map(rule => rule.kind), ['entry', 'runtime', 'runtime'])
   assert.equal(rules[0].id, 'rule:entry:entry:1')
@@ -370,6 +386,33 @@ test('旧基线缺少 rules 时按条目分类补齐规则库', () => {
   const version = normalized.baselines['standalone:worldbooks/extra.json'].versions[0]
   assert.equal(version.rules.length, 1)
   assert.equal(version.rules[0].id, 'rule:entry:entry:0')
+})
+
+test('旧 v2 导出缺少 rules 时校验通过并按条目补齐规则库', () => {
+  const worldbooks = createEmptyWorldbooks()
+  const book = {
+    name: '旧导出书', source: EXTRA_SOURCE, revision: 'r1', globalEnabled: false,
+    entries: normalizeBookEntries([entry(EXTRA_SOURCE, 'entry:0', '规则正文', { title: '[战斗回合协议]' })]),
+  }
+  const { parsed, report } = normalizeWorldbookProposal({}, book.entries)
+  addWorldbookVersion(worldbooks, { source: EXTRA_SOURCE, name: '旧导出书', book, parsed, report, at: AT })
+  const key = 'standalone:worldbooks/extra.json'
+  delete worldbooks.baselines[key].versions[0].rules
+  const manual = clone(createEmptyStore().manual)
+  const doc = {
+    format: 'dsh-tavern-sandbox/memory-export',
+    formatVersion: 2,
+    dataSchema: SCHEMA,
+    exportedAt: AT,
+    manual,
+    worldbooks,
+    stats: { records: 0, versions: 0, operations: 0, worldbooks: 1, worldbookVersions: 1 },
+    checksum: checksumOf(SCHEMA, manual, worldbooks),
+  }
+  const valid = validateExportDocument(clone(doc))
+  assert.equal(valid.formatVersion, 2)
+  assert.equal(valid.worldbooks.baselines[key].versions[0].rules.length, 1)
+  assert.equal(valid.worldbooks.baselines[key].versions[0].rules[0].id, 'rule:entry:entry:0')
 })
 
 test('导出 v2 携带世界书基线且校验和覆盖基线；v1 导出仍可验证', () => {
@@ -656,6 +699,134 @@ test('服务：规则整条入基线，混合条目的运行规则可注入，�
   await service.worldbookInjectRule({ gameId: 'game-a', id: sourceKeyOf(source), ruleId: 'rule:runtime:1' })
   await service.forgetGame('game-a')
   assert.equal(service.takeRuleInjectionChunk({ gameId: 'game-a' }), '')
+})
+
+test('服务：后台解析返回进度，按批推进并可由只读状态查询，完成后才可取结果', async () => {
+  const setup = createWorldbookHost()
+  const originalRead = setup.host.readWorldbook
+  const entries = Array.from({ length: 21 }, (_, index) =>
+    entry(EXTRA_SOURCE, `entry:${index}`, `第 ${index} 条进度原文。`, { title: `第 ${index} 条` }))
+  setup.host.readWorldbook = async query => query.path === EXTRA_SOURCE.path
+    ? { source: EXTRA_SOURCE, name: '进度书', revision: 'r1', globalEnabled: false, entries }
+    : originalRead(query)
+  const releases = []
+  const entered = []
+  setup.llm.stream = async function* () {
+    entered.push(1)
+    await new Promise(resolve => { releases.push(resolve) })
+    yield { type: 'text-delta', text: '{"entities":[],"facts":[],"events":[],"roleViews":[],"latentSettings":[],"presetNodes":[]}' }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  }
+  const service = createMemoryService(setup.host, { getLlm: () => setup.llm })
+  const prepared = await service.worldbookPrepare({ gameId: 'game-a', source: EXTRA_SOURCE })
+  const started = await service.worldbookParseStart({ gameId: 'game-a', draftId: prepared.draftId })
+  assert.equal(started.status, 'running')
+  assert.equal(started.draftId, prepared.draftId)
+  assert.equal(started.batchesTotal, 2)
+  assert.equal(started.entriesTotal, 21)
+  const running = await waitFor(async () => {
+    const status = await service.worldbookParseStatus({ gameId: 'game-a', draftId: prepared.draftId })
+    return status.batchesTotal === 2 && entered.length === 1 && releases.length === 1 ? status : null
+  })
+  assert.equal(running.status, 'running')
+  assert.equal(running.batchesDone, 0)
+  assert.equal(running.entriesDone, 0)
+  const again = await service.worldbookParseStart({ gameId: 'game-a', draftId: prepared.draftId })
+  assert.equal(again.reused, true)
+  await assert.rejects(
+    () => service.worldbookCommit({ gameId: 'game-a', draftId: prepared.draftId, preview: { parsed: { entities: [] } } }),
+    error => error.code === 'PARSE_RUNNING',
+  )
+  releases[0]()
+  const one = await waitFor(async () => {
+    const status = await service.worldbookParseStatus({ gameId: 'game-a', draftId: prepared.draftId })
+    return status.batchesDone === 1 && entered.length === 2 && releases.length === 2 ? status : null
+  })
+  assert.equal(one.batchesDone, 1)
+  assert.equal(one.entriesDone, 20)
+  releases[1]()
+  const done = await waitFor(async () => {
+    const status = await service.worldbookParseStatus({ gameId: 'game-a', draftId: prepared.draftId })
+    return status.status === 'succeeded' ? status : null
+  })
+  assert.equal(done.batchesDone, 2)
+  assert.equal(done.entriesDone, 21)
+  assert.equal(done.hasResult, true)
+  assert.equal(setup.pluginData.value, null)
+  const result = await service.worldbookParseResult({ gameId: 'game-a', draftId: prepared.draftId })
+  assert.ok(Array.isArray(result.parsed.entities))
+})
+
+test('服务：后台解析失败记录状态与错误日志，重试成功后仍不提前写基线', async () => {
+  const setup = createWorldbookHost()
+  let fail = true
+  let calls = 0
+  const service = createMemoryService(setup.host, {
+    getLlm: () => setup.llm,
+    generateWorldbookProposal: async ({ batches }) => {
+      calls += 1
+      assert.ok(batches.length >= 1)
+      if (fail) throw Object.assign(new Error('模型停了'), { code: 'MODEL_CALL_FAILED' })
+      return { entities: [], facts: [] }
+    },
+  })
+  const prepared = await service.worldbookPrepare({ gameId: 'game-a', source: EXTRA_SOURCE })
+  await service.worldbookParseStart({ gameId: 'game-a', draftId: prepared.draftId })
+  const failed = await waitFor(async () => {
+    const status = await service.worldbookParseStatus({ gameId: 'game-a', draftId: prepared.draftId })
+    return status.status === 'failed' ? status : null
+  })
+  assert.match(failed.error, /模型停了/)
+  assert.equal(failed.errorCode, 'MODEL_CALL_FAILED')
+  assert.equal(failed.hasResult, false)
+  await assert.rejects(
+    () => service.worldbookParseResult({ gameId: 'game-a', draftId: prepared.draftId }),
+    error => error.code === 'NOT_FOUND',
+  )
+  const saved = JSON.parse(setup.pluginData.value)
+  assert.equal(saved.worldbooks.baselines['standalone:worldbooks/extra.json'], undefined)
+  assert.ok(saved.games['game-a'].logs.some(item => item.level === 'error' && /模型停了/.test(item.message)))
+  fail = false
+  const retried = await service.worldbookParseStart({ gameId: 'game-a', draftId: prepared.draftId })
+  assert.equal(retried.reused, false)
+  const done = await waitFor(async () => {
+    const status = await service.worldbookParseStatus({ gameId: 'game-a', draftId: prepared.draftId })
+    return status.status === 'succeeded' ? status : null
+  })
+  assert.equal(done.hasResult, true)
+  assert.equal(calls, 2)
+  const after = JSON.parse(setup.pluginData.value)
+  assert.equal(after.worldbooks.baselines['standalone:worldbooks/extra.json'], undefined)
+})
+
+test('服务：解析中取消会停止后续批次且不写基线', async () => {
+  const setup = createWorldbookHost()
+  const originalRead = setup.host.readWorldbook
+  const entries = Array.from({ length: 21 }, (_, index) =>
+    entry(EXTRA_SOURCE, `entry:${index}`, `第 ${index} 条取消原文。`, { title: `第 ${index} 条` }))
+  setup.host.readWorldbook = async query => query.path === EXTRA_SOURCE.path
+    ? { source: EXTRA_SOURCE, name: '取消书', revision: 'r1', globalEnabled: false, entries }
+    : originalRead(query)
+  const releases = []
+  const entered = []
+  setup.llm.stream = async function* () {
+    entered.push(1)
+    await new Promise(resolve => { releases.push(resolve) })
+    yield { type: 'text-delta', text: '{}' }
+  }
+  const service = createMemoryService(setup.host, { getLlm: () => setup.llm })
+  const prepared = await service.worldbookPrepare({ gameId: 'game-a', source: EXTRA_SOURCE })
+  await service.worldbookParseStart({ gameId: 'game-a', draftId: prepared.draftId })
+  await waitFor(async () => entered.length === 1 && releases.length === 1)
+  assert.equal((await service.worldbookCancel({ gameId: 'game-a', draftId: prepared.draftId })).cancelled, true)
+  releases[0]()
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.equal(entered.length, 1)
+  await assert.rejects(
+    () => service.worldbookParseStatus({ gameId: 'game-a', draftId: prepared.draftId }),
+    error => error.code === 'NOT_FOUND',
+  )
+  assert.equal(setup.pluginData.value, null)
 })
 
 test('服务：额外导入拒绝当前对局的内置与绑定世界书，其他来源仍可导入', async () => {

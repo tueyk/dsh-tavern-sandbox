@@ -41,6 +41,9 @@ test('浏览器入口加载并注册沙盒记忆面板，带兼容模式提示�
   assert.match(source, /普通物品/)
   assert.match(source, /升为关键物品/)
   assert.match(source, /\.sbs-root \{[^}]*overflow-y: auto/)
+  assert.match(source, /\[data-sidebar-right-panel="fullscreen"\]\[data-sidebar-right-open\]:has\(\.sbs-root\) \{[^}]*var\(--fk-s-base-bgSolid, Canvas\)/)
+  assert.match(source, /\[data-sidebar-right-panel="fullscreen"\]\[data-sidebar-right-open\] \.sbs-root \{[^}]*var\(--fk-s-base-bgSolid, Canvas\)/)
+  assert.match(source, /\.sbs-progress \{[^}]*height: 8px/)
   assert.match(source, /className: 'sbs-root sbs-panel'/)
   assert.match(source, /activeEntities\.filter\(row => row\.id !== entityDraft\?\.id\)/)
   for (const label of ['导入与备份', '日志', '导出当前对话的记忆', '导入并覆盖', '自动备份', '召回审计', '操作事件', '运行日志', '调试', '信息', '警告', '错误']) {
@@ -49,16 +52,28 @@ test('浏览器入口加载并注册沙盒记忆面板，带兼容模式提示�
   for (const route of ['export-memory', 'import-memory', 'list-backups', 'restore-backup', 'read-logs', 'report-error']) {
     assert.match(source, new RegExp(route))
   }
-  for (const label of ['世界书', '读取并解析', '解析导入', '确认导入', '世界书基线', '原条目', '解析预览', '回退到此版本', '规则/机制', '注入下一轮']) {
+  for (const label of ['世界书', '读取并解析', '解析导入', '确认导入', '世界书基线', '原条目', '解析预览', '回退到此版本', '规则/机制', '注入下一轮', '正在解析', '解析完成', '解析失败']) {
     assert.match(source, new RegExp(label))
   }
   for (const route of [
-    'worldbook-catalog', 'worldbook-direct', 'worldbook-prepare', 'worldbook-parse', 'worldbook-commit',
+    'worldbook-catalog', 'worldbook-direct', 'worldbook-prepare', 'worldbook-parse',
+    'worldbook-parse-start', 'worldbook-parse-status', 'worldbook-parse-result', 'worldbook-commit',
     'worldbook-cancel', 'worldbook-list', 'worldbook-read', 'worldbook-restore', 'worldbook-inject-rule',
   ]) {
     assert.match(source, new RegExp(route))
   }
   assert.match(source, /collectPagedText/)
+  // 解析进度轮询：运行中继续轮询，成功取结果后停止，失败给出具体错误并停止。
+  assert.match(source, /next\.status === 'running'/)
+  assert.match(source, /setTimeout\(poll, 600\)/)
+  assert.match(source, /next\.status === 'succeeded'/)
+  assert.match(source, /if \(timer\) clearTimeout\(timer\)/)
+  assert.match(source, /wbParseState\?\.status === 'failed'/)
+  assert.match(source, /解析失败：\$\{wbParseState\.error/)
+  assert.match(source, /role: 'progressbar'/)
+  // 解析期间不占全局 busy：刷新仍可用，只有草稿重入按钮按解析状态禁用。
+  assert.match(source, /disabled: loading \|\| busy, onClick: \(\) => setRefreshToken/)
+  assert.match(source, /disabled: busy \|\| wbParsing/)
 })
 
 test('宿主接口版本不足时仍注册面板并显示阻塞', () => {

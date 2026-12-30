@@ -171,6 +171,8 @@ window.__ModuleLoader__.load({
     const CSS = `
 .sbs-root { box-sizing: border-box; width: 100%; height: 100%; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; padding: 10px 12px 24px; }
 .sbs-root, .sbs-root * { box-sizing: border-box; }
+[data-sidebar-right-panel="fullscreen"][data-sidebar-right-open]:has(.sbs-root) { background: var(--fk-s-base-bgSolid, Canvas); }
+[data-sidebar-right-panel="fullscreen"][data-sidebar-right-open] .sbs-root { background: var(--fk-s-base-bgSolid, Canvas); }
 .sbs-panel { display: flex; flex-direction: column; gap: 12px; min-width: 0; color: var(--dsw-alias-label-primary, inherit); font-size: 13px; }
 .sbs-panel > * { flex-shrink: 0; }
 .sbs-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
@@ -199,6 +201,8 @@ window.__ModuleLoader__.load({
 .sbs-error { color: #c73a3a; white-space: pre-wrap; }
 .sbs-notice { color: #2e7d49; }
 .sbs-warning { color: #a35c00; font-size: 12px; }
+.sbs-progress { height: 8px; border-radius: 999px; overflow: hidden; background: color-mix(in srgb, currentColor 12%, transparent); }
+.sbs-progress-fill { height: 100%; border-radius: 999px; background: var(--dsw-alias-state-business-primary, #2f6fed); transition: width .2s ease; }
 .sbs-pre { white-space: pre-wrap; word-break: break-word; background: color-mix(in srgb, currentColor 5%, transparent); border-radius: 6px; padding: 8px; max-height: 360px; overflow: auto; }
 .sbs-details { border-top: 1px solid var(--dsw-alias-border-l2, color-mix(in srgb, currentColor 12%, transparent)); padding-top: 8px; }
 .sbs-details summary { cursor: pointer; font-weight: 600; }
@@ -414,6 +418,7 @@ window.__ModuleLoader__.load({
       const [wbPreview, setWbPreview] = React.useState(null)
       const [wbEditing, setWbEditing] = React.useState(null)
       const [wbView, setWbView] = React.useState(null)
+      const [wbParse, setWbParse] = React.useState(null)
       const busyRef = React.useRef(false)
 
       React.useEffect(() => {
@@ -439,13 +444,6 @@ window.__ModuleLoader__.load({
         setBackups([])
         setLogs(null)
         setLogLevel('all')
-        setWbDirect(null)
-        setWbCatalog(null)
-        setWbBaselines([])
-        setWbDraft(null)
-        setWbPreview(null)
-        setWbEditing(null)
-        setWbView(null)
         ;(async () => {
           try {
             const nextStatus = await call(ui, 'status', {})
@@ -464,6 +462,17 @@ window.__ModuleLoader__.load({
         })()
         return () => { alive = false }
       }, [gameId, ui, refreshToken])
+
+      React.useEffect(() => {
+        setWbDirect(null)
+        setWbCatalog(null)
+        setWbBaselines([])
+        setWbDraft(null)
+        setWbPreview(null)
+        setWbEditing(null)
+        setWbView(null)
+        setWbParse(null)
+      }, [gameId, ui])
 
       const runWrite = async (path, args, message) => {
         if (busyRef.current) return null
@@ -676,24 +685,45 @@ window.__ModuleLoader__.load({
 
       const worldbookCountsText = counts => `实体 ${counts?.entities ?? 0} · 事实 ${counts?.facts ?? 0}（关系 ${counts?.relations ?? 0}） · 事件 ${counts?.events ?? 0} · 角色视角 ${counts?.roleViews ?? 0} · 条件设定 ${counts?.latentSettings ?? 0} · 预设节点 ${counts?.presetNodes ?? 0}`
 
+      const requestWorldbookParse = async draft => {
+        const started = await call(ui, 'worldbook-parse-start', { gameId, draftId: draft.draftId })
+        if (!started || started.draftId !== draft.draftId) throw clientError('worldbook-parse', '宿主未返回世界书解析起点')
+        return started
+      }
+
       const startWorldbookImport = async (book, direct) => {
-        if (busyRef.current) return
+        const parseRunning = wbParse?.status === 'running' && wbDraft && wbParse.draftId === wbDraft.draftId
+        if (busyRef.current || parseRunning) return
         busyRef.current = true
         setBusy(true)
         setError('')
         setNotice('')
+        let prepared = null
         try {
-          const prepared = await callLarge(ui, 'worldbook-prepare', { gameId, source: book.source, direct: Boolean(direct) }, gameId)
+          prepared = await callLarge(ui, 'worldbook-prepare', { gameId, source: book.source, direct: Boolean(direct) }, gameId)
+          const started = await requestWorldbookParse(prepared)
           setWbDraft(prepared)
           setWbPreview(null)
           setWbEditing(null)
           setWbView(null)
+          setWbParse(started)
           setNotice(`已读取《${prepared.name || book.name}》，正在解析…`)
-          const parsed = await callLarge(ui, 'worldbook-parse', { gameId, draftId: prepared.draftId }, gameId)
-          setWbPreview(parsed)
-          setNotice(`已解析《${prepared.name || book.name}》：${worldbookCountsText(parsed.report?.counts)}。请检查预览后点“确认导入”。`)
         } catch (failure) {
-          setError(errorText(failure))
+          const message = errorText(failure)
+          if (prepared) {
+            setWbDraft(prepared)
+            setWbPreview(null)
+            setWbEditing(null)
+            setWbView(null)
+            setWbParse({
+              draftId: prepared.draftId, status: 'failed',
+              batchesDone: 0, batchesTotal: 0, entriesDone: 0, entriesTotal: 0,
+              error: message, errorCode: '',
+            })
+            setNotice('')
+          } else {
+            setError(message)
+          }
         } finally {
           busyRef.current = false
           setBusy(false)
@@ -702,16 +732,22 @@ window.__ModuleLoader__.load({
 
       const parseWorldbookDraft = async () => {
         if (busyRef.current || !wbDraft) return
+        if (wbParse?.status === 'running' && wbParse.draftId === wbDraft.draftId) return
         busyRef.current = true
         setBusy(true)
         setError('')
         setNotice('')
         try {
-          const parsed = await callLarge(ui, 'worldbook-parse', { gameId, draftId: wbDraft.draftId }, gameId)
-          setWbPreview(parsed)
-          setNotice(`已解析《${wbDraft.name || '世界书'}》：${worldbookCountsText(parsed.report?.counts)}。请检查预览后点“确认导入”。`)
+          const started = await requestWorldbookParse(wbDraft)
+          setWbParse(started)
+          setNotice(`正在解析《${wbDraft.name || '世界书'}》…`)
         } catch (failure) {
-          setError(errorText(failure))
+          const message = errorText(failure)
+          setWbParse({
+            draftId: wbDraft.draftId, status: 'failed',
+            batchesDone: 0, batchesTotal: 0, entriesDone: 0, entriesTotal: 0,
+            error: message, errorCode: '',
+          })
         } finally {
           busyRef.current = false
           setBusy(false)
@@ -720,15 +756,17 @@ window.__ModuleLoader__.load({
 
       const cancelWorldbookDraft = async () => {
         if (busyRef.current || !wbDraft) return
+        const draftId = wbDraft.draftId
         busyRef.current = true
         setBusy(true)
         setError('')
-        try {
-          await call(ui, 'worldbook-cancel', { gameId, draftId: wbDraft.draftId })
-        } catch { /* ignore */ }
         setWbDraft(null)
         setWbPreview(null)
         setWbEditing(null)
+        setWbParse(null)
+        try {
+          await call(ui, 'worldbook-cancel', { gameId, draftId })
+        } catch { /* ignore */ }
         setNotice('已取消世界书导入草稿')
         busyRef.current = false
         setBusy(false)
@@ -736,6 +774,7 @@ window.__ModuleLoader__.load({
 
       const commitWorldbook = async () => {
         if (busyRef.current || !wbDraft || !wbPreview) return
+        if (wbParse?.status === 'running' && wbParse.draftId === wbDraft.draftId) return
         busyRef.current = true
         setBusy(true)
         setError('')
@@ -750,6 +789,7 @@ window.__ModuleLoader__.load({
           setWbDraft(null)
           setWbPreview(null)
           setWbEditing(null)
+          setWbParse(null)
           await loadWorldbookBaselines()
         } catch (failure) {
           setError(errorText(failure))
@@ -887,6 +927,49 @@ window.__ModuleLoader__.load({
         }
         if (tab === 'logs') loadLogs()
       }, [tab, gameId, status?.ok])
+
+      React.useEffect(() => {
+        const draftId = wbDraft?.draftId
+        const parse = wbParse
+        if (!draftId || !parse || parse.draftId !== draftId || parse.status !== 'running') return undefined
+        let alive = true
+        let timer = null
+        const poll = async () => {
+          try {
+            const next = await call(ui, 'worldbook-parse-status', { gameId, draftId })
+            if (!alive || !next || next.draftId !== draftId) return
+            if (next.status === 'running') {
+              setWbParse(next)
+              timer = setTimeout(poll, 600)
+              return
+            }
+            if (next.status === 'succeeded') {
+              const parsed = await callLarge(ui, 'worldbook-parse-result', { gameId, draftId }, gameId)
+              if (!alive) return
+              setWbParse(next)
+              setWbPreview(parsed)
+              setNotice(`已解析《${wbDraft?.name || '世界书'}》：${worldbookCountsText(parsed.report?.counts)}，规则/机制 ${(parsed.rules || []).length}。请检查预览后点“确认导入”。`)
+              return
+            }
+            setWbParse(next)
+            setNotice('')
+            setError('')
+            return
+          } catch (failure) {
+            if (!alive) return
+            const message = errorText(failure)
+            setWbParse(current => current && current.draftId === draftId
+              ? { ...current, status: 'failed', error: message }
+              : current)
+            setError(`读取世界书解析进度失败：${message}`)
+          }
+        }
+        timer = setTimeout(poll, 250)
+        return () => {
+          alive = false
+          if (timer) clearTimeout(timer)
+        }
+      }, [gameId, ui, wbDraft?.draftId, wbParse?.draftId, wbParse?.status])
 
       const records = store?.manual?.records || {}
       const allVersions = record => Array.isArray(record?.versions)
@@ -1290,6 +1373,11 @@ window.__ModuleLoader__.load({
       const logEntries = Array.isArray(logs?.logs) ? logs.logs : []
       const visibleLogs = logLevel === 'all' ? logEntries : logEntries.filter(item => item.level === logLevel)
       const wbViewRules = Array.isArray(wbView?.version?.rules) ? wbView.version.rules : []
+      const wbParseState = wbDraft && wbParse && wbParse.draftId === wbDraft.draftId ? wbParse : null
+      const wbParsing = wbParseState?.status === 'running'
+      const wbParsePercent = wbParseState && wbParseState.batchesTotal > 0
+        ? Math.min(100, Math.max(0, Math.round((wbParseState.batchesDone / wbParseState.batchesTotal) * 100)))
+        : (wbParseState?.status === 'succeeded' ? 100 : 0)
 
       return h('div', { className: 'sbs-root sbs-panel' },
         h('style', null, CSS),
@@ -1380,7 +1468,7 @@ window.__ModuleLoader__.load({
                       h('div', null, `${book.name} · ${book.kind} · ${book.entryCount} 条（启用 ${book.enabledCount}）${book.fromSnapshot ? ' · 开局快照' : ''}`),
                       h('div', { className: 'sbs-muted' }, `来源：${book.sourceKey}`),
                       h('div', { className: 'sbs-actions' },
-                        h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => startWorldbookImport(book, true) }, '读取并解析'))))
+                        h('button', { type: 'button', className: 'sbs-btn', disabled: busy || wbParsing, onClick: () => startWorldbookImport(book, true) }, '读取并解析'))))
                     : h('div', { className: 'sbs-empty' }, '当前对局没有可读取的世界书。')),
                 h('div', { className: 'sbs-actions' },
                   h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: loadWorldbookSources }, '刷新可导入世界书'))),
@@ -1395,15 +1483,26 @@ window.__ModuleLoader__.load({
                       h('div', null, `${row.name} · ${row.kind === 'standalone' ? '独立世界书' : `人物卡内置（${row.cardName || '—'}）`} · ${row.entryCount} 条（启用 ${row.enabledCount}）`),
                       h('div', { className: 'sbs-muted' }, `来源：${row.sourceKey}`),
                       h('div', { className: 'sbs-actions' },
-                        h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => startWorldbookImport(row, false) }, '解析导入'))))
+                        h('button', { type: 'button', className: 'sbs-btn', disabled: busy || wbParsing, onClick: () => startWorldbookImport(row, false) }, '解析导入'))))
                     : h('div', { className: 'sbs-empty' }, '没有其他可导入的世界书。'))),
               wbDraft ? h('div', { className: 'sbs-card' },
                 h('div', { className: 'sbs-card-title' }, `世界书草稿：${wbDraft.name || wbDraft.book?.name || '—'}（${wbDraft.sourceKey}）`),
                 h('div', { className: 'sbs-muted' }, `${wbDraft.book?.entries?.length ?? 0} 条原条目，启用 ${(wbDraft.book?.entries || []).filter(entry => entry.enabled !== false).length} 条${wbDraft.fromSnapshot ? ' · 取当前对局人物卡快照' : ''}`),
-                wbPreview ? null : h('div', { className: 'sbs-warning' }, '尚无解析结果。可重试解析；解析失败不改任何已保存基线。'),
+                wbParseState && (wbParsing || wbParseState.status === 'succeeded')
+                  ? h('div', null,
+                    h('div', { className: 'sbs-muted' }, wbParsing
+                      ? `正在解析… 已完成 ${wbParseState.batchesDone}/${wbParseState.batchesTotal} 批 · 已处理 ${wbParseState.entriesDone}/${wbParseState.entriesTotal} 条（${wbParsePercent}%）`
+                      : `解析完成：${wbParseState.batchesDone}/${wbParseState.batchesTotal} 批 · ${wbParseState.entriesDone}/${wbParseState.entriesTotal} 条`),
+                    h('div', { className: 'sbs-progress', role: 'progressbar', 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': wbParsePercent },
+                      h('div', { className: 'sbs-progress-fill', style: { width: `${wbParsePercent}%` } })))
+                  : null,
+                wbPreview || wbParsing ? null
+                  : wbParseState?.status === 'failed'
+                    ? h('div', { className: 'sbs-warning' }, `解析失败：${wbParseState.error || '未知错误'}。未改动已保存基线；可点“重新解析”重试。`)
+                    : h('div', { className: 'sbs-warning' }, '尚无解析结果。可重试解析；解析失败不改任何已保存基线。'),
                 h('div', { className: 'sbs-actions' },
-                  wbPreview ? null : h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: parseWorldbookDraft }, '重新解析'),
-                  wbPreview ? h('button', { type: 'button', className: 'sbs-btn sbs-btn-primary', disabled: busy, onClick: commitWorldbook }, '确认导入') : null,
+                  wbPreview ? null : h('button', { type: 'button', className: 'sbs-btn', disabled: busy || wbParsing, onClick: parseWorldbookDraft }, wbParsing ? '解析中…' : '重新解析'),
+                  wbPreview ? h('button', { type: 'button', className: 'sbs-btn sbs-btn-primary', disabled: busy || wbParsing, onClick: commitWorldbook }, '确认导入') : null,
                   h('button', { type: 'button', className: 'sbs-btn sbs-btn-danger', disabled: busy, onClick: cancelWorldbookDraft }, '取消导入')),
                 h('details', { className: 'sbs-details' },
                   h('summary', null, `原条目（${wbDraft.book?.entries?.length ?? 0}）`),
