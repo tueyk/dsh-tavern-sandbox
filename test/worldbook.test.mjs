@@ -205,6 +205,26 @@ test('角色视角只按共享命题标题建立连接，正文相同不误连�
   assert.ok(report.uncertain.some(item => item.kind === 'roleView' && /正文内容/.test(item.title)))
 })
 
+test('模型返回的未知顶层字段记入未解析报告，不静默丢弃', () => {
+  const entries = normalizeBookEntries([entry(EXTRA_SOURCE, 'entry:0', '原文')])
+  const { parsed, report } = normalizeWorldbookProposal({
+    entities: [{ entityType: 'person', name: '甲', sources: ['entry:0'] }],
+    outline: [
+      { title: '第一幕', text: '开头', sources: ['entry:0'] },
+      { title: '第二幕', text: '结尾', sources: ['entry:0'] },
+    ],
+    authorNote: '作者备注',
+    emptyExtra: [],
+  }, entries)
+  assert.equal(parsed.entities.length, 1)
+  const outlineItems = report.unresolved.filter(item => /outline/.test(item.reason))
+  assert.ok(outlineItems.some(item => item.text === '开头' && item.sources.includes('entry:0')))
+  assert.ok(outlineItems.some(item => item.text === '结尾'))
+  assert.ok(report.unresolved.some(item => /authorNote/.test(item.reason) && item.text === '作者备注'))
+  assert.equal(report.unresolved.some(item => /emptyExtra/.test(item.reason)), false)
+  assert.equal(report.unresolved.some(item => /未识别字段：(entities|facts|events|roleViews|latentSettings|presetNodes|unresolved|uncertain)/.test(item.reason)), false)
+})
+
 test('分批只送启用条目，并合并为同一批模型输出', () => {
   const entries = normalizeBookEntries([
     entry(EXTRA_SOURCE, 'entry:0', '启用一'),
@@ -457,6 +477,31 @@ test('服务：准备不落库、解析不改基线，确认后才追加版本�
   const afterRestore = JSON.parse(pluginData.value).worldbooks.baselines['standalone:worldbooks/extra.json']
   assert.equal(afterRestore.activeRev, 1)
   assert.equal(afterRestore.versions.length, 2)
+})
+
+test('服务：额外导入拒绝当前对局的内置与绑定世界书，其他来源仍可导入', async () => {
+  const { host, pluginData } = createWorldbookHost()
+  const service = createMemoryService(host)
+  for (const source of [
+    { kind: 'card', cardPath: 'cards/hero.png' },
+    { kind: 'standalone', path: BOUND_SOURCE.path },
+  ]) {
+    await assert.rejects(
+      () => service.worldbookPrepare({ gameId: 'game-a', source }),
+      error => error.code === 'INVALID_ARGUMENT' && /当前对局/.test(error.message),
+    )
+  }
+  const other = await service.worldbookPrepare({
+    gameId: 'game-a', source: { kind: 'card', cardPath: 'cards/other.png' },
+  })
+  assert.equal(other.name, '其他卡书')
+  await service.worldbookCancel({ gameId: 'game-a', draftId: other.draftId })
+  const extra = await service.worldbookPrepare({
+    gameId: 'game-a', source: { kind: 'standalone', path: EXTRA_SOURCE.path },
+  })
+  assert.equal(extra.name, '额外书')
+  await service.worldbookCancel({ gameId: 'game-a', draftId: extra.draftId })
+  assert.equal(pluginData.value, null)
 })
 
 test('服务：直读内置书取快照原文、额外导入其他卡书、缺模型时解析失败不落库', async () => {
