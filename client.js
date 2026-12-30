@@ -559,7 +559,7 @@ window.__ModuleLoader__.load({
         : h('div', { className: 'sbs-empty' }, '暂无')
 
       const profileSection = row => {
-        const rows = profiles.filter(item => (item.data.ownerId || item.data.entityId) === row.id)
+        const rows = profiles.filter(item => (item.data.ownerId || item.data.entityId) === row.id && item.id !== profileDraft?.id)
         return h('div', { className: 'sbs-section', key: `${row.id}-profiles` },
           h('div', { className: 'sbs-section-head' },
             h('div', { className: 'sbs-section-title' }, `人物档案（${rows.length}）`),
@@ -573,7 +573,7 @@ window.__ModuleLoader__.load({
       }
 
       const viewSection = row => {
-        const rows = views.filter(item => item.data.ownerId === row.id)
+        const rows = views.filter(item => item.data.ownerId === row.id && item.id !== viewDraft?.id)
         return h('div', { className: 'sbs-section', key: `${row.id}-views` },
           h('div', { className: 'sbs-section-head' },
             h('div', { className: 'sbs-section-title' }, `角色视角（${rows.length}）`),
@@ -589,7 +589,7 @@ window.__ModuleLoader__.load({
       }
 
       const itemSection = row => {
-        const rows = items.filter(item => item.data.ownerId === row.id)
+        const rows = items.filter(item => item.data.ownerId === row.id && item.id !== itemDraft?.id)
         return h('div', { className: 'sbs-section', key: `${row.id}-items` },
           h('div', { className: 'sbs-section-head' },
             h('div', { className: 'sbs-section-title' }, `普通物品（${rows.length}）`),
@@ -605,7 +605,7 @@ window.__ModuleLoader__.load({
       }
 
       const ruleSection = row => {
-        const rows = rules.filter(item => item.data.ownerId === row.id)
+        const rows = rules.filter(item => item.data.ownerId === row.id && item.id !== ruleDraft?.id)
         return h('div', { className: 'sbs-section', key: `${row.id}-rules` },
           h('div', { className: 'sbs-section-head' },
             h('div', { className: 'sbs-section-title' }, `地点规则（${rows.length}）`),
@@ -635,8 +635,9 @@ window.__ModuleLoader__.load({
             : h('div', { className: 'sbs-muted' }, '相关事件：暂无'))
       }
 
-      const entityList = activeEntities.length
-        ? activeEntities.map(row => {
+      const visibleEntities = activeEntities.filter(row => row.id !== entityDraft?.id)
+      const entityList = visibleEntities.length
+        ? visibleEntities.map(row => {
           const open = expandedId === row.id
           const type = row.data.entityType
           return h('div', { className: 'sbs-card', key: row.id },
@@ -653,7 +654,7 @@ window.__ModuleLoader__.load({
               type === 'place' ? ruleSection(row) : null,
               relatedSection(row)) : null)
         })
-        : h('div', { className: 'sbs-empty' }, '还没有实体。先建人物、地点、关键物品或组织。')
+        : h('div', { className: 'sbs-empty' }, activeEntities.length ? '正在编辑实体，其他实体暂无。' : '还没有实体。先建人物、地点、关键物品或组织。')
 
       const renderFact = row => {
         const category = row.data.category === 'relation' ? 'relation' : row.data.category === 'base' ? 'base' : 'fact'
@@ -671,22 +672,23 @@ window.__ModuleLoader__.load({
       const factSection = category => {
         const rows = facts.filter(fact => {
           const actual = fact.data?.category === 'relation' ? 'relation' : fact.data?.category === 'base' ? 'base' : 'fact'
-          return actual === category
+          return actual === category && fact.id !== factDraft?.id
         })
         return h('div', { className: 'sbs-section', key: category },
           h('div', { className: 'sbs-section-title' }, `${FACT_LABEL[category]}（${rows.length}）`),
           rows.length ? rows.map(renderFact) : h('div', { className: 'sbs-empty' }, '暂无'))
       }
 
-      const eventList = events.length
-        ? events.map(row => h('div', { className: 'sbs-card', key: row.id },
+      const visibleEvents = events.filter(row => row.id !== eventDraft?.id)
+      const eventList = visibleEvents.length
+        ? visibleEvents.map(row => h('div', { className: 'sbs-card', key: row.id },
           h('div', { className: 'sbs-card-title' }, row.data.title),
           h('div', { className: 'sbs-text' }, row.data.text),
           h('div', { className: 'sbs-muted' }, `${row.data.occurredAt ? `时间：${row.data.occurredAt} · ` : ''}${row.data.placeId ? `地点：${entityName(row.data.placeId)} · ` : ''}参与：${participantText(row.data.participants) || '无'}${row.data.result ? ` · 结果：${row.data.result}` : ''}${row.data.note ? ` · 备注：${row.data.note}` : ''} · 来源：人工录入／场外设定`),
           h('div', { className: 'sbs-actions' },
             h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => editEvent(row) }, '编辑'),
             h('button', { type: 'button', className: 'sbs-btn sbs-btn-danger', disabled: busy, onClick: () => retire(row) }, '删除'))))
-        : h('div', { className: 'sbs-empty' }, '还没有事件。')
+        : h('div', { className: 'sbs-empty' }, events.length ? '正在编辑事件，其他事件暂无。' : '还没有事件。')
 
       const historyEntries = Object.entries(records)
         .filter(([, record]) => record && typeof record === 'object')
