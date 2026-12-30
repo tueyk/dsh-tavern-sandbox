@@ -23,14 +23,14 @@ window.__ModuleLoader__.load({
     const DRAFT_CHUNK_CHARS = 32 * 1024
 
     const call = (ui, path, args) => ui.callHost(`${PLUGIN}/${path}`, args)
-    const readStore = async (ui, gameId) => {
-      const first = await call(ui, 'read', { gameId })
-      if (first?.store) return first
-      if (typeof first?.pageToken !== 'string' || !first.pageToken) throw new Error('宿主返回的读取结果无效')
+    const collectPagedText = async (ui, gameId, first) => {
+      if (typeof first?.pageToken !== 'string' || !first.pageToken) throw new Error('宿主返回的分页结果无效')
+      const total = Number(first.length)
+      if (!Number.isFinite(total) || total < 0) throw new Error('宿主返回的分页长度无效')
       const chunks = []
       let offset = 0
       try {
-        while (offset < first.length) {
+        while (offset < total) {
           const part = await call(ui, 'read-chunk', { gameId, pageToken: first.pageToken, offset })
           if (typeof part?.chunk !== 'string' || !part.chunk.length) throw new Error('读取分页数据不完整')
           chunks.push(part.chunk)
@@ -39,13 +39,34 @@ window.__ModuleLoader__.load({
       } finally {
         try { await call(ui, 'read-end', { gameId, pageToken: first.pageToken }) } catch { /* ignore */ }
       }
+      return chunks.join('')
+    }
+    const readStore = async (ui, gameId) => {
+      const first = await call(ui, 'read', { gameId })
+      if (first?.store) return first
+      const text = await collectPagedText(ui, gameId, first)
       let store
       try {
-        store = JSON.parse(chunks.join(''))
+        store = JSON.parse(text)
       } catch {
         throw new Error('读取分页数据无法解析')
       }
       return { store, meta: first.meta }
+    }
+    const exportMemoryText = async (ui, gameId) => {
+      const first = await call(ui, 'export-memory', { gameId })
+      if (typeof first?.text === 'string') return first
+      return { text: await collectPagedText(ui, gameId, first), meta: first.meta }
+    }
+    const readLogsData = async (ui, gameId) => {
+      const first = await call(ui, 'read-logs', { gameId })
+      if (first?.logs) return first.logs
+      const text = await collectPagedText(ui, gameId, first)
+      try {
+        return JSON.parse(text)
+      } catch {
+        throw new Error('日志数据无法解析')
+      }
     }
     const callWrite = async (ui, path, args) => {
       if (JSON.stringify(args).length <= CALL_ARGS_GUARD) return call(ui, path, args)
@@ -72,6 +93,34 @@ window.__ModuleLoader__.load({
       profileVariable: '人物档案', placeRule: '地点规则', item: '普通物品',
     }[kind] || String(kind || ''))
     const actionLabel = action => ({ add: '新增', edit: '修改', retire: '删除', restore: '恢复', convert: '转为关键物品' }[action] || action)
+    const eventActionLabel = action => ({ export: '导出', import: '导入', restore: '恢复备份', backup: '自动备份' }[action] || String(action || ''))
+    const downloadText = (filename, text) => {
+      if (typeof window === 'undefined' || typeof window.document === 'undefined') return false
+      if (typeof window.Blob !== 'function' || !window.URL || typeof window.URL.createObjectURL !== 'function') return false
+      try {
+        const url = window.URL.createObjectURL(new window.Blob([text], { type: 'application/json' }))
+        const anchor = window.document.createElement('a')
+        anchor.href = url
+        anchor.download = filename
+        anchor.style.display = 'none'
+        window.document.body.appendChild(anchor)
+        anchor.click()
+        anchor.remove()
+        setTimeout(() => { try { window.URL.revokeObjectURL(url) } catch { /* ignore */ } }, 1000)
+        return true
+      } catch {
+        return false
+      }
+    }
+    const copyText = async text => {
+      try {
+        if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          await navigator.clipboard.writeText(text)
+          return true
+        }
+      } catch { /* ignore */ }
+      return false
+    }
 
     const CSS = `
 .sbs-root { box-sizing: border-box; width: 100%; height: 100%; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; padding: 10px 12px 24px; }
@@ -298,6 +347,13 @@ window.__ModuleLoader__.load({
       const [itemDraft, setItemDraft] = React.useState(null)
       const [debug, setDebug] = React.useState(null)
       const [debugLoading, setDebugLoading] = React.useState(false)
+      const [exportText, setExportText] = React.useState('')
+      const [exportMeta, setExportMeta] = React.useState(null)
+      const [importText, setImportText] = React.useState('')
+      const [backups, setBackups] = React.useState([])
+      const [backupsLoading, setBackupsLoading] = React.useState(false)
+      const [logs, setLogs] = React.useState(null)
+      const [logsLoading, setLogsLoading] = React.useState(false)
       const busyRef = React.useRef(false)
 
       React.useEffect(() => {
@@ -317,6 +373,11 @@ window.__ModuleLoader__.load({
         setRuleDraft(null)
         setItemDraft(null)
         setDebug(null)
+        setExportText('')
+        setExportMeta(null)
+        setImportText('')
+        setBackups([])
+        setLogs(null)
         ;(async () => {
           try {
             const nextStatus = await call(ui, 'status', {})
@@ -375,8 +436,150 @@ window.__ModuleLoader__.load({
         }
       }
 
+      const loadBackups = async () => {
+        setBackupsLoading(true)
+        try {
+          const result = await call(ui, 'list-backups', { gameId })
+          setBackups(Array.isArray(result?.backups) ? result.backups : [])
+        } catch (failure) {
+          setError(errorText(failure))
+        } finally {
+          setBackupsLoading(false)
+        }
+      }
+
+      const loadLogs = async () => {
+        setLogsLoading(true)
+        try {
+          const result = await readLogsData(ui, gameId)
+          setLogs(result && typeof result === 'object' ? result : { recalls: [], events: [], errors: [] })
+        } catch (failure) {
+          setError(errorText(failure))
+        } finally {
+          setLogsLoading(false)
+        }
+      }
+
+      const refreshMemory = async () => {
+        try {
+          const fresh = await readStore(ui, gameId)
+          if (fresh?.store) setStore(fresh.store)
+          if (fresh?.meta) setMeta(fresh.meta)
+        } catch (failure) {
+          setError(`操作已成功，但刷新读取失败：${errorText(failure)}`)
+        }
+      }
+
+      const doExport = async () => {
+        if (busyRef.current) return
+        busyRef.current = true
+        setBusy(true)
+        setError('')
+        setNotice('')
+        try {
+          const result = await exportMemoryText(ui, gameId)
+          setExportText(result.text || '')
+          setExportMeta(result.meta || null)
+          setNotice('导出内容已生成；可下载文件或复制文本')
+        } catch (failure) {
+          setError(errorText(failure))
+        } finally {
+          busyRef.current = false
+          setBusy(false)
+        }
+      }
+
+      const downloadExport = () => {
+        if (!exportText) return
+        const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+        const ok = downloadText(`sandbox-memory-${stamp}.json`, exportText)
+        setNotice(ok ? '已开始下载导出文件' : '当前环境不能直接下载，请复制文本框内容')
+      }
+
+      const copyExport = async () => {
+        if (!exportText) return
+        const ok = await copyText(exportText)
+        setNotice(ok ? '已复制导出文本' : '复制失败，请在文本框中手动全选复制')
+      }
+
+      const pickImportFile = async event => {
+        const input = event?.target
+        const file = input?.files && input.files[0]
+        if (!file) return
+        try {
+          const text = typeof file.text === 'function'
+            ? await file.text()
+            : await new Promise((resolve, reject) => {
+              const reader = new window.FileReader()
+              reader.onload = () => resolve(String(reader.result || ''))
+              reader.onerror = () => reject(reader.error || new Error('读取失败'))
+              reader.readAsText(file)
+            })
+          setImportText(text)
+          setNotice(`已读取 ${file.name}，点击“导入并覆盖”生效`)
+        } catch (failure) {
+          setError(`读取文件失败：${errorText(failure)}`)
+        }
+        if (input) {
+          try { input.value = '' } catch { /* ignore */ }
+        }
+      }
+
+      const doImport = async () => {
+        if (busyRef.current) return
+        if (typeof importText !== 'string' || !importText.trim()) {
+          setError('请先选择导出文件或粘贴导出文本')
+          return
+        }
+        if (typeof window.confirm === 'function'
+          && !window.confirm('导入会用所选内容直接覆盖当前对话的沙盒记忆，影响该对话的所有分支；导入前会自动备份当前记忆。确定继续吗？')) return
+        busyRef.current = true
+        setBusy(true)
+        setError('')
+        setNotice('')
+        try {
+          const result = await callWrite(ui, 'import-memory', { gameId, text: importText })
+          setNotice(`导入完成：${result.records} 条记录、${result.versions} 个版本、${result.operations} 条操作，当前代次 ${result.epoch}，已自动备份`)
+          setImportText('')
+          await refreshMemory()
+          await loadBackups()
+        } catch (failure) {
+          setError(errorText(failure))
+        } finally {
+          busyRef.current = false
+          setBusy(false)
+        }
+      }
+
+      const restoreFromBackup = async backup => {
+        if (busyRef.current) return
+        if (typeof window.confirm === 'function'
+          && !window.confirm(`用 ${backup.at} 的备份覆盖当前对话的沙盒记忆？覆盖前会再次备份当前记忆。`)) return
+        busyRef.current = true
+        setBusy(true)
+        setError('')
+        setNotice('')
+        try {
+          const result = await callWrite(ui, 'restore-backup', { gameId, id: backup.id })
+          setNotice(`已从备份恢复：${result.records} 条记录、${result.versions} 个版本，当前代次 ${result.epoch}`)
+          await refreshMemory()
+          await loadBackups()
+        } catch (failure) {
+          setError(errorText(failure))
+        } finally {
+          busyRef.current = false
+          setBusy(false)
+        }
+      }
+
       React.useEffect(() => {
         if (tab === 'debug' && status?.ok) loadDebug()
+      }, [tab, gameId, status?.ok])
+
+      React.useEffect(() => {
+        if (!status?.ok) return
+        if (tab === 'transfer') loadBackups()
+        if (tab === 'logs') loadLogs()
       }, [tab, gameId, status?.ok])
 
       const records = store?.manual?.records || {}
@@ -743,7 +946,8 @@ window.__ModuleLoader__.load({
         : h('div', { className: 'sbs-empty' }, '没有历史记录。')
 
       const tabs = [
-        ['entities', '实体'], ['facts', '事实与连接'], ['events', '事件'], ['history', '历史与回滚'], ['debug', '召回调试'],
+        ['entities', '实体'], ['facts', '事实与连接'], ['events', '事件'], ['history', '历史与回滚'],
+        ['transfer', '导入与备份'], ['logs', '日志'], ['debug', '召回调试'],
       ]
 
       return h('div', { className: 'sbs-root sbs-panel' },
@@ -759,12 +963,12 @@ window.__ModuleLoader__.load({
         status && !status.ok
           ? h('div', { className: 'sbs-card' },
             h('div', { className: 'sbs-card-title' }, '当前宿主缺少接口，沙盒记忆暂不可用'),
-            h('div', { className: 'sbs-muted' }, `缺少：${(status.missing || []).join('、') || '未知'}。需要 DSH Tavern 的整局数据、按轮数据、历史读取和轮次注入接口；正文生成仍可继续。`))
+            h('div', { className: 'sbs-muted' }, `缺少：${(status.missing || []).join('、') || '未知'}。需要 DSH Tavern 的整局数据、按轮数据、历史读取、轮次注入、插件数据与删局通知接口；正文生成仍可继续。`))
           : null,
         status?.ok && !loading
           ? h(React.Fragment, null,
             h('div', { className: 'sbs-tabs' }, tabs.map(([id, label]) => tabButton(id, label))),
-            meta ? h('div', { className: 'sbs-muted' }, `当前世界 ${meta.bytes} 字节 · 初始世界 ${meta.rootBytes ?? meta.bytes} 字节 · 按轮增量 ${meta.turnCount ?? 0} 轮 / ${meta.incrementBytes ?? 0} 字节 · 第 ${meta.turn ?? '—'} 轮 · 正文版本 ${meta.textVersion ?? '—'} · 召回预算 ${meta.recallBudget} 字`) : null,
+            meta ? h('div', { className: 'sbs-muted' }, `当前世界 ${meta.bytes} 字节 · 初始世界 ${meta.rootBytes ?? meta.bytes} 字节 · 按轮增量 ${meta.turnCount ?? 0} 轮 / ${meta.incrementBytes ?? 0} 字节 · 代次 ${meta.epoch ?? 1} · 第 ${meta.turn ?? '—'} 轮 · 正文版本 ${meta.textVersion ?? '—'} · 召回预算 ${meta.recallBudget} 字`) : null,
             tab === 'entities' ? h('div', { className: 'sbs-panel' },
               h('div', { className: 'sbs-toolbar' }, h('button', { type: 'button', className: 'sbs-btn sbs-btn-primary', disabled: busy, onClick: () => setEntityDraft({ ...EMPTY_ENTITY }) }, '新增实体')),
               entityDraft ? h(EntityForm, { draft: entityDraft, setDraft: setEntityDraft, onSubmit: saveEntity, onCancel: () => setEntityDraft(null), busy }) : null,
@@ -785,6 +989,68 @@ window.__ModuleLoader__.load({
                 operations.length
                   ? operations.map(operation => h('div', { className: 'sbs-muted', key: operation.seq }, `#${operation.seq} · ${operation.at} · ${actionLabel(operation.action)} · ${operation.targetId} · ${operation.fromRev == null ? '—' : `v${operation.fromRev}`} → ${operation.toRev == null ? '—' : `v${operation.toRev}`}`))
                   : h('div', { className: 'sbs-empty' }, '暂无操作记录。'))) : null,
+            tab === 'transfer' ? h('div', { className: 'sbs-panel' },
+              h('div', { className: 'sbs-card' },
+                h('div', { className: 'sbs-card-title' }, '导出当前对话的记忆'),
+                h('div', { className: 'sbs-muted' }, '导出当前剧情线上的当前世界：全部记录、全部版本与操作历史；不含日志、备份、非当前线增量、世界书与人物卡。'),
+                h('div', { className: 'sbs-actions' },
+                  h('button', { type: 'button', className: 'sbs-btn sbs-btn-primary', disabled: busy, onClick: doExport }, busy ? '处理中…' : '生成导出'),
+                  exportText ? h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: downloadExport }, '下载文件') : null,
+                  exportText ? h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: copyExport }, '复制文本') : null),
+                exportMeta
+                  ? h('div', { className: 'sbs-muted' }, `导出预览：${exportMeta.records} 条记录 · ${exportMeta.versions} 个版本 · ${exportMeta.operations} 条操作 · ${exportMeta.bytes} 字节`)
+                  : null,
+                exportText
+                  ? h('textarea', { className: 'sbs-textarea', readOnly: true, value: exportText, rows: 8 })
+                  : null),
+              h('div', { className: 'sbs-card' },
+                h('div', { className: 'sbs-card-title' }, '导入并覆盖'),
+                h('div', { className: 'sbs-muted' }, '选择导出文件或粘贴导出文本。导入会直接覆盖当前对话的记忆、影响该对话所有分支；导入前会自动备份当前记忆。'),
+                h('div', { className: 'sbs-actions' },
+                  h('label', { className: 'sbs-btn' }, '选择文件',
+                    h('input', { type: 'file', accept: '.json,application/json', style: { display: 'none' }, onChange: pickImportFile })),
+                  h('button', { type: 'button', className: 'sbs-btn sbs-btn-primary', disabled: busy, onClick: doImport }, busy ? '处理中…' : '导入并覆盖')),
+                h('textarea', { className: 'sbs-textarea', placeholder: '可以在这里粘贴导出的 JSON 文本', value: importText, onChange: event => setImportText(event.target.value) })),
+              h('div', { className: 'sbs-card' },
+                h('div', { className: 'sbs-card-title' }, '自动备份'),
+                h('div', { className: 'sbs-actions' },
+                  h('button', { type: 'button', className: 'sbs-btn', disabled: backupsLoading, onClick: loadBackups }, backupsLoading ? '读取中…' : '刷新备份')),
+                backups.length
+                  ? backups.map(backup => h('div', { className: 'sbs-subitem', key: backup.id },
+                    h('div', null, `${backup.at} · ${backup.records} 条记录 / ${backup.versions} 个版本 / ${backup.operations} 条操作 · ${backup.bytes} 字节`),
+                    h('div', { className: 'sbs-actions' },
+                      h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => restoreFromBackup(backup) }, '用此备份恢复'))))
+                  : h('div', { className: 'sbs-empty' }, backupsLoading ? '读取中…' : '暂无自动备份。')),
+              h('div', { className: 'sbs-muted' }, '导入、导出、恢复与自动备份的成功或失败都会记入日志页的操作事件。')) : null,
+            tab === 'logs' ? h('div', { className: 'sbs-panel' },
+              h('div', { className: 'sbs-actions' },
+                h('button', { type: 'button', className: 'sbs-btn', disabled: logsLoading, onClick: loadLogs }, logsLoading ? '读取中…' : '刷新日志')),
+              h('div', { className: 'sbs-muted' }, logs
+                ? `召回审计 ${logs.recalls?.length || 0} 条 · 操作事件 ${logs.events?.length || 0} 条 · 运行错误 ${logs.errors?.length || 0} 条；只显示当前对话，重启后仍在。`
+                : '按当前对话显示日志。'),
+              logs ? h('div', { className: 'sbs-card' },
+                h('div', { className: 'sbs-card-title' }, '召回审计'),
+                (logs.recalls || []).length
+                  ? (logs.recalls || []).slice().reverse().map((item, index) => h('details', { className: 'sbs-details', key: `${item.at || ''}-${item.turn ?? 'x'}-${index}` },
+                    h('summary', null, `${item.at || ''} · 第 ${item.turn ?? '—'} 轮 · 版本 ${item.textVersion ?? '—'} · 命中实体 ${item.matchedEntities?.length || 0} · 入选 ${item.included?.length || 0} · 省略 ${item.omitted?.length || 0} · 输出 ${item.outputLength ?? 0} 字${item.error ? ' · 失败' : ''}`),
+                    h('pre', { className: 'sbs-pre' }, JSON.stringify(item, null, 2))))
+                  : h('div', { className: 'sbs-empty' }, '暂无召回审计。')) : null,
+              logs ? h('div', { className: 'sbs-card' },
+                h('div', { className: 'sbs-card-title' }, '操作事件'),
+                (logs.events || []).length
+                  ? (logs.events || []).slice().reverse().map((item, index) => h('div', { className: 'sbs-subitem', key: `${item.at || ''}-${item.action || ''}-${index}` },
+                    h('div', null, `${item.at || ''} · ${eventActionLabel(item.action)} · ${item.ok ? '成功' : '失败'}`),
+                    h('div', { className: 'sbs-muted' }, item.error
+                      ? `原因：${item.error}`
+                      : (item.summary ? Object.entries(item.summary).map(([key, value]) => `${key}: ${value}`).join(' · ') : ''))))
+                  : h('div', { className: 'sbs-empty' }, '暂无操作事件。')) : null,
+              logs ? h('div', { className: 'sbs-card' },
+                h('div', { className: 'sbs-card-title' }, '运行错误'),
+                (logs.errors || []).length
+                  ? (logs.errors || []).slice().reverse().map((item, index) => h('div', { className: 'sbs-subitem', key: `${item.at || ''}-${index}` },
+                    h('div', null, `${item.at || ''} · ${item.category || '错误'}${item.turn != null ? ` · 第 ${item.turn} 轮` : ''}`),
+                    h('div', { className: 'sbs-muted' }, item.message || '')))
+                  : h('div', { className: 'sbs-empty' }, '暂无运行错误。')) : null) : null,
             tab === 'debug' ? h('div', { className: 'sbs-panel' },
               h('div', { className: 'sbs-actions' }, h('button', { type: 'button', className: 'sbs-btn', disabled: debugLoading, onClick: loadDebug }, debugLoading ? '读取中…' : '刷新最近一次召回')),
               h('div', { className: 'sbs-muted' }, '这里只显示最近一次实际召回的记录；不写入整局数据，重启后可能为空。'),

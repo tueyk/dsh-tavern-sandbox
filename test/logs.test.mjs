@@ -1,0 +1,156 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  MAX_BACKUPS,
+  MAX_ERROR_ENTRIES,
+  MAX_EVENT_ENTRIES,
+  addBackupEntry,
+  appendErrorEntry,
+  appendEventEntry,
+  appendRecallEntry,
+  createEmptyPluginData,
+  fitPluginData,
+  normalizePluginData,
+} from '../lib/logs.mjs'
+import {
+  SCHEMA,
+  TURN_SCHEMA,
+  addRecord,
+  applyTurnIncrement,
+  createEmptyStore,
+  normalizeStore,
+} from '../lib/store.mjs'
+import { buildExportDocument, checksumOf, validateExportDocument } from '../lib/transfer.mjs'
+
+const AT = '2026-12-30T00:00:00.000Z'
+
+test('召回审计按最近 100 个轮次整轮保留，同轮多条都保留', () => {
+  const doc = createEmptyPluginData()
+  for (let turn = 1; turn <= 105; turn += 1) {
+    for (let copy = 0; copy < 2; copy += 1) {
+      appendRecallEntry(doc, 'game-a', { turn, textVersion: `v${turn}-${copy}`, at: AT })
+    }
+  }
+  const recalls = doc.games['game-a'].recalls
+  const turns = [...new Set(recalls.map(item => item.turn))].sort((a, b) => a - b)
+  assert.equal(turns.length, 100)
+  assert.equal(turns[0], 6)
+  assert.equal(turns[turns.length - 1], 105)
+  assert.equal(recalls.filter(item => item.turn === 6).length, 2)
+  assert.equal(recalls.filter(item => item.turn === 5).length, 0)
+})
+
+test('操作事件 100 条、运行错误 200 条、自动备份 3 份，超出滚动删除最旧', () => {
+  const doc = createEmptyPluginData()
+  for (let index = 0; index < 220; index += 1) {
+    appendEventEntry(doc, 'game-a', { at: `2026-12-30T00:${String(index).padStart(2, '0')}:00.000Z`, n: index })
+    appendErrorEntry(doc, 'game-a', { at: AT, n: index })
+  }
+  for (let index = 0; index < 5; index += 1) {
+    addBackupEntry(doc, 'game-a', { id: `bak_${index}`, at: `2026-12-30T01:0${index}:00.000Z` })
+  }
+  const game = doc.games['game-a']
+  assert.equal(game.events.length, MAX_EVENT_ENTRIES)
+  assert.equal(game.events[0].n, 120)
+  assert.equal(game.errors.length, MAX_ERROR_ENTRIES)
+  assert.equal(game.errors[0].n, 20)
+  assert.equal(game.errors[game.errors.length - 1].n, 219)
+  assert.equal(game.backups.length, MAX_BACKUPS)
+  assert.deepEqual(game.backups.map(item => item.id), ['bak_2', 'bak_3', 'bak_4'])
+})
+
+test('插件数据超过上限时先淘汰最旧备份、再淘汰最旧日志，不碰其他数据', () => {
+  const doc = createEmptyPluginData()
+  doc.games['game-a'] = {
+    recalls: [{ at: '2026-12-30T00:00:00.000Z', turn: 1, textVersion: 'v1' }],
+    events: [{ at: '2026-12-30T00:01:00.000Z', action: 'export', ok: true }],
+    errors: [],
+    backups: [
+      { id: 'bak_a', at: '2026-12-30T02:00:00.000Z', payload: 'y'.repeat(100) },
+      { id: 'bak_b', at: '2026-12-30T03:00:00.000Z', payload: 'z'.repeat(100) },
+    ],
+  }
+  doc.games['game-b'] = {
+    recalls: [], events: [], errors: [],
+    backups: [{ id: 'bak_c', at: '2026-12-30T01:00:00.000Z', payload: 'x'.repeat(1000) }],
+  }
+  const before = Buffer.byteLength(JSON.stringify(doc), 'utf8')
+  const target = before - 500
+  const fitted = fitPluginData(doc, target)
+  assert.ok(fitted.bytes <= target)
+  assert.equal(doc.games['game-b'].backups.length, 0)
+  assert.equal(doc.games['game-a'].backups.length, 2)
+  assert.equal(doc.games['game-a'].recalls.length, 1)
+  const fitted2 = fitPluginData(doc, fitted.bytes - 1)
+  assert.equal(doc.games['game-a'].backups.length, 1)
+  assert.equal(doc.games['game-a'].backups[0].id, 'bak_b')
+  assert.ok(fitted2.bytes < fitted.bytes)
+  const tiny = fitPluginData(doc, 10)
+  assert.equal(doc.games['game-a'].backups.length, 0)
+  assert.equal(doc.games['game-a'].recalls.length, 0)
+  assert.ok(tiny.bytes > 0)
+})
+
+test('损坏的插件数据回到空文档，合法数据保留各对话分区', () => {
+  assert.deepEqual(normalizePluginData(null), createEmptyPluginData())
+  const doc = createEmptyPluginData()
+  doc.games['game-a'] = { recalls: [{ turn: 1 }], events: [], errors: [], backups: [] }
+  const normalized = normalizePluginData(doc)
+  assert.equal(normalized.games['game-a'].recalls.length, 1)
+  assert.equal(normalized.games['game-a'].backups.length, 0)
+})
+
+test('导出快照结构、校验和与导入校验：正常通过，坏包整包拒绝', () => {
+  const store = createEmptyStore()
+  const ent = addRecord(store, 'entity', { entityType: 'person', name: '艾琳' }, AT, 'ent_a')
+  const fact = addRecord(store, 'fact', { category: 'fact', title: '北门', text: '戌时关闭', entityRefs: [ent.id] }, AT, 'fact_a')
+  const doc = buildExportDocument(store)
+  assert.equal(doc.format, 'dsh-tavern-sandbox/memory-export')
+  assert.equal(doc.formatVersion, 1)
+  assert.equal(doc.dataSchema, SCHEMA)
+  assert.equal(doc.stats.records, 2)
+  assert.equal(doc.stats.versions, 2)
+  assert.equal(doc.stats.operations, 2)
+  assert.equal(doc.checksum, checksumOf(SCHEMA, doc.manual))
+  const valid = validateExportDocument(JSON.parse(JSON.stringify(doc)))
+  assert.equal(valid.manual.records[fact.id].versions[0].data.text, '戌时关闭')
+  assert.equal(valid.manual.nextSeq, 3)
+
+  const badChecksum = JSON.parse(JSON.stringify(doc))
+  badChecksum.checksum = 'sha256:deadbeef'
+  assert.throws(() => validateExportDocument(badChecksum), error => error.code === 'INVALID_IMPORT')
+  const badStats = JSON.parse(JSON.stringify(doc))
+  badStats.stats.records = 99
+  assert.throws(() => validateExportDocument(badStats), error => error.code === 'INVALID_IMPORT')
+  const badVersion = JSON.parse(JSON.stringify(doc))
+  badVersion.manual.records[fact.id].activeRev = 9
+  badVersion.checksum = checksumOf(SCHEMA, badVersion.manual)
+  assert.throws(() => validateExportDocument(badVersion), error => error.code === 'INVALID_IMPORT')
+  const badRef = JSON.parse(JSON.stringify(doc))
+  badRef.manual.records[fact.id].versions[0].data.entityRefs = ['ent_missing']
+  badRef.checksum = checksumOf(SCHEMA, badRef.manual)
+  assert.throws(() => validateExportDocument(badRef), error => error.code === 'INVALID_IMPORT')
+  const badSchema = JSON.parse(JSON.stringify(doc))
+  badSchema.dataSchema = 'dsh-tavern-sandbox/game@3'
+  assert.throws(() => validateExportDocument(badSchema), error => error.code === 'INVALID_IMPORT')
+})
+
+test('代次兼容：旧 game@3 根与 turn@1 增量读入为 game@4 / turn@2，缺省代次 1', () => {
+  const legacy = normalizeStore({
+    schema: 'dsh-tavern-sandbox/game@3',
+    manual: { records: {}, operations: [], nextSeq: 1 },
+  })
+  assert.equal(legacy.schema, SCHEMA)
+  assert.equal(legacy.epoch, 1)
+  const base = createEmptyStore()
+  const added = addRecord(base, 'entity', { entityType: 'person', name: '甲' }, AT, 'ent_a')
+  const withLegacy = createEmptyStore()
+  applyTurnIncrement(withLegacy, { schema: 'dsh-tavern-sandbox/turn@1', ops: [added.op] })
+  assert.equal(withLegacy.manual.records.ent_a.versions[0].data.name, '甲')
+  assert.equal(normalizeStore({ schema: 'dsh-tavern-sandbox/game@3', epoch: 3, manual: { records: {}, operations: [], nextSeq: 1 } }).epoch, 3)
+  assert.throws(
+    () => normalizeStore({ schema: 'dsh-tavern-sandbox/game@4', epoch: 0, manual: { records: {}, operations: [], nextSeq: 1 } }),
+    error => error.code === 'INVALID_STORE',
+  )
+  assert.equal(TURN_SCHEMA, 'dsh-tavern-sandbox/turn@2')
+})

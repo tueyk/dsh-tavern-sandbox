@@ -126,7 +126,8 @@ test('世界基础设定放在事实中，可不关联实体；整局与按轮�
   const added = addRecord(state, 'fact', { category: 'base', title: '魔力来源', text: '来自古神遗骸' }, AT)
   assert.equal(added.store.manual.records[added.id].versions[0].data.category, 'base')
   assert.equal(added.store.manual.records[added.id].versions[0].data.entityRefs.length, 0)
-  assert.equal(normalizeStore(null).schema, 'dsh-tavern-sandbox/game@3')
+  assert.equal(normalizeStore(null).schema, 'dsh-tavern-sandbox/game@4')
+  assert.equal(normalizeStore(null).epoch, 1)
   assert.throws(() => normalizeStore({ schema: 'other' }), error => error.code === 'INVALID_STORE')
   assert.ok(byteLength({ text: 'x'.repeat(300 * 1024) }) > 256 * 1024)
 })
@@ -144,7 +145,8 @@ test('旧 v2 数据可以读入：人物档案 entityId 改为 ownerId，事实�
     },
   }
   const store = normalizeStore(raw)
-  assert.equal(store.schema, 'dsh-tavern-sandbox/game@3')
+  assert.equal(store.schema, 'dsh-tavern-sandbox/game@4')
+  assert.equal(store.epoch, 1)
   assert.equal(store.manual.records.pv_1.versions[0].data.ownerId, 'ent_1')
   assert.equal(store.manual.records.fact_1.versions[0].data.category, 'fact')
   assert.deepEqual(collectActiveRecords(store).map(item => item.id).sort(), ['fact_1', 'pv_1'])
@@ -278,7 +280,7 @@ test('按轮增量重放与直接执行的结果一致，并延续操作序号',
   const added = addRecord(empty, 'entity', { entityType: 'person', name: '艾琳', aliases: ['小艾'] }, AT, 'ent_ailin')
   const edited = editRecord(empty, 'ent_ailin', { entityType: 'person', name: '艾琳', aliases: ['小艾', '阿艾'] }, 1, AT)
   const replay = createEmptyStore()
-  applyTurnIncrement(replay, { schema: TURN_SCHEMA, ops: [added.op, edited.op] })
+  applyTurnIncrement(replay, { schema: TURN_SCHEMA, epoch: 1, ops: [added.op, edited.op] })
   assert.deepEqual(replay.manual.records.ent_ailin, empty.manual.records.ent_ailin)
   assert.deepEqual(replay.manual.operations, empty.manual.operations)
   assert.equal(replay.manual.nextSeq, empty.manual.nextSeq)
@@ -288,24 +290,24 @@ test('按轮增量重放拒绝不连续的操作序号、重复操作与跳号�
   const state = createEmptyStore()
   const added = addRecord(state, 'entity', { entityType: 'person', name: '艾琳' }, AT, 'ent_a')
   assert.throws(
-    () => applyTurnIncrement(createEmptyStore(), { schema: TURN_SCHEMA, ops: [{ ...added.op, seq: 2 }] }),
+    () => applyTurnIncrement(createEmptyStore(), { schema: TURN_SCHEMA, epoch: 1, ops: [{ ...added.op, seq: 2 }] }),
     error => error.code === 'INVALID_STORE',
   )
   assert.throws(
-    () => applyTurnIncrement(createEmptyStore(), { schema: TURN_SCHEMA, ops: [added.op, added.op] }),
+    () => applyTurnIncrement(createEmptyStore(), { schema: TURN_SCHEMA, epoch: 1, ops: [added.op, added.op] }),
     error => error.code === 'INVALID_STORE',
   )
   const edited = editRecord(state, 'ent_a', { entityType: 'person', name: '艾琳', aliases: ['小艾'] }, 1, AT)
   const jumped = { ...edited.op, version: { ...edited.op.version, rev: 5 } }
   assert.throws(
-    () => applyTurnIncrement(createEmptyStore(), { schema: TURN_SCHEMA, ops: [added.op, jumped] }),
+    () => applyTurnIncrement(createEmptyStore(), { schema: TURN_SCHEMA, epoch: 1, ops: [added.op, jumped] }),
     error => error.code === 'INVALID_STORE',
   )
   const restoreBad = {
     seq: 2, at: AT, action: 'restore', targetId: 'ent_a', fromRev: 1, toRev: 99,
   }
   assert.throws(
-    () => applyTurnIncrement(createEmptyStore(), { schema: TURN_SCHEMA, ops: [added.op, restoreBad] }),
+    () => applyTurnIncrement(createEmptyStore(), { schema: TURN_SCHEMA, epoch: 1, ops: [added.op, restoreBad] }),
     error => error.code === 'INVALID_STORE',
   )
 })
