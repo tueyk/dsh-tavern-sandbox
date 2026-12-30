@@ -18,25 +18,21 @@ export function apply(ctx) {
   if (typeof ctx?.inject === 'function') {
     try {
       ctx.inject(['llm'], scoped => {
-        runtimeLlm = scoped?.llm || null
+        try {
+          runtimeLlm = scoped?.llm || null
+        } catch (error) {
+          warn('获取 llm 服务失败:', error?.message || error)
+          runtimeLlm = null
+        }
         return () => { runtimeLlm = null }
       })
     } catch (error) {
       warn('获取 llm 服务失败:', error?.message || error)
     }
-  } else if (ctx?.llm) {
-    runtimeLlm = ctx.llm
-  } else if (typeof ctx?.get === 'function') {
-    try { runtimeLlm = ctx.get('llm') || null } catch { /* ignore */ }
   }
-  const getLlm = () => {
-    if (runtimeLlm) return runtimeLlm
-    if (ctx?.llm) return ctx.llm
-    if (typeof ctx?.get === 'function') {
-      try { return ctx.get('llm') || null } catch { return null }
-    }
-    return null
-  }
+  // DSH 的 Cordis 上下文禁止直接读取未 inject 的服务属性（ctx.llm 会抛
+  // “cannot get property 'llm' without inject”）；llm 只能经上面的动态 inject 回调取得。
+  const getLlm = () => runtimeLlm
   const service = createMemoryService(tavern, { getLlm })
 
   const registerHandle = (route, handler) => {

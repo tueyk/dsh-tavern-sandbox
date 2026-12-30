@@ -231,3 +231,35 @@ test('宿主缺插件数据或删局接口时阻塞；删局通知会清理日�
   assert.ok(status.missing.includes('savePluginData'))
   assert.ok(status.missing.includes('onGameRemoved'))
 })
+
+test('llm 只通过动态 inject 获取：严格上下文不直接访问 ctx.llm 或 ctx.get', async () => {
+  const handles = new Map()
+  const { host } = createHost({
+    handle: (route, handler) => handles.set(route, handler),
+    turnSection: () => {},
+  })
+  const injectCalls = []
+  const target = {
+    tavern: host,
+    inject(deps, callback) {
+      injectCalls.push({ deps, callback })
+      return () => {}
+    },
+  }
+  const ctx = new Proxy(target, {
+    get(object, prop, receiver) {
+      if (prop in object) return Reflect.get(object, prop, receiver)
+      if (prop === 'then') return undefined
+      throw new Error(`cannot get property "${String(prop)}" without inject`)
+    },
+  })
+  assert.doesNotThrow(() => apply(ctx))
+  assert.deepEqual(injectCalls[0]?.deps, ['llm'])
+  const status = await handles.get('dsh-tavern-sandbox/status')({})
+  assert.equal(status.ok, true)
+  assert.equal(status.worldbook.model, false)
+  const fakeLlm = { stream() {} }
+  const dispose = injectCalls[0].callback({ llm: fakeLlm })
+  assert.equal(typeof dispose, 'function')
+  dispose()
+})
