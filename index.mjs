@@ -1,5 +1,5 @@
 // dsh-tavern-sandbox 宿主侧入口。
-// 初始世界根 + 按轮增量；人工入口与实体召回；不调用模型。
+// 初始世界根 + 按轮增量（带代次）；人工入口、实体召回、导出导入与日志；不调用模型。
 
 import { HANDLER_PREFIX, createMemoryService } from './lib/service.mjs'
 
@@ -19,7 +19,16 @@ export function apply(ctx) {
   const registerHandle = (route, handler) => {
     if (typeof tavern.handle !== 'function') return
     try {
-      tavern.handle(`${HANDLER_PREFIX}${route}`, handler)
+      tavern.handle(`${HANDLER_PREFIX}${route}`, async args => {
+        try {
+          return await handler(args)
+        } catch (error) {
+          try {
+            await service.recordFailure(args?.gameId, error?.category || route, error, args?.turn)
+          } catch { /* 记录失败不影响原错误 */ }
+          throw error
+        }
+      })
     } catch (error) {
       warn('注册处理函数失败:', route, error?.message || error)
     }
@@ -40,10 +49,26 @@ export function apply(ctx) {
   registerHandle('retire', async args => service.retire(args))
   registerHandle('restore', async args => service.restore(args))
   registerHandle('recall-debug', async args => service.recallDebug(args))
+  registerHandle('export-memory', async args => service.exportMemory(args))
+  registerHandle('import-memory', async args => service.importMemory(args))
+  registerHandle('list-backups', async args => service.listBackups(args))
+  registerHandle('restore-backup', async args => service.restoreBackup(args))
+  registerHandle('read-logs', async args => service.readLogsTransport(args))
+  registerHandle('report-error', async args => service.reportClientError(args))
   registerHandle('draft-begin', async args => service.beginWrite(args))
   registerHandle('draft-chunk', async args => service.appendWrite(args))
   registerHandle('draft-commit', async args => service.commitWrite(args))
   registerHandle('draft-cancel', async args => service.cancelWrite(args))
+
+  if (typeof tavern.onGameRemoved === 'function') {
+    try {
+      tavern.onGameRemoved(({ gameId } = {}) => service.forgetGame(gameId).catch(error => {
+        warn('清理已删对话的日志与备份失败:', error?.message || error)
+      }))
+    } catch (error) {
+      warn('注册删局清理失败:', error?.message || error)
+    }
+  }
 
   if (service.hostStatus().ok && typeof tavern.turnSection === 'function') {
     try {

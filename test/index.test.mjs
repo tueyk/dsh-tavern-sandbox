@@ -18,7 +18,12 @@ function createHost(overrides = {}) {
     saveGameData: async ({ gameId, data }) => { gameData.set(gameId, JSON.stringify(data)) },
     getTurnState: async ({ gameId }) => {
       const st = state.get(gameId) || { turn: 0, settled: false, greeting: false }
-      return { turn: st.turn, textVersion: keyFor(gameId, st.turn), settled: st.settled, greeting: st.greeting }
+      const generating = st.generating === true
+      const settling = st.settling === true
+      return {
+        turn: st.turn, textVersion: keyFor(gameId, st.turn), settled: st.settled, greeting: st.greeting,
+        generating, settling, busy: st.busy === true || generating || settling,
+      }
     },
     saveTurnData: async ({ gameId, turn, textVersion, data }) => {
       if (Buffer.byteLength(JSON.stringify(data)) > 64 * 1024) throw new Error('data 不能超过 64 KB')
@@ -46,14 +51,19 @@ function createHost(overrides = {}) {
       }
     },
     getHistory: async () => [{ turn: 1, input: '小艾来敲门', text: '小艾站在门口。' }],
+    readPluginData: async () => pluginData.value == null ? null : JSON.parse(pluginData.value),
+    savePluginData: async ({ data }) => { pluginData.value = data == null ? null : JSON.stringify(data) },
+    onGameRemoved: handler => { removedHandlers.push(handler); return () => {} },
     ...overrides,
   }
+  const pluginData = { value: null }
+  const removedHandlers = []
   const setTurn = (gameId, turn, key, { settled = true, greeting = false } = {}) => {
     state.set(gameId, { turn, settled, greeting })
     if (!keys.has(gameId)) keys.set(gameId, new Map())
     keys.get(gameId).set(turn, key)
   }
-  return { host, setTurn }
+  return { host, setTurn, pluginData, removedHandlers }
 }
 
 test('宿主入口注册处理器与轮次注入，不注册 promptSection', () => {
@@ -72,12 +82,18 @@ test('宿主入口注册处理器与轮次注入，不注册 promptSection', () 
     'dsh-tavern-sandbox/draft-cancel',
     'dsh-tavern-sandbox/draft-chunk',
     'dsh-tavern-sandbox/draft-commit',
+    'dsh-tavern-sandbox/export-memory',
+    'dsh-tavern-sandbox/import-memory',
+    'dsh-tavern-sandbox/list-backups',
     'dsh-tavern-sandbox/promote-item',
     'dsh-tavern-sandbox/read',
     'dsh-tavern-sandbox/read-chunk',
     'dsh-tavern-sandbox/read-end',
+    'dsh-tavern-sandbox/read-logs',
     'dsh-tavern-sandbox/recall-debug',
+    'dsh-tavern-sandbox/report-error',
     'dsh-tavern-sandbox/restore',
+    'dsh-tavern-sandbox/restore-backup',
     'dsh-tavern-sandbox/retire',
     'dsh-tavern-sandbox/save-entity',
     'dsh-tavern-sandbox/save-event',
@@ -145,4 +161,64 @@ test('轮次注入回调失败时返回空字符串，不影响正文', async ()
   assert.equal(await sections[0].text({ gameId: 'game-a', input: '随便' }), '')
   const debug = await handles.get('dsh-tavern-sandbox/recall-debug')({ gameId: 'game-a' })
   assert.match(debug.error, /broken store/)
+})
+
+test('入口处理器失败写入运行错误日志（含玩家侧校验失败）', async () => {
+  const handles = new Map()
+  const { host, pluginData } = createHost({
+    handle: (route, handler) => handles.set(route, handler),
+    turnSection: () => {},
+  })
+  apply({ tavern: host })
+  await assert.rejects(
+    () => handles.get('dsh-tavern-sandbox/save-entity')({ gameId: 'game-a', data: { entityType: 'person', name: '' } }),
+    error => error.code === 'INVALID_ARGUMENT',
+  )
+  const plugin = JSON.parse(pluginData.value)
+  assert.equal(plugin.games['game-a'].errors.length, 1)
+  assert.equal(plugin.games['game-a'].errors[0].category, 'save-entity')
+  assert.match(plugin.games['game-a'].errors[0].message, /不能为空/)
+  assert.ok(plugin.games['game-a'].errors[0].at)
+  const recorded = await handles.get('dsh-tavern-sandbox/report-error')({
+    gameId: 'game-a', category: 'page-chunk', message: '读取分页数据不完整',
+  })
+  assert.equal(recorded.recorded, true)
+  const after = JSON.parse(pluginData.value)
+  assert.equal(after.games['game-a'].errors.length, 2)
+  assert.equal(after.games['game-a'].errors[1].category, 'page-chunk')
+})
+
+test('宿主缺插件数据或删局接口时阻塞；删局通知会清理日志与备份', async () => {
+  const handles = new Map()
+  const { host, pluginData, removedHandlers } = createHost({
+    handle: (route, handler) => handles.set(route, handler),
+    turnSection: () => {},
+  })
+  apply({ tavern: host })
+  const exported = await handles.get('dsh-tavern-sandbox/export-memory')({ gameId: 'game-a' })
+  assert.equal(typeof exported.text, 'string')
+  const imported = await handles.get('dsh-tavern-sandbox/import-memory')({ gameId: 'game-a', text: exported.text })
+  assert.equal(imported.epoch, 2)
+  let plugin = JSON.parse(pluginData.value)
+  assert.equal(plugin.games['game-a'].backups.length, 1)
+  assert.ok(plugin.games['game-a'].events.some(event => event.action === 'export' && event.ok === true))
+  assert.ok(plugin.games['game-a'].events.some(event => event.action === 'import' && event.ok === true))
+  assert.equal(removedHandlers.length, 1)
+  await removedHandlers[0]({ gameId: 'game-a' })
+  plugin = JSON.parse(pluginData.value)
+  assert.equal(plugin.games['game-a'], undefined)
+
+  const missing = createHost({
+    handle: () => {},
+    readPluginData: undefined,
+    savePluginData: undefined,
+    onGameRemoved: undefined,
+  })
+  const missingHandles = new Map()
+  apply({ tavern: { ...missing.host, handle: (route, handler) => missingHandles.set(route, handler) } })
+  const status = await missingHandles.get('dsh-tavern-sandbox/status')({})
+  assert.equal(status.ok, false)
+  assert.ok(status.missing.includes('readPluginData'))
+  assert.ok(status.missing.includes('savePluginData'))
+  assert.ok(status.missing.includes('onGameRemoved'))
 })
