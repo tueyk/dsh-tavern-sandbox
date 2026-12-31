@@ -496,6 +496,7 @@ window.__ModuleLoader__.load({
       const [wbQualityLoading, setWbQualityLoading] = React.useState(false)
       const [wbQualityBusy, setWbQualityBusy] = React.useState(false)
       const busyRef = React.useRef(false)
+      const committedDraftRef = React.useRef(null)
 
       React.useEffect(() => {
         let alive = true
@@ -1029,6 +1030,8 @@ window.__ModuleLoader__.load({
       const commitWorldbook = async () => {
         if (busyRef.current || !wbDraft || !wbPreview) return
         if (wbParse?.status === 'running' && wbParse.draftId === wbDraft.draftId) return
+        const draftId = wbDraft.draftId
+        if (committedDraftRef.current === draftId) return
         busyRef.current = true
         setBusy(true)
         setError('')
@@ -1036,9 +1039,10 @@ window.__ModuleLoader__.load({
         try {
           const result = await callWrite(ui, 'worldbook-commit', {
             gameId,
-            draftId: wbDraft.draftId,
+            draftId,
             preview: { parsed: wbPreview.parsed },
           })
+          committedDraftRef.current = draftId
           setNotice(`${repairAction ? '补解析已合并' : '世界书已导入'}：${result.name || wbDraft.name} v${result.rev}（未解析 ${result.unresolved ?? 0} 条，存疑 ${result.uncertain ?? 0} 条）`)
           setWbDraft(null)
           setWbPreview(null)

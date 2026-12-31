@@ -1263,6 +1263,15 @@ test('服务：补解析缺失条目在确认时合并进新版本并保留两�
   })
   assert.equal(committed.rev, 2)
   assert.equal(committed.unresolved, 1)
+  const retried = await service.worldbookCommit({
+    gameId: 'game-a',
+    draftId: prepared.draftId,
+    preview: { parsed: parsedResult.parsed },
+  })
+  assert.equal(retried.rev, committed.rev)
+  assert.equal(retried.id, committed.id)
+  const savedAfterRetry = JSON.parse(setup.pluginData.value).worldbooks.baselines[baselineId]
+  assert.equal(savedAfterRetry.versions.length, 2)
   const saved = JSON.parse(setup.pluginData.value).worldbooks.baselines[baselineId]
   assert.equal(saved.versions.length, 2)
   assert.equal(saved.versions[1].report.unresolved.length, 1)
