@@ -2176,13 +2176,21 @@ window.__ModuleLoader__.load({
                 wbBaselines.length
                   ? wbBaselines.map(baseline => h('div', { className: 'sbs-subitem', key: baseline.id },
                     h('div', null, `《${baseline.name}》 · 当前 v${baseline.activeRev} · ${baseline.sourceKey}`),
-                    (baseline.versions || []).map(version => h('div', { className: 'sbs-version', key: `${baseline.id}-${version.rev}` },
-              h('div', { className: 'sbs-muted' }, `v${version.rev} · ${formatLocalDateTime(version.at)} · 原条目 ${version.entries} 条 · 规则/机制 ${version.rules ?? 0} 条 · 实体 ${version.counts?.entities ?? 0} · 事实 ${version.counts?.facts ?? 0} · 事件 ${version.counts?.events ?? 0}${baseline.activeRev === version.rev ? ' · 当前版本' : ''}`),
+                    (baseline.versions || []).map(version => {
+                      const isCurrent = baseline.activeRev === version.rev
+                      return h('details', {
+                        className: 'sbs-version sbs-details',
+                        key: `${baseline.id}-${version.rev}-${baseline.activeRev}`,
+                        open: isCurrent ? true : undefined,
+                      },
+                      h('summary', { className: 'sbs-muted' }, `v${version.rev} · ${formatLocalDateTime(version.at)} · 原条目 ${version.entries} 条 · 规则/机制 ${version.rules ?? 0} 条 · 实体 ${version.counts?.entities ?? 0} · 事实 ${version.counts?.facts ?? 0} · 事件 ${version.counts?.events ?? 0}${isCurrent ? ' · 当前版本' : ''}`),
                       h('div', { className: 'sbs-actions' },
                         h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => viewWorldbookBaseline(baseline, version.rev) }, '查看'),
-                        baseline.activeRev === version.rev
+                        isCurrent
                           ? h('button', { type: 'button', className: 'sbs-btn', disabled: busy || wbQualityLoading, onClick: () => checkWorldbookQuality({ id: baseline.id, name: baseline.name, rev: version.rev }) }, '检查问题')
-                          : h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => restoreWorldbookBaseline(baseline, version.rev) }, '回退到此版本'))))))
+                          : h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => restoreWorldbookBaseline(baseline, version.rev) }, '回退到此版本')
+                      ))
+                    })))
                   : h('div', { className: 'sbs-empty' }, wbBaselinesLoading ? '读取中…' : '还没有导入过世界书。')),
               renderWorldbookQuality(),
               wbView ? h('div', { className: 'sbs-card' },

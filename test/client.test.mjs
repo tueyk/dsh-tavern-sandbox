@@ -89,6 +89,8 @@ test('浏览器入口加载并注册沙盒记忆面板，带兼容模式提示�
   assert.match(commitBlock, /const qualityId = wbQuality\?\.id/)
   assert.match(commitBlock, /const repairAction = wbDraft\.repair\?\.kind === 'missing'/)
   assert.match(source, /formatLocalDateTime\(version\.at\)/)
+  assert.match(source, /className: 'sbs-version sbs-details'/)
+  assert.match(source, /open: isCurrent \? true : undefined/)
 })
 
 test('宿主接口版本不足时仍注册面板并显示阻塞', () => {
