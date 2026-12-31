@@ -1400,7 +1400,7 @@ test('提案归一化：人物档案接受 profile 类别并必须关联人物�
   assert.ok(report.unresolved.some(item => /人物档案需要关联人物实体/.test(item.reason)))
 })
 
-test('提案归一化：同名跨类型实体合并类型，共享别名不把不同实体合并', () => {
+test('提案归一化：同名跨类型不自动合并，显式多类型按类型交集合并，共享别名不合并', () => {
   const entries = normalizeBookEntries([entry(EXTRA_SOURCE, 'entry:0', '荣国府既是地点也是组织；甲商会和乙商会都简称商会。')])
   const { parsed } = normalizeWorldbookProposal({
     entities: [
@@ -1409,6 +1409,7 @@ test('提案归一化：同名跨类型实体合并类型，共享别名不把�
       { entityType: 'organization', name: '甲商会', aliases: ['商会'], sources: ['entry:0'] },
       { entityType: 'organization', name: '乙商会', aliases: ['商会'], sources: ['entry:0'] },
       { name: '钟楼', types: ['place', 'organization'], sources: ['entry:0'] },
+      { entityType: 'organization', name: '钟楼', sources: ['entry:0'] },
     ],
     facts: [{
       category: 'relation', title: '荣国府归属', text: '荣国府隶属于甲商会。', relationType: '隶属',
@@ -1419,15 +1420,16 @@ test('提案归一化：同名跨类型实体合并类型，共享别名不把�
       sources: ['entry:0'],
     }],
   }, entries)
-  const merged = parsed.entities.find(entity => entity.name === '荣国府')
-  assert.equal(parsed.entities.filter(entity => entity.name === '荣国府').length, 1)
-  assert.equal(merged.key, 'place:荣国府')
-  assert.deepEqual(merged.types, ['place', 'organization'])
-  assert.equal(parsed.facts[0].participants[0].entityRef, 'place:荣国府')
+  const rongguo = parsed.entities.filter(entity => entity.name === '荣国府')
+  assert.equal(rongguo.length, 2)
+  assert.deepEqual(rongguo.find(entity => entity.key === 'place:荣国府').types, ['place'])
+  assert.deepEqual(rongguo.find(entity => entity.key === 'organization:荣国府').types, ['organization'])
+  assert.equal(parsed.facts[0].participants[0].entityRef, 'organization:荣国府')
   assert.equal(parsed.entities.filter(entity => ['甲商会', '乙商会'].includes(entity.name)).length, 2)
   assert.equal(parsed.entities.find(entity => entity.name === '甲商会').key, 'organization:甲商会')
   assert.equal(parsed.entities.find(entity => entity.name === '乙商会').key, 'organization:乙商会')
   const clockTower = parsed.entities.find(entity => entity.name === '钟楼')
+  assert.equal(parsed.entities.filter(entity => entity.name === '钟楼').length, 1)
   assert.equal(clockTower.key, 'place:钟楼')
   assert.deepEqual(clockTower.types, ['place', 'organization'])
 })
@@ -1446,7 +1448,7 @@ test('服务：合并同名跨类型实体并改写证据引用', async () => {
   const service = createMemoryService(setup.host, { getLlm: () => setup.llm })
   const quality = await service.worldbookQuality({ gameId: 'game-a', id: baselineId })
   assert.equal(quality.sameNameEntities.length, 1)
-  const result = await service.worldbookRepairMergeEntities({ gameId: 'game-a', id: baselineId })
+  const result = await service.worldbookRepairMergeEntities({ gameId: 'game-a', id: baselineId, name: '甲宅' })
   assert.equal(result.merged, 1)
   const saved = JSON.parse(setup.pluginData.value).worldbooks.baselines[baselineId]
   const merged = saved.versions.at(-1).parsed.entities.find(entity => entity.name === '甲宅')

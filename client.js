@@ -958,20 +958,20 @@ window.__ModuleLoader__.load({
         }
       }
 
-      const mergeWorldbookMultiTypeEntities = async () => {
-        if (busyRef.current || wbQualityBusy || !wbQuality) return
-        const count = wbQuality.sameNameEntities?.length || 0
-        if (!count) return
+      const mergeWorldbookMultiTypeGroup = async group => {
+        if (busyRef.current || wbQualityBusy || !wbQuality || !group?.name) return
         if (typeof window.confirm === 'function'
-          && !window.confirm(`将 ${count} 组同名跨类型实体合并为一个实体，合并类型与来源并改写引用；生成新版本？原版本会保留。`)) return
+          && !window.confirm(`将同名实体「${group.name}」合并为一个多类型实体，合并类型与来源并改写引用；生成新版本？原版本会保留。`)) return
         busyRef.current = true
         setBusy(true)
         setWbQualityBusy(true)
         setError('')
         setNotice('')
         try {
-          const result = await callWrite(ui, 'worldbook-repair-merge-entities', { gameId, id: wbQuality.id, rev: wbQuality.rev })
-          setNotice(`已合并 ${result.merged} 组同名跨类型实体，生成 v${result.rev}`)
+          const result = await callWrite(ui, 'worldbook-repair-merge-entities', {
+            gameId, id: wbQuality.id, rev: wbQuality.rev, name: group.name,
+          })
+          setNotice(`已合并同名实体「${group.name}」，生成 v${result.rev}`)
           await loadWorldbookBaselines()
           setWbActiveRefresh(value => value + 1)
           await checkWorldbookQuality({ id: wbQuality.id })
@@ -1672,8 +1672,8 @@ window.__ModuleLoader__.load({
       const wbOtherBooks = (wbCatalog?.worldbooks || []).filter(row => !wbDirectKeys.has(row.sourceKey))
       const renderCandidateList = (group, label) => {
         const items = Array.isArray(wbPreview?.parsed?.[group]) ? wbPreview.parsed[group] : []
-        return h('div', { className: 'sbs-card', key: group },
-          h('div', { className: 'sbs-card-title' }, `${label}（${items.length}）`),
+        return h('details', { className: 'sbs-card sbs-details', key: group },
+          h('summary', { className: 'sbs-card-title' }, `${label}（${items.length}）`),
           h(PagedList, {
             items,
             resetKey: wbDraft?.draftId || '',
@@ -1853,7 +1853,6 @@ window.__ModuleLoader__.load({
             h('button', { type: 'button', className: 'sbs-btn', disabled: busyQuality, onClick: () => checkWorldbookQuality({ id: wbQuality.id }) }, wbQualityLoading ? '检查中…' : '刷新检查'),
             missing.length ? h('button', { type: 'button', className: 'sbs-btn sbs-btn-primary', disabled: busy || wbQualityBusy, onClick: () => startWorldbookMissingRepair(wbQuality) }, '补解析缺失条目') : null,
             profileCandidates.length ? h('button', { type: 'button', className: 'sbs-btn', disabled: busy || wbQualityBusy, onClick: reclassifyWorldbookProfiles }, '人物信息归入人物档案') : null,
-            sameName.length ? h('button', { type: 'button', className: 'sbs-btn', disabled: busy || wbQualityBusy, onClick: mergeWorldbookMultiTypeEntities }, '合并同名多类型实体') : null,
             groups.length ? h('button', { type: 'button', className: 'sbs-btn', disabled: busy || wbQualityBusy, onClick: mergeWorldbookDuplicates }, '合并同名重复项') : null),
           h('details', { className: 'sbs-details' },
             h('summary', null, `漏解析条目（${missing.length}）`),
@@ -1893,14 +1892,22 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'sbs-muted' }, `原类别：${item.currentCategory === 'base' ? '世界基础设定' : '世界事实／设定'} · 关联：${Array.isArray(item.entityRefs) && item.entityRefs.length ? item.entityRefs.join('、') : '—'} · 来源：${Array.isArray(item.sources) && item.sources.length ? item.sources.join('、') : '—'}`)),
             })),
           h('details', { className: 'sbs-details' },
-            h('summary', null, `同名多类型实体（${sameName.length} 组）`),
+            h('summary', null, `同名跨类型实体（待判断，${sameName.length} 组）`),
+            h('div', { className: 'sbs-muted' }, '同名不等于同一实体；展开每组的说明和来源后再决定是否合并。'),
             h(PagedList, {
               items: sameName,
               resetKey: `${wbQuality.id}:${wbQuality.rev}:samename`,
               emptyText: '没有同名跨类型的实体。',
-              renderItem: (group, index) => h('div', { className: 'sbs-subitem', key: `same-${index}` },
-                h('div', null, `${group.name} · ${group.count} 条`),
-                h('div', { className: 'sbs-muted' }, (group.items || []).map(item => `${item.key}（${(item.types || [item.entityType]).map(type => TYPE_LABEL[type] || type).join('、')}）`).join(' ｜ '))),
+              renderItem: (group, index) => h('details', { className: 'sbs-entry', key: `same-${index}` },
+                h('summary', null, `${group.name} · ${group.count} 条`),
+                h('div', { className: 'sbs-entry-body' },
+                  (group.items || []).map((item, itemIndex) => h('div', { className: 'sbs-muted', key: `${item.key || 'entity'}-${itemIndex}` },
+                    `${item.key}（${(item.types || [item.entityType]).map(type => TYPE_LABEL[type] || type).join('、')}）· 来源：${Array.isArray(item.sources) && item.sources.length ? item.sources.join('、') : '—'}${item.note ? ` · 说明：${item.note}` : ''}`)),
+                  h('div', { className: 'sbs-actions' },
+                    h('button', {
+                      type: 'button', className: 'sbs-btn', disabled: busy || wbQualityBusy,
+                      onClick: () => mergeWorldbookMultiTypeGroup(group),
+                    }, '合并此组')))),
             })),
           h('details', { className: 'sbs-details' },
             h('summary', null, `共享别名（${sharedAliases.length} 个）`),
@@ -2138,8 +2145,8 @@ window.__ModuleLoader__.load({
                       conditionalUntriggered: wbPreview.report?.conditionalUntriggered || [],
                     }, null, 2)))),
                 WB_CANDIDATE_GROUPS.map(([group, label]) => renderCandidateList(group, label)),
-                h('div', { className: 'sbs-card' },
-                  h('div', { className: 'sbs-card-title' }, `规则/机制（${(wbPreview.rules || []).length}）`),
+                h('details', { className: 'sbs-card sbs-details' },
+                  h('summary', { className: 'sbs-card-title' }, `规则/机制（${(wbPreview.rules || []).length}）`),
                   h('div', { className: 'sbs-muted' }, '整条规则保留原条目；运行逻辑来自混合条目解析，不进入设定记忆。确认后可在基线内容里查看并注入下一轮。'),
                   h(PagedList, {
                     items: wbPreview.rules || [],
