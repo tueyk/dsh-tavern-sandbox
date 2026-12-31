@@ -1720,3 +1720,156 @@ test('服务：程序检查后模型修复可直接生成预览，并识别常�
   assert.match(repairPrompt, /当前没有模型检查结果/)
   assert.equal(JSON.parse(setup.pluginData.value).worldbooks.baselines[baselineId].versions.length, 1)
 })
+
+test('服务：模型修复顶层字段不会把修复项标题误写成事实标题', async () => {
+  const setup = createWorldbookHost()
+  const baselineId = sourceKeyOf(EXTRA_SOURCE)
+  setup.pluginData.value = JSON.stringify(seededQualityPlugin())
+  setup.llm.stream = async function* () {
+    const body = {
+      items: [{
+        type: 'update_fact',
+        title: '模型给的修复项标题',
+        reason: '补充备注',
+        id: 'fact_1',
+        note: '只应写入备注',
+      }],
+    }
+    yield { type: 'text-delta', text: JSON.stringify(body) }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  }
+  const service = createMemoryService(setup.host, { getLlm: () => setup.llm })
+  const plan = await service.worldbookModelRepairPlan({ gameId: 'game-a', id: baselineId, rev: 1 })
+  assert.equal(plan.items.length, 1)
+  assert.equal(plan.items[0].type, 'update_fact')
+  assert.equal(Object.prototype.hasOwnProperty.call(plan.items[0].changes[0].fields, 'title'), false)
+  assert.equal(plan.items[0].changes[0].fields.note, '只应写入备注')
+  const applied = await service.worldbookModelRepairApply({
+    gameId: 'game-a', planId: plan.planId, itemIds: [plan.items[0].id],
+  })
+  assert.equal(applied.applied, 1)
+  const saved = storedWorldbooksOf(setup.pluginData).baselines[baselineId]
+  const fact = saved.versions.at(-1).parsed.facts.find(item => item.id === 'fact_1')
+  assert.equal(fact.title, '甲基础信息')
+  assert.equal(fact.note, '只应写入备注')
+})
+
+test('服务：过期基线版本的模型检查、补解析和手动修复被拒绝', async () => {
+  const setup = createWorldbookHost()
+  const baselineId = sourceKeyOf(EXTRA_SOURCE)
+  setup.pluginData.value = JSON.stringify(seededQualityPlugin())
+  const service = createMemoryService(setup.host, { getLlm: () => setup.llm })
+  const deduped = await service.worldbookRepairDedupe({ gameId: 'game-a', id: baselineId, rev: 1 })
+  assert.equal(deduped.rev, 2)
+  const attempts = [
+    () => service.worldbookModelCheckStart({ gameId: 'game-a', id: baselineId, rev: 1 }),
+    () => service.worldbookPrepareMissing({ gameId: 'game-a', id: baselineId, rev: 1, refs: ['entry:1'] }),
+    () => service.worldbookRepairReclassify({ gameId: 'game-a', id: baselineId, rev: 1, factIds: ['fact_1'] }),
+    () => service.worldbookRepairDedupe({ gameId: 'game-a', id: baselineId, rev: 1 }),
+    () => service.worldbookRepairMergeEntities({ gameId: 'game-a', id: baselineId, rev: 1, name: '甲' }),
+  ]
+  for (const [index, attempt] of attempts.entries()) {
+    await assert.rejects(attempt, error => error.code === 'REVISION_CONFLICT', `过期尝试 ${index + 1} 应被拒绝`)
+  }
+  const saved = storedWorldbooksOf(setup.pluginData).baselines[baselineId]
+  assert.equal(saved.activeRev, 2)
+  assert.equal(saved.versions.length, 2)
+})
+
+test('服务：过期补解析草稿提交被拒绝', async () => {
+  const setup = createWorldbookHost()
+  const baselineId = sourceKeyOf(EXTRA_SOURCE)
+  setup.pluginData.value = JSON.stringify(seededQualityPlugin())
+  const service = createMemoryService(setup.host, { getLlm: () => setup.llm })
+  const prepared = await service.worldbookPrepareMissing({ gameId: 'game-a', id: baselineId, refs: ['entry:1'] })
+  await service.worldbookRepairDedupe({ gameId: 'game-a', id: baselineId, rev: 1 })
+  await assert.rejects(
+    () => service.worldbookCommit({
+      gameId: 'game-a',
+      draftId: prepared.draftId,
+      preview: { parsed: { facts: [] } },
+    }),
+    error => error.code === 'REVISION_CONFLICT',
+  )
+  const saved = storedWorldbooksOf(setup.pluginData).baselines[baselineId]
+  assert.equal(saved.activeRev, 2)
+  assert.equal(saved.versions.length, 2)
+})
+
+test('服务：模型检查并发上限为 2，不受解析并发设置 5 影响', async () => {
+  const setup = createWorldbookHost()
+  const plugin = seededQualityPlugin()
+  const baselineId = sourceKeyOf(EXTRA_SOURCE)
+  const version = plugin.worldbooks.baselines[baselineId].versions[0]
+  for (let index = 0; index < 80; index += 1) {
+    version.parsed.entities.push({
+      key: `person:批量${index}`, entityType: 'person', types: ['person'],
+      name: `批量人物${index}`, aliases: [], note: '批量测试'.repeat(30),
+      sources: ['entry:0'], uncertain: false,
+    })
+    version.parsed.facts.push({
+      id: `fact_batch_${index}`, category: 'fact', title: `批量事实${index}`,
+      text: '测试内容'.repeat(150), entityRefs: [`person:批量${index}`],
+      participants: [], sources: ['entry:0'], uncertain: false,
+    })
+  }
+  setup.pluginData.value = JSON.stringify(plugin)
+  let active = 0
+  let maxActive = 0
+  setup.llm.stream = async function* (request) {
+    active += 1
+    maxActive = Math.max(maxActive, active)
+    try {
+      await new Promise(resolve => setTimeout(resolve, 8))
+      const user = request?.messages?.[0]?.content?.[0]?.text || ''
+      let body = { judgments: [], findings: [] }
+      if (user.includes('模式：directory')) body = { clusters: [] }
+      else if (user.includes('模式：verify')) body = { findings: [] }
+      yield { type: 'text-delta', text: JSON.stringify(body) }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    } finally {
+      active -= 1
+    }
+  }
+  const service = createMemoryService(setup.host, { getLlm: () => setup.llm })
+  await service.worldbookSaveSettings({ gameId: 'game-a', parseConcurrency: 5 })
+  const started = await service.worldbookModelCheckStart({ gameId: 'game-a', id: baselineId })
+  let status = null
+  for (let index = 0; index < 500; index += 1) {
+    status = await service.worldbookModelCheckStatus({ gameId: 'game-a', taskId: started.taskId })
+    if (status.status !== 'running') break
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.equal(status.status, 'succeeded')
+  assert.equal(maxActive, 2)
+})
+
+test('服务：导入替换世界书基线后不会复用旧的模型修复预览', async () => {
+  const plugin = seededQualityPlugin()
+  const baselineId = sourceKeyOf(EXTRA_SOURCE)
+  const { host } = createCoreHost(plugin)
+  host.backgroundModel = async () => ({ provider: 'test-provider', model: 'test-model' })
+  const llm = {
+    async* stream() {
+      const body = {
+        items: [{
+          type: 'update_fact', title: '补备注', reason: '核对',
+          changes: [{ id: 'fact_1', fields: { note: '旧基线上的预览' } }],
+        }],
+      }
+      yield { type: 'text-delta', text: JSON.stringify(body) }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    },
+  }
+  const service = createMemoryService(host, { getLlm: () => llm })
+  const plan = await service.worldbookModelRepairPlan({ gameId: 'game-a', id: baselineId, rev: 1 })
+  assert.equal(plan.items.length, 1)
+  const replacement = buildExportDocument(createEmptyStore(), new Date(AT), seededQualityPlugin().worldbooks)
+  await service.importMemory({ gameId: 'game-a', text: JSON.stringify(replacement) })
+  await assert.rejects(
+    () => service.worldbookModelRepairApply({
+      gameId: 'game-a', planId: plan.planId, itemIds: [plan.items[0].id],
+    }),
+    error => error.code === 'NOT_FOUND',
+  )
+})
