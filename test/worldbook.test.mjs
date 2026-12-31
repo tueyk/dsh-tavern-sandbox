@@ -2382,9 +2382,22 @@ test('服务：解析中断后保留已完成批次，重启需手动继续，�
   assert.equal(storedJob1.batchResults['0'].facts[0].title, '第一批事实')
   assert.deepEqual(Object.keys(JSON.parse(snapshot1).worldbooks.baselines), [])
   assert.equal(storedJob1.parseState.batchesDone, 1)
+  assert.equal(storedJob1.book, undefined)
+  assert.equal(storedJob1.plan, undefined)
+  assert.equal(JSON.stringify(storedJob1).includes('第 0 条重启原文'), false)
+  assert.ok(storedJob1.bookHash && storedJob1.planHash)
+
+  const changed = createWorldbookHost()
+  changed.pluginData.value = snapshot1
+  const changedService = createMemoryService(changed.host, { getLlm: () => changed.llm })
+  assert.equal((await changedService.worldbookDraftCurrent({ gameId: 'game-a' })).draft, null)
 
   const setup2 = createWorldbookHost()
   setup2.pluginData.value = snapshot1
+  const originalRead2 = setup2.host.readWorldbook
+  setup2.host.readWorldbook = async query => query.path === EXTRA_SOURCE.path
+    ? { source: EXTRA_SOURCE, name: '重启书', revision: 'r1', globalEnabled: true, entries: batchEntries }
+    : originalRead2(query)
   const calls2 = []
   let llmCalls2 = 0
   setup2.llm.stream = async function* (request) {
@@ -2442,9 +2455,16 @@ test('服务：解析中断后保留已完成批次，重启需手动继续，�
   assert.equal(storedJob2.phase, 'succeeded')
   assert.ok(storedJob2.result?.parsed)
   assert.equal(Object.keys(storedJob2.batchResults).length, 2)
+  assert.equal(storedJob2.book, undefined)
+  assert.equal(storedJob2.plan, undefined)
+  assert.equal(JSON.stringify(storedJob2).includes('第 0 条重启原文'), false)
 
   const setup3 = createWorldbookHost()
   setup3.pluginData.value = snapshot2
+  const originalRead3 = setup3.host.readWorldbook
+  setup3.host.readWorldbook = async query => query.path === EXTRA_SOURCE.path
+    ? { source: EXTRA_SOURCE, name: '重启书', revision: 'r1', globalEnabled: true, entries: batchEntries }
+    : originalRead3(query)
   let llmCalls3 = 0
   setup3.llm.stream = async function* () {
     llmCalls3 += 1
