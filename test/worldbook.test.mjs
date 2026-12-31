@@ -320,8 +320,50 @@ test('条目分类：整条规则、结构标记、混合 EJS 与普通设定分
   assert.equal(batches.flat().some(item => item.id === 'entry:0' || item.id === 'entry:6'), false)
 })
 
-test('超长 EJS 条目不被切成两段，而是整条单独成批', () => {
-  const longEjs = `<% const rows = ${'x'.repeat(17000)} %>\n纪元设定正文`
+test('模板条目经静态预处理后进入模型，原始 EJS／宏语法不再送出', () => {
+  const ejs = '<% var _ROWS = [{ 名: "甲", 类别: "地点" }, { 名: "乙", 类别: "人物" }]; %><% if (阶段 === "一") { %>阶段一的世界设定正文<% } else { %>阶段二的世界设定正文<% } %>'
+  const macro = '前文{{if .阶段 >= 2}}高阶段正文{{else}}低阶段正文{{/if}}{{user}}'
+  const entries = normalizeBookEntries([
+    entry(EXTRA_SOURCE, 'entry:0', ejs, { title: 'EJS设定' }),
+    entry(EXTRA_SOURCE, 'entry:1', macro, { title: '宏设定' }),
+  ])
+  const batches = batchEnabledEntries(entries)
+  const items = batches.flat()
+  const ejsItem = items.find(item => item.id === 'entry:0')
+  const macroItem = items.find(item => item.id === 'entry:1')
+  assert.ok(ejsItem && macroItem)
+  assert.equal(ejsItem.content.includes('<%'), false)
+  assert.match(ejsItem.content, /阶段一的世界设定正文/)
+  assert.match(ejsItem.content, /阶段二的世界设定正文/)
+  assert.match(ejsItem.content, /【条件：/)
+  assert.match(ejsItem.content, /【数据表：_ROWS】/)
+  assert.match(ejsItem.content, /"名":"甲"/)
+  assert.equal(ejsItem.template.syntaxes.ejs, true)
+  assert.equal(macroItem.content.includes('{{'), false)
+  assert.match(macroItem.content, /前文/)
+  assert.match(macroItem.content, /高阶段正文/)
+  assert.match(macroItem.content, /低阶段正文/)
+  assert.match(macroItem.content, /【条件：/)
+  assert.equal(macroItem.template.syntaxes.stMacros, true)
+  const prompt = buildWorldbookUserPrompt(batches[0])
+  assert.equal(prompt.includes('<%'), false)
+  assert.equal(prompt.includes('{{user}}'), false)
+})
+
+test('模板解析失败或没有静态正文时不送模型，并写入未解析报告', () => {
+  const entries = normalizeBookEntries([
+    entry(EXTRA_SOURCE, 'entry:0', '<% if ( %>坏模板<% } %>', { title: '坏模板' }),
+    entry(EXTRA_SOURCE, 'entry:1', '<%= runtimeValue %>', { title: '纯输出模板' }),
+  ])
+  assert.equal(batchEnabledEntries(entries).length, 0)
+  const { report } = normalizeWorldbookProposal({}, entries)
+  assert.ok(report.unresolved.some(item => item.sources.includes('entry:0') && item.reason === '模板静态解析失败'))
+  assert.ok(report.unresolved.some(item => item.sources.includes('entry:1') && item.reason === '模板无静态可解析内容'))
+})
+
+test('超长模板条目不经拆分而整条单独成批', () => {
+  const longStatic = '纪元设定正文'.repeat(4000)
+  const longEjs = `<% if (x) { %>${longStatic}<% } %>\n纪元触发器尾部`
   const entries = normalizeBookEntries([
     entry(EXTRA_SOURCE, 'entry:0', longEjs, { title: '纪元触发器' }),
     entry(EXTRA_SOURCE, 'entry:1', '普通设定', { title: '普通条目' }),
@@ -329,7 +371,9 @@ test('超长 EJS 条目不被切成两段，而是整条单独成批', () => {
   const batches = batchEnabledEntries(entries)
   assert.equal(batches.length, 2)
   assert.deepEqual(batches[0].map(item => item.id), ['entry:0'])
-  assert.equal(batches[0][0].content, longEjs)
+  assert.equal(batches[0][0].content.includes('<%'), false)
+  assert.match(batches[0][0].content, /纪元设定正文/)
+  assert.ok(batches[0][0].template)
   assert.equal(batches[0][0].runtime, true)
   assert.deepEqual(batches[1].map(item => item.id), ['entry:1'])
 })
@@ -668,10 +712,12 @@ test('服务：规则整条入基线，混合条目的运行规则可注入，�
     }
   }
   const seenIds = []
+  const seenItems = []
   const service = createMemoryService(host, {
     getLlm: () => llm,
     generateWorldbookProposal: async ({ batches }) => {
       seenIds.push(...batches.flat().map(item => item.id))
+      seenItems.push(...batches.flat())
       return {
         rules: [{ title: '纪元切换', text: '条件满足时切换纪元。', trigger: '每年', sources: ['entry:3'] }],
       }
@@ -681,6 +727,10 @@ test('服务：规则整条入基线，混合条目的运行规则可注入，�
   const prepared = await service.worldbookPrepare({ gameId: 'game-a', source })
   const parsed = await service.worldbookParse({ gameId: 'game-a', draftId: prepared.draftId })
   assert.deepEqual(seenIds, ['entry:0', 'entry:3'])
+  const preparedTemplate = seenItems.find(item => item.id === 'entry:3')
+  assert.ok(preparedTemplate.template)
+  assert.equal(preparedTemplate.content.includes('<%'), false)
+  assert.match(preparedTemplate.content, /纪元设定正文/)
   assert.equal(parsed.rules.some(rule => rule.id === 'rule:entry:entry:1' && rule.kind === 'entry'), true)
   assert.equal(parsed.rules.some(rule => rule.id === 'rule:runtime:1' && rule.kind === 'runtime'), true)
 
