@@ -117,6 +117,9 @@ test('浏览器入口加载并注册沙盒记忆面板，带兼容模式提示�
   assert.match(source, /worldbook-model-check-status/)
   assert.match(source, /const current = await call\(ui, 'worldbook-model-check-current'/)
   assert.match(source, /const job = current\?\.job/)
+  assert.match(source, /const result = current\?\.result/)
+  assert.match(source, /已载入上次模型检查结果/)
+  assert.match(source, /checkWorldbookQuality\(\{ id: result\.id, rev: result\.rev \}\)/)
   assert.match(source, /确认应用所选修复/)
 })
 

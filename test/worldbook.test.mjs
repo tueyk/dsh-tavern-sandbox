@@ -1914,5 +1914,9 @@ test('服务：可按对局查询运行中的模型检查，并记录开始日�
     await new Promise(resolve => setTimeout(resolve, 10))
   }
   assert.equal(status.status, 'succeeded')
-  assert.equal((await service.worldbookModelCheckCurrent({ gameId: 'game-a' })).job, null)
+  const restored = await service.worldbookModelCheckCurrent({ gameId: 'game-a' })
+  assert.equal(restored.job, null)
+  assert.ok(restored.result)
+  assert.equal(restored.result.id, baselineId)
+  assert.equal(restored.result.rev, 1)
 })

@@ -1420,17 +1420,25 @@ window.__ModuleLoader__.load({
             const current = await call(ui, 'worldbook-model-check-current', { gameId })
             if (!alive) return
             const job = current?.job
-            if (!job?.taskId || job.status !== 'running') return
-            setWbModelCheckJob(prev => prev?.taskId === job.taskId ? prev : {
-              taskId: job.taskId,
-              id: job.id,
-              rev: job.rev,
-              status: 'running',
-              progress: job.progress || { phase: 'preparing', percent: 2 },
-            })
-            setNotice('模型检查进行中…')
+            if (job?.taskId && job.status === 'running') {
+              setWbModelCheckJob(prev => prev?.taskId === job.taskId ? prev : {
+                taskId: job.taskId,
+                id: job.id,
+                rev: job.rev,
+                status: 'running',
+                progress: job.progress || { phase: 'preparing', percent: 2 },
+              })
+              setNotice('模型检查进行中…')
+              setTab('worldbook')
+              return
+            }
+            const result = current?.result
+            if (!result?.id) return
+            setWbModelCheck(result)
+            setNotice(`已载入上次模型检查结果：发现 ${(result.findings || []).length} 条问题，候选判断 ${(result.candidateJudgments || []).length} 条`)
             setTab('worldbook')
-          } catch { /* 恢复运行中的检查不影响页面加载 */ }
+            await checkWorldbookQuality({ id: result.id, rev: result.rev })
+          } catch { /* 恢复模型检查结果不影响页面加载 */ }
         })()
         return () => { alive = false }
       }, [gameId, ui, status?.ok])
