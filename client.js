@@ -1507,10 +1507,12 @@ window.__ModuleLoader__.load({
         if (!draftId || !parse || parse.draftId !== draftId || parse.status !== 'running') return undefined
         let alive = true
         let timer = null
+        let pollErrors = 0
         const poll = async () => {
           try {
             const next = await call(ui, 'worldbook-parse-status', { gameId, draftId })
             if (!alive || !next || next.draftId !== draftId) return
+            pollErrors = 0
             if (next.status === 'running') {
               setWbParse(next)
               timer = setTimeout(poll, 600)
@@ -1530,6 +1532,11 @@ window.__ModuleLoader__.load({
             return
           } catch (failure) {
             if (!alive) return
+            pollErrors += 1
+            if (pollErrors <= 10) {
+              timer = setTimeout(poll, 800)
+              return
+            }
             const message = errorText(failure)
             setWbParse(current => current && current.draftId === draftId
               ? { ...current, status: 'failed', error: message }

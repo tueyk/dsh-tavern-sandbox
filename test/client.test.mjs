@@ -125,6 +125,7 @@ test('浏览器入口加载并注册沙盒记忆面板，带兼容模式提示�
   assert.match(source, /const wbPaused = wbParseState\?\.status === 'paused'/)
   assert.match(source, /上次解析已中断，已完成进度已保留；点击“继续解析”继续，不会自动请求模型。/)
   assert.match(source, /wbPaused \? '继续解析' : '重新解析'/)
+  assert.match(source, /pollErrors <= 10/)
   assert.match(source, /const current = await call\(ui, 'worldbook-model-check-current'/)
   assert.match(source, /const job = current\?\.job/)
   assert.match(source, /const result = current\?\.result/)
