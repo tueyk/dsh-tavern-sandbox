@@ -149,6 +149,7 @@ export function apply(ctx) {
   registerHandle('worldbook-repair-merge-entities', async args => service.worldbookRepairMergeEntities(args))
   registerHandle('worldbook-model-check-start', async args => service.worldbookModelCheckStart(args))
   registerHandle('worldbook-model-check-status', async args => service.worldbookModelCheckStatus(args))
+  registerHandle('worldbook-model-check-current', async args => service.worldbookModelCheckCurrent(args))
   registerHandle('worldbook-model-repair-plan', async args => service.worldbookModelRepairPlan(args))
   registerHandle('worldbook-model-repair-apply', async args => service.worldbookModelRepairApply(args))
   registerHandle('worldbook-read', async args => service.worldbookRead(args))

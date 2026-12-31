@@ -68,7 +68,7 @@ test('浏览器入口加载并注册沙盒记忆面板，带兼容模式提示�
     'worldbook-cancel', 'worldbook-list', 'worldbook-read', 'worldbook-restore', 'worldbook-inject-rule',
     'worldbook-settings', 'worldbook-save-settings', 'worldbook-active',
     'worldbook-quality', 'worldbook-prepare-missing', 'worldbook-repair-reclassify', 'worldbook-repair-dedupe', 'worldbook-repair-merge-entities',
-    'worldbook-model-check-start', 'worldbook-model-check-status', 'worldbook-model-repair-plan', 'worldbook-model-repair-apply',
+    'worldbook-model-check-start', 'worldbook-model-check-status', 'worldbook-model-check-current', 'worldbook-model-repair-plan', 'worldbook-model-repair-apply',
   ]) {
     assert.match(source, new RegExp(route))
   }
@@ -115,6 +115,8 @@ test('浏览器入口加载并注册沙盒记忆面板，带兼容模式提示�
   assert.match(source, /formatLocalDateTime\(new Date\(\)\)\.replace/)
   assert.match(source, /exportMeta\.characterCardName/)
   assert.match(source, /worldbook-model-check-status/)
+  assert.match(source, /const current = await call\(ui, 'worldbook-model-check-current'/)
+  assert.match(source, /const job = current\?\.job/)
   assert.match(source, /确认应用所选修复/)
 })
 

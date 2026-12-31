@@ -1413,6 +1413,29 @@ window.__ModuleLoader__.load({
       }, [tab, gameId, status?.ok])
 
       React.useEffect(() => {
+        if (!status?.ok || !ui) return undefined
+        let alive = true
+        ;(async () => {
+          try {
+            const current = await call(ui, 'worldbook-model-check-current', { gameId })
+            if (!alive) return
+            const job = current?.job
+            if (!job?.taskId || job.status !== 'running') return
+            setWbModelCheckJob(prev => prev?.taskId === job.taskId ? prev : {
+              taskId: job.taskId,
+              id: job.id,
+              rev: job.rev,
+              status: 'running',
+              progress: job.progress || { phase: 'preparing', percent: 2 },
+            })
+            setNotice('模型检查进行中…')
+            setTab('worldbook')
+          } catch { /* 恢复运行中的检查不影响页面加载 */ }
+        })()
+        return () => { alive = false }
+      }, [gameId, ui, status?.ok])
+
+      React.useEffect(() => {
         if (!status?.ok) {
           setWbActive([])
           return undefined

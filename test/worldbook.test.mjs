@@ -1873,3 +1873,46 @@ test('服务：导入替换世界书基线后不会复用旧的模型修复预�
     error => error.code === 'NOT_FOUND',
   )
 })
+
+test('服务：可按对局查询运行中的模型检查，并记录开始日志', async () => {
+  const setup = createWorldbookHost()
+  const plugin = seededQualityPlugin()
+  const baselineId = sourceKeyOf(EXTRA_SOURCE)
+  setup.pluginData.value = JSON.stringify(plugin)
+  let releaseGate
+  const gate = new Promise(resolve => { releaseGate = resolve })
+  let notifyEntered
+  const entered = new Promise(resolve => { notifyEntered = resolve })
+  let firstCall = true
+  setup.llm.stream = async function* () {
+    if (firstCall) {
+      firstCall = false
+      notifyEntered()
+      await gate
+    }
+    yield { type: 'text-delta', text: JSON.stringify({ judgments: [], findings: [], clusters: [] }) }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  }
+  const service = createMemoryService(setup.host, { getLlm: () => setup.llm })
+  const started = await service.worldbookModelCheckStart({ gameId: 'game-a', id: baselineId })
+  await entered
+  const current = await service.worldbookModelCheckCurrent({ gameId: 'game-a' })
+  assert.ok(current.job)
+  assert.equal(current.job.taskId, started.taskId)
+  assert.equal(current.job.id, baselineId)
+  assert.equal(current.job.rev, 1)
+  assert.equal(current.job.status, 'running')
+  assert.ok(current.job.progress && Number.isFinite(current.job.progress.percent))
+  assert.equal((await service.worldbookModelCheckCurrent({ gameId: 'game-b' })).job, null)
+  const saved = JSON.parse(setup.pluginData.value)
+  assert.ok(saved.games['game-a'].logs.some(item => item.level === 'info' && item.category === 'worldbook-model-check' && /开始模型检查/.test(item.message)))
+  releaseGate()
+  let status = null
+  for (let index = 0; index < 300; index += 1) {
+    status = await service.worldbookModelCheckStatus({ gameId: 'game-a', taskId: started.taskId })
+    if (status.status !== 'running') break
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.equal(status.status, 'succeeded')
+  assert.equal((await service.worldbookModelCheckCurrent({ gameId: 'game-a' })).job, null)
+})
