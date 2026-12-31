@@ -109,7 +109,10 @@ export function apply(ctx) {
           return await handler(args)
         } catch (error) {
           try {
-            await service.recordFailure(args?.gameId, error?.category || route, error, args?.turn)
+            // 服务层已写入带上下文的错误日志（error.logRecorded）时不再重复记录。
+            if (error?.logRecorded !== true) {
+              await service.recordFailure(args?.gameId, error?.category || route, error, args?.turn)
+            }
           } catch { /* 记录失败不影响原错误 */ }
           throw error
         }

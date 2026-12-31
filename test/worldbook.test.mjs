@@ -1209,6 +1209,95 @@ test('服务：解析按并发数限流请求，每批独立会话，结果仍�
   assert.deepEqual(result.parsed.facts.map(fact => fact.title), ['批0', '批1', '批2'])
 })
 
+test('服务：解析进度包含跨批核对阶段与块进度', async () => {
+  const setup = createWorldbookHost()
+  const originalRead = setup.host.readWorldbook
+  const entries = Array.from({ length: 41 }, (_, index) =>
+    entry(EXTRA_SOURCE, `entry:${index}`, `第 ${index} 条原文。`, { title: `条目 ${index}` }))
+  setup.host.readWorldbook = async query => query.path === EXTRA_SOURCE.path
+    ? { source: EXTRA_SOURCE, name: '进度书', revision: 'r1', globalEnabled: false, entries }
+    : originalRead(query)
+  let releaseReconcile
+  const reconcileGate = new Promise(resolve => { releaseReconcile = resolve })
+  let reconcileStarted = false
+  setup.llm.stream = async function* (request) {
+    if (String(request.system || '').includes('跨批汇总核对')) {
+      reconcileStarted = true
+      await reconcileGate
+      yield { type: 'text-delta', text: JSON.stringify({ entityMerges: [], recordMerges: [], conflicts: [] }) }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+      return
+    }
+    const prompt = request.messages?.[0]?.content?.[0]?.text || ''
+    const ids = [...new Set(String(prompt).match(/entry:\d+/g) || [])]
+    yield {
+      type: 'text-delta',
+      text: JSON.stringify({
+        facts: ids.map(id => ({
+          category: 'fact',
+          title: `事实 ${id}`,
+          text: `事实正文 ${id}`,
+          sources: [id],
+          evidence: [{ source: id, quote: `第 ${id.slice(6)} 条原文。` }],
+        })),
+      }),
+    }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  }
+  const service = createMemoryService(setup.host, { getLlm: () => setup.llm })
+  const prepared = await service.worldbookPrepare({ gameId: 'game-a', source: EXTRA_SOURCE })
+  await service.worldbookParseStart({ gameId: 'game-a', draftId: prepared.draftId })
+  await waitFor(async () => reconcileStarted)
+  const running = await service.worldbookParseStatus({ gameId: 'game-a', draftId: prepared.draftId })
+  assert.equal(running.status, 'running')
+  assert.equal(running.phase, 'reconcile')
+  assert.ok(running.batchesTotal > 1)
+  assert.equal(running.batchesDone, running.batchesTotal)
+  assert.ok(running.reconcileTotal >= 1)
+  assert.equal(running.reconcileDone, 0)
+  releaseReconcile()
+  const done = await waitFor(async () => {
+    const status = await service.worldbookParseStatus({ gameId: 'game-a', draftId: prepared.draftId })
+    return status.status === 'succeeded' ? status : null
+  })
+  assert.equal(done.phase, 'succeeded')
+  assert.equal(done.reconcileDone, done.reconcileTotal)
+})
+
+test('服务：确认导入后清理同来源旧草稿与检查点，重启不再恢复旧解析', async () => {
+  const setup = createWorldbookHost()
+  const originalRead = setup.host.readWorldbook
+  const entries = [entry(EXTRA_SOURCE, 'entry:0', '世界原文。', { title: '世界' })]
+  setup.host.readWorldbook = async query => query.path === EXTRA_SOURCE.path
+    ? { source: EXTRA_SOURCE, name: '旧稿书', revision: 'r1', globalEnabled: false, entries }
+    : originalRead(query)
+  const service = createMemoryService(setup.host, {
+    getLlm: () => setup.llm,
+    generateWorldbookProposal: async () => ({
+      facts: [{
+        category: 'fact', title: '事实', text: '事实正文', sources: ['entry:0'],
+        evidence: [{ source: 'entry:0', quote: '世界原文' }],
+      }],
+    }),
+  })
+  const first = await service.worldbookPrepare({ gameId: 'game-a', source: EXTRA_SOURCE })
+  await service.worldbookParse({ gameId: 'game-a', draftId: first.draftId })
+  const second = await service.worldbookPrepare({ gameId: 'game-a', source: EXTRA_SOURCE })
+  const parsed = await service.worldbookParse({ gameId: 'game-a', draftId: second.draftId })
+  assert.ok(JSON.parse(setup.pluginData.value).worldbookParseJobs[first.draftId])
+  await service.worldbookCommit({
+    gameId: 'game-a', draftId: second.draftId, preview: { parsed: parsed.parsed },
+  })
+  const jobs = JSON.parse(setup.pluginData.value).worldbookParseJobs || {}
+  assert.equal(jobs[first.draftId], undefined)
+  assert.equal(jobs[second.draftId], undefined)
+  const current = await service.worldbookDraftCurrent({ gameId: 'game-a' })
+  assert.equal(current.draft, null)
+  const restarted = createMemoryService(setup.host, { getLlm: () => setup.llm })
+  const afterRestart = await restarted.worldbookDraftCurrent({ gameId: 'game-a' })
+  assert.equal(afterRestart.draft, null)
+})
+
 test('服务：后台解析失败记录状态与错误日志，重试成功后仍不提前写基线', async () => {
   const setup = createWorldbookHost()
   let fail = true

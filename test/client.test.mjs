@@ -52,7 +52,7 @@ test('浏览器入口加载并注册沙盒记忆面板，带兼容模式提示�
   for (const route of ['export-memory', 'import-memory', 'list-backups', 'restore-backup', 'read-logs', 'report-error']) {
     assert.match(source, new RegExp(route))
   }
-  for (const label of ['世界书', '读取并解析', '解析导入', '确认导入', '世界书基线', '已导入的世界书基线版本', '原条目', '解析预览', '回退到此基线版本', '当前基线版本', '仅管理当前对局人工记录的单条版本', '规则/机制', '规则与机制', '条件与分支', '条件变体组', '条件分支引用', '注入下一轮', '正在解析', '解析完成', '解析失败', '解析并发数', '第一页', '上一页', '下一页', '最后一页', '跳转', '质量检查', '基线版本质量检查', '检查统一在此', '程序检查', '模型检查', '模型检查中', '模型修复', '模型检查结果', '模型修复预览', '修复操作', '确认应用所选修复', '取消预览', '补解析缺失条目', '人物信息归入人物档案', '合并同名重复项', '人物档案（', '人物经历（指向事实', '查看事实', '清除筛选', '同名多类型', '共享别名', '同名跨类型实体', '合并此组', '额外导入其他世界书', '收起其他世界书']) {
+  for (const label of ['世界书', '读取并解析', '解析导入', '确认导入', '世界书基线', '已导入的世界书基线版本', '原条目', '解析预览', '回退到此基线版本', '当前基线版本', '这里管理人工记录的单条版本', '规则/机制', '规则与机制', '条件与分支', '条件变体组', '条件分支引用', '注入下一轮', '正在解析', '解析完成', '解析失败', '解析并发数', '第一页', '上一页', '下一页', '最后一页', '跳转', '质量检查', '基线版本质量检查', '检查统一在此', '程序检查', '模型检查', '模型检查中', '模型修复', '模型检查结果', '模型修复预览', '修复操作', '确认应用所选修复', '取消预览', '补解析缺失条目', '人物信息归入人物档案', '合并同名重复项', '人物档案（', '人物经历（指向事实', '查看事实', '清除筛选', '同名多类型', '共享别名', '同名跨类型实体', '合并此组', '额外导入其他世界书', '收起其他世界书']) {
     assert.match(source, new RegExp(label))
   }
   assert.match(source, /SBS_LIST_PAGE_SIZE = 30/)
@@ -101,7 +101,7 @@ test('浏览器入口加载并注册沙盒记忆面板，带兼容模式提示�
   assert.match(source, /sbs-progress-indeterminate-fill/)
   assert.match(source, /正在生成模型修复预览，等待模型返回…/)
   assert.match(source, /正在应用所选修复…/)
-  assert.match(source, /模型只提出能确认的项目/)
+  assert.match(source, /未勾选的项目会保留/)
   assert.match(source, /正在程序检查…/)
   assert.match(source, /checkWorldbookQuality\(\{ id: next\.result\.id, rev: next\.result\.rev \}\)/)
   assert.match(source, /当前使用的基线版本已是/)
@@ -126,14 +126,14 @@ test('浏览器入口加载并注册沙盒记忆面板，带兼容模式提示�
   assert.match(source, /已恢复《\$\{draft\.name \|\| '世界书'\}》的解析结果/)
   assert.match(source, /else if \(parse\.status === 'paused'\)/)
   assert.match(source, /const wbPaused = wbParseState\?\.status === 'paused'/)
-  assert.match(source, /上次解析已中断，已完成进度已保留；点击“继续解析”继续，不会自动请求模型。/)
+  assert.match(source, /上次解析中断，进度已保留；点击“继续解析”才会继续，不会自动请求模型。/)
   assert.match(source, /wbPaused \? '继续解析' : '重新解析'/)
   assert.match(source, /pollErrors <= 10/)
   assert.match(source, /DEFAULT_WORLDBOOK_PARSE_INPUT_BUDGET_K = 20/)
   assert.match(source, /const changeWorldbookParseInputBudget = async/)
   assert.match(source, /'worldbook-save-settings', \{ gameId, inputBudgetK: next \}/)
-  assert.match(source, /单次请求输入预算（K token，估算）/)
-  assert.match(source, /保存预算/)
+  assert.match(source, /单次请求输入上限（K token，估算）/)
+  assert.match(source, /wbInputBudgetSaving \? '保存中…' : '保存'/)
   assert.match(source, /const current = await call\(ui, 'worldbook-model-check-current'/)
   assert.match(source, /const job = current\?\.job/)
   assert.match(source, /const result = current\?\.result/)
@@ -161,7 +161,7 @@ test('世界书预览：条目分类可改、规则可编辑并随确认提交�
   const { source } = loadClient()
   assert.match(source, /\['entryClassifications', '条目分类'\]/)
   assert.match(source, /const ENTRY_KIND_LABEL/)
-  assert.match(source, /可改为 setting（设定）、rule（规则\/机制）、structure（结构标记）、mixed（混合）/)
+  assert.match(source, /分类可选：设定、规则\/机制、结构标记、混合/)
   assert.match(source, /const startEditRule =/)
   assert.match(source, /const saveEditRule =/)
   assert.match(source, /const deleteRule =/)
@@ -200,4 +200,14 @@ test('世界书条件组：显示变量依赖汇总与模型检查/修复的条�
   assert.match(source, /update_condition_group/)
   assert.match(source, /relatedConditionGroupIds/)
   assert.match(source, /订正条件变体组/)
+})
+
+test('世界书解析进度：跨批核对阶段计入总进度，完成前不显示 100%', () => {
+  const { source } = loadClient()
+  assert.match(source, /wbParsePhase === 'reconcile'/)
+  assert.match(source, /reconcileDone/)
+  assert.match(source, /reconcileTotal/)
+  assert.match(source, /正在跨批核对/)
+  assert.match(source, /正在整理解析结果/)
+  assert.match(source, /Math\.min\(99, Math\.round\(85 \+ ratio \* 10\)\)/)
 })

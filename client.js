@@ -58,15 +58,15 @@ window.__ModuleLoader__.load({
     }
     const collectPagedText = async (ui, gameId, first) => {
       try {
-        if (typeof first?.pageToken !== 'string' || !first.pageToken) throw clientError('page-result', '宿主返回的分页结果无效')
+        if (typeof first?.pageToken !== 'string' || !first.pageToken) throw clientError('page-result', '读取失败：返回的分页数据无效')
         const total = Number(first.length)
-        if (!Number.isFinite(total) || total < 0) throw clientError('page-result', '宿主返回的分页长度无效')
+        if (!Number.isFinite(total) || total < 0) throw clientError('page-result', '读取失败：数据长度无效')
         const chunks = []
         let offset = 0
         try {
           while (offset < total) {
             const part = await call(ui, 'read-chunk', { gameId, pageToken: first.pageToken, offset })
-            if (typeof part?.chunk !== 'string' || !part.chunk.length) throw clientError('page-chunk', '读取分页数据不完整')
+            if (typeof part?.chunk !== 'string' || !part.chunk.length) throw clientError('page-chunk', '读取失败：数据不完整')
             chunks.push(part.chunk)
             offset = Number.isFinite(Number(part.nextOffset)) ? Number(part.nextOffset) : offset + part.chunk.length
           }
@@ -87,7 +87,7 @@ window.__ModuleLoader__.load({
       try {
         store = JSON.parse(text)
       } catch {
-        const failure = clientError('read-parse', '读取分页数据无法解析')
+        const failure = clientError('read-parse', '读取失败：数据格式错误')
         await reportIfClient(ui, gameId, failure)
         throw failure
       }
@@ -105,7 +105,7 @@ window.__ModuleLoader__.load({
       try {
         return JSON.parse(text)
       } catch {
-        const failure = clientError('logs-parse', '日志数据无法解析')
+        const failure = clientError('logs-parse', '日志数据格式错误')
         await reportIfClient(ui, gameId, failure)
         throw failure
       }
@@ -116,7 +116,7 @@ window.__ModuleLoader__.load({
       try {
         return JSON.parse(await collectPagedText(ui, gameId, first))
       } catch (failure) {
-        const error = clientError('worldbook-parse', '世界书数据无法解析')
+        const error = clientError('worldbook-parse', '世界书数据格式错误')
         await reportIfClient(ui, gameId, error)
         throw error
       }
@@ -127,7 +127,7 @@ window.__ModuleLoader__.load({
       const started = await call(ui, 'draft-begin', { gameId })
       const draftId = started?.draftId
       if (typeof draftId !== 'string' || !draftId) {
-        const failure = clientError('draft-begin', '宿主未返回草稿 ID')
+        const failure = clientError('draft-begin', '保存失败，请重试')
         await reportIfClient(ui, gameId, failure)
         throw failure
       }
@@ -209,10 +209,10 @@ window.__ModuleLoader__.load({
     }
     const MODEL_PHASE_LABEL = {
       preparing: '准备数据',
-      candidate: '判断程序候选',
-      directory: '检查全局目录',
-      verify: '核对跨批候选',
-      scan: '扫描全部记录',
+      candidate: '检查候选条目',
+      directory: '检查目录',
+      verify: '核对记录',
+      scan: '检查全部记录',
       done: '完成',
     }
     const downloadText = (filename, text) => {
@@ -380,7 +380,7 @@ window.__ModuleLoader__.load({
         onChange(rows.map((row, i) => i === index ? { ...row, [key]: next } : row))
       }
       return h('div', { className: 'sbs-section' },
-        h('div', { className: 'sbs-muted' }, hint || '参与实体与角色（至少两项；每项选一个实体并写角色，如：主体／对象／创办人）'),
+        h('div', { className: 'sbs-muted' }, hint || '参与实体与角色（至少两项；每项选择一个实体并填写角色）'),
         rows.map((row, index) => h('div', { className: 'sbs-participant', key: index },
           h('select', {
             className: 'sbs-select', value: row.entityId || '',
@@ -404,7 +404,7 @@ window.__ModuleLoader__.load({
           h(Field, { label: '名称' }, h('input', { className: 'sbs-input', value: draft.name, required: true, onChange: event => set('name', event.target.value) }))),
         h(Field, { label: '别名（逗号或换行分隔）' }, h('input', { className: 'sbs-input', value: draft.aliases, onChange: event => set('aliases', event.target.value) })),
         h(Field, { label: '备注（可空）' }, h('input', { className: 'sbs-input', value: draft.note, onChange: event => set('note', event.target.value) })),
-        h('div', { className: 'sbs-muted' }, '人物、地点可展开管理各自的档案、视角、规则与普通物品；普通物品只有升为关键物品时才成为实体。'),
+        h('div', { className: 'sbs-muted' }, '人物和地点可以分别管理档案、视角、规则与普通物品；普通物品升为关键物品后会成为实体。'),
         h(FormActions, { busy, onCancel }))
     }
 
@@ -433,8 +433,8 @@ window.__ModuleLoader__.load({
           ? h(React.Fragment, null,
             h(Field, { label: '关系类型' }, h('input', { className: 'sbs-input', value: draft.relationType, required: true, placeholder: '如：创办人、持有、隶属', onChange: event => set('relationType', event.target.value) })),
             h(ParticipantsEditor, { value: draft.participants, entities, onChange: value => set('participants', value) }),
-            h('div', { className: 'sbs-muted' }, '关系本身就是事实；连接只是它的图示，参与实体会自动成为关联实体。'))
-          : h(Field, { label: category === 'base' ? '关联实体（可多选；不选时只保存，不自动召回）' : '关联实体（可多选；不选时只保存，不自动召回）' },
+            h('div', { className: 'sbs-muted' }, '关系会同时作为连接显示，参与的实体自动关联。'))
+          : h(Field, { label: '关联实体（可多选；不选时只保存，不参与召回）' },
             h('select', {
               className: 'sbs-select sbs-multi', multiple: true, size: Math.min(6, Math.max(2, entities.length)),
               value: draft.entityRefs,
@@ -445,17 +445,17 @@ window.__ModuleLoader__.load({
           : h(React.Fragment, null,
             h(ParticipantsEditor, {
               value: draft.participants, entities, onChange: value => set('participants', value),
-              hint: '参与实体与角色（可空；原文写到多个实体的角色时填写，如持有者／承受者／见证者）',
+              hint: '参与实体与角色（可空；原文涉及多个实体时填写）',
             }),
-            h('div', { className: 'sbs-muted' }, '关联实体与参与实体会合并用于关联和召回。')),
+            h('div', { className: 'sbs-muted' }, '关联实体和参与实体都会用于关联和召回。')),
         staleIds.length
           ? h('div', { className: 'sbs-warning' },
-            `引用了已删除或不存在的实体：${[...new Set(staleIds)].join('、')}。请先恢复实体或移除这些引用后再保存。`,
+            `引用了不存在的实体：${[...new Set(staleIds)].join('、')}。请先恢复实体或移除引用后再保存。`,
             h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: clearStale }, '移除无效引用'))
           : null,
         h('div', { className: 'sbs-field-row' },
-          h(Field, { label: '故事内起（可空）' }, h('input', { className: 'sbs-input', value: draft.validFrom, onChange: event => set('validFrom', event.target.value) })),
-          h(Field, { label: '故事内止（可空）' }, h('input', { className: 'sbs-input', value: draft.validTo, onChange: event => set('validTo', event.target.value) }))),
+          h(Field, { label: '故事内开始（可空）' }, h('input', { className: 'sbs-input', value: draft.validFrom, onChange: event => set('validFrom', event.target.value) })),
+          h(Field, { label: '故事内结束（可空）' }, h('input', { className: 'sbs-input', value: draft.validTo, onChange: event => set('validTo', event.target.value) }))),
         h(Field, { label: '备注（可空）' }, h('input', { className: 'sbs-input', value: draft.note, onChange: event => set('note', event.target.value) })),
         h(FormActions, { busy, onCancel }))
     }
@@ -481,7 +481,7 @@ window.__ModuleLoader__.load({
             places.map(place => h('option', { key: place.id, value: place.id }, place.data.name))))),
         stalePlace || staleParticipants.length
           ? h('div', { className: 'sbs-warning' },
-            `存在已删除或不存在的引用：${[stalePlace ? '地点' : '', ...staleParticipants].filter(Boolean).join('、')}。请先恢复实体或移除这些引用后再保存。`,
+            `存在无效引用：${[stalePlace ? '地点' : '', ...staleParticipants].filter(Boolean).join('、')}。请先恢复实体或移除引用后再保存。`,
             h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: clearStale }, '移除无效引用'))
           : null,
         h(ParticipantsEditor, { value: draft.participants, entities, onChange: value => set('participants', value) }),
@@ -504,11 +504,11 @@ window.__ModuleLoader__.load({
       const set = (key, value) => setDraft(prev => ({ ...prev, [key]: value }))
       return h('form', { className: 'sbs-form', onSubmit: event => { event.preventDefault(); onSubmit() } },
         h('div', { className: 'sbs-card-title' }, `${draft.id ? '编辑' : '新增'}角色视角 · ${ownerName}`),
-        h(Field, { label: '关于（命题或对象，可不必已有对应事实）' }, h('input', { className: 'sbs-input', value: draft.about, required: true, onChange: event => set('about', event.target.value) })),
+        h(Field, { label: '关于（命题或对象，可不对应已有事实）' }, h('input', { className: 'sbs-input', value: draft.about, required: true, onChange: event => set('about', event.target.value) })),
         h('div', { className: 'sbs-field-row' },
           h(Field, { label: '知晓' }, h('input', { className: 'sbs-input', placeholder: '知道／未听闻／不知道', value: draft.awareness, onChange: event => set('awareness', event.target.value) })),
           h(Field, { label: '态度' }, h('input', { className: 'sbs-input', placeholder: '相信／怀疑／不信', value: draft.attitude, onChange: event => set('attitude', event.target.value) }))),
-        h(Field, { label: '来源引用（记录 id，可空，逗号分隔）' }, h('input', { className: 'sbs-input', value: draft.sourceRefs, onChange: event => set('sourceRefs', event.target.value) })),
+        h(Field, { label: '来源引用（记录编号，可空，逗号分隔）' }, h('input', { className: 'sbs-input', value: draft.sourceRefs, onChange: event => set('sourceRefs', event.target.value) })),
         h(Field, { label: '备注（可空）' }, h('input', { className: 'sbs-input', value: draft.note, onChange: event => set('note', event.target.value) })),
         h(FormActions, { busy, onCancel }))
     }
@@ -531,7 +531,7 @@ window.__ModuleLoader__.load({
           h(Field, { label: '物品名' }, h('input', { className: 'sbs-input', value: draft.name, required: true, onChange: event => set('name', event.target.value) })),
           h(Field, { label: '数量（可空）' }, h('input', { className: 'sbs-input', value: draft.quantity, onChange: event => set('quantity', event.target.value) }))),
         h(Field, { label: '备注（可空）' }, h('input', { className: 'sbs-input', value: draft.note, onChange: event => set('note', event.target.value) })),
-        h('div', { className: 'sbs-muted' }, '普通物品只归这个人物管理；升为关键物品后成为独立实体并自动建立一条“持有”关系。'),
+        h('div', { className: 'sbs-muted' }, '普通物品只属于该人物；升为关键物品后成为独立实体，并自动建立“持有”关系。'),
         h(FormActions, { busy, onCancel }))
     }
 
@@ -688,7 +688,7 @@ window.__ModuleLoader__.load({
             if (fresh?.store) setStore(fresh.store)
             if (fresh?.meta) setMeta(fresh.meta)
           } catch (refreshFailure) {
-            setError(`保存已成功，但刷新读取失败：${errorText(refreshFailure)}`)
+            setError(`保存成功，但刷新失败：${errorText(refreshFailure)}`)
           }
           return result
         } catch (failure) {
@@ -743,7 +743,7 @@ window.__ModuleLoader__.load({
           if (fresh?.store) setStore(fresh.store)
           if (fresh?.meta) setMeta(fresh.meta)
         } catch (failure) {
-          setError(`操作已成功，但刷新读取失败：${errorText(failure)}`)
+          setError(`操作成功，但刷新失败：${errorText(failure)}`)
         }
       }
 
@@ -757,7 +757,7 @@ window.__ModuleLoader__.load({
           const result = await exportMemoryText(ui, gameId)
           setExportText(result.text || '')
           setExportMeta(result.meta || null)
-          setNotice('导出内容已生成；可下载文件或复制文本')
+          setNotice('已生成导出内容，可下载或复制')
         } catch (failure) {
           setError(errorText(failure))
         } finally {
@@ -770,13 +770,13 @@ window.__ModuleLoader__.load({
         if (!exportText) return
         const stamp = formatLocalDateTime(new Date()).replace(/:/g, '-').replace(' ', '_')
         const ok = downloadText(`sandbox-memory-${stamp}.json`, exportText)
-        setNotice(ok ? '已开始下载导出文件' : '当前环境不能直接下载，请复制文本框内容')
+        setNotice(ok ? '已开始下载导出文件' : '无法直接下载，请复制文本框内容')
       }
 
       const copyExport = async () => {
         if (!exportText) return
         const ok = await copyText(exportText)
-        setNotice(ok ? '已复制导出文本' : '复制失败，请在文本框中手动全选复制')
+        setNotice(ok ? '已复制导出内容' : '复制失败，请手动全选复制')
       }
 
       const pickImportFile = async event => {
@@ -793,7 +793,7 @@ window.__ModuleLoader__.load({
               reader.readAsText(file)
             })
           setImportText(text)
-          setNotice(`已读取 ${file.name}，点击“导入并覆盖”生效`)
+          setNotice(`已读取 ${file.name}，点击“导入并覆盖”继续`)
         } catch (failure) {
           setError(`读取文件失败：${errorText(failure)}`)
         }
@@ -809,14 +809,14 @@ window.__ModuleLoader__.load({
           return
         }
         if (typeof window.confirm === 'function'
-          && !window.confirm('导入会用所选内容直接覆盖当前对话的沙盒记忆，影响该对话的所有分支；导入前会自动备份当前记忆。确定继续吗？')) return
+          && !window.confirm('导入会覆盖当前对话的沙盒记忆和已安装的世界书基线，并影响该对话的所有分支；导入前会自动备份。继续吗？')) return
         busyRef.current = true
         setBusy(true)
         setError('')
         setNotice('')
         try {
           const result = await callWrite(ui, 'import-memory', { gameId, text: importText })
-          setNotice(`导入完成：${result.records} 条记录、${result.versions} 个版本、${result.operations} 条操作，当前代次 ${result.epoch}，已自动备份`)
+          setNotice(`导入完成：${result.records} 条记录、${result.versions} 个版本，已自动备份`)
           setImportText('')
           await refreshMemory()
           await loadBackups()
@@ -839,14 +839,14 @@ window.__ModuleLoader__.load({
       const restoreFromBackup = async backup => {
         if (busyRef.current) return
         if (typeof window.confirm === 'function'
-          && !window.confirm(`用 ${formatLocalDateTime(backup.at)} 的备份覆盖当前对话的沙盒记忆？覆盖前会再次备份当前记忆。`)) return
+          && !window.confirm(`用 ${formatLocalDateTime(backup.at)} 的备份覆盖当前对话的沙盒记忆和世界书基线？覆盖前会再次备份。`)) return
         busyRef.current = true
         setBusy(true)
         setError('')
         setNotice('')
         try {
           const result = await callWrite(ui, 'restore-backup', { gameId, id: backup.id })
-          setNotice(`已从备份恢复：${result.records} 条记录、${result.versions} 个版本，当前代次 ${result.epoch}`)
+          setNotice(`已从备份恢复：${result.records} 条记录、${result.versions} 个版本`)
           await refreshMemory()
           await loadBackups()
           setWbActiveRefresh(value => value + 1)
@@ -886,10 +886,10 @@ window.__ModuleLoader__.load({
           try {
             setWbDirect(await call(ui, 'worldbook-direct', { gameId }))
           } catch (failure) {
-            setWbDirect({ card: null, books: [], warnings: [`读取当前对局世界书失败：${errorText(failure)}`] })
+            setWbDirect({ card: null, books: [], warnings: [`读取当前对局的世界书失败：${errorText(failure)}`] })
           }
         } else {
-          setWbDirect({ card: null, books: [], warnings: ['当前宿主未提供当前对局世界书读取接口'] })
+          setWbDirect({ card: null, books: [], warnings: ['当前环境不支持读取当前对局的世界书'] })
         }
         if (wbStatus.catalog) {
           try {
@@ -898,7 +898,7 @@ window.__ModuleLoader__.load({
             setWbCatalog({ worldbooks: [], error: errorText(failure) })
           }
         } else {
-          setWbCatalog({ worldbooks: [], error: '当前宿主未提供世界书目录接口' })
+          setWbCatalog({ worldbooks: [], error: '当前环境不支持读取世界书目录' })
         }
       }
 
@@ -941,7 +941,7 @@ window.__ModuleLoader__.load({
           const result = await call(ui, 'worldbook-save-settings', { gameId, parseConcurrency: next })
           const saved = Number.isSafeInteger(result?.parseConcurrency) ? result.parseConcurrency : next
           setWbParseConcurrency(saved)
-          setNotice(`解析并发数已设为 ${saved}，下一次解析生效`)
+          setNotice(`解析并发数已设为 ${saved}，下次解析生效`)
         } catch (failure) {
           setError(errorText(failure))
         } finally {
@@ -953,7 +953,7 @@ window.__ModuleLoader__.load({
         if (wbInputBudgetSaving) return
         const next = Number(wbInputBudgetDraft)
         if (!Number.isSafeInteger(next) || next < wbInputBudgetMin || next > wbInputBudgetMax) {
-          setError(`单次请求输入预算需为 ${wbInputBudgetMin} 到 ${wbInputBudgetMax} 的整数（K token）`)
+          setError(`请输入 ${wbInputBudgetMin} 到 ${wbInputBudgetMax} 的整数（K token）`)
           return
         }
         if (next === wbInputBudget) {
@@ -967,7 +967,7 @@ window.__ModuleLoader__.load({
           const saved = Number.isSafeInteger(result?.inputBudgetK) ? result.inputBudgetK : next
           setWbInputBudget(saved)
           setWbInputBudgetDraft(String(saved))
-          setNotice(`单次请求输入预算已设为 ${saved}K token（按保守估算），下一次解析生效`)
+          setNotice(`单次请求输入上限已设为 ${saved}K token（估算），下次解析生效`)
         } catch (failure) {
           setError(errorText(failure))
         } finally {
@@ -979,7 +979,7 @@ window.__ModuleLoader__.load({
 
       const requestWorldbookParse = async draft => {
         const started = await call(ui, 'worldbook-parse-start', { gameId, draftId: draft.draftId })
-        if (!started || started.draftId !== draft.draftId) throw clientError('worldbook-parse', '宿主未返回世界书解析起点')
+        if (!started || started.draftId !== draft.draftId) throw clientError('worldbook-parse', '解析失败：未取得解析状态')
         return started
       }
 
@@ -1087,7 +1087,7 @@ window.__ModuleLoader__.load({
         const count = wbQuality.characterProfileFacts?.length || 0
         if (!count) return
         if (typeof window.confirm === 'function'
-          && !window.confirm(`将 ${count} 条人物直接属性的分类改为人物档案，人物经历仍保留为事实；生成新版本？原版本会保留。`)) return
+          && !window.confirm(`将 ${count} 条人物直接属性归入人物档案，人物经历仍保留为事实。生成新版本？原版本会保留。`)) return
         busyRef.current = true
         setBusy(true)
         setWbQualityBusy(true)
@@ -1135,7 +1135,7 @@ window.__ModuleLoader__.load({
       const mergeWorldbookMultiTypeGroup = async group => {
         if (busyRef.current || wbQualityBusy || !wbQuality || !group?.name) return
         if (typeof window.confirm === 'function'
-          && !window.confirm(`将同名实体「${group.name}」合并为一个多类型实体，合并类型与来源并改写引用；生成新版本？原版本会保留。`)) return
+          && !window.confirm(`将同名实体「${group.name}」合并为一个多类型实体，合并类型与来源并更新引用。生成新版本？原版本会保留。`)) return
         busyRef.current = true
         setBusy(true)
         setWbQualityBusy(true)
@@ -1204,7 +1204,7 @@ window.__ModuleLoader__.load({
           const started = await call(ui, 'worldbook-model-check-start', {
             gameId, id: target.id, rev: target.rev,
           })
-          if (!started?.taskId) throw clientError('worldbook-model-check', '宿主未返回模型检查任务')
+          if (!started?.taskId) throw clientError('worldbook-model-check', '模型检查启动失败')
           setWbModelCheckJob({
             taskId: started.taskId,
             id: target.id,
@@ -1212,7 +1212,7 @@ window.__ModuleLoader__.load({
             status: 'running',
             progress: started.progress || { phase: 'preparing', percent: 2 },
           })
-          setNotice('模型检查进行中…')
+          setNotice('模型检查中…')
         } catch (failure) {
           setWbModelCheckJob(null)
           setError(errorText(failure))
@@ -1237,20 +1237,20 @@ window.__ModuleLoader__.load({
           const plan = await call(ui, 'worldbook-model-repair-plan', {
             gameId, id: wbQuality.id, rev: wbQuality.rev,
           })
-          if (!plan?.planId) throw clientError('worldbook-model-repair', '宿主未返回修复预览')
+          if (!plan?.planId) throw clientError('worldbook-model-repair', '修复预览生成失败')
           const latestBaselines = await loadWorldbookBaselines()
           const currentBaseline = Array.isArray(latestBaselines)
             ? latestBaselines.find(item => item.id === plan.id)
             : null
           if (currentBaseline && currentBaseline.activeRev !== plan.rev) {
-            setNotice(`修复预览对应 v${plan.rev}，但当前基线已是 v${currentBaseline.activeRev}，未载入旧版本预览`)
+            setNotice(`修复预览为 v${plan.rev}，但当前基线已是 v${currentBaseline.activeRev}，未载入旧版本预览`)
             return
           }
           const selected = {}
           for (const item of plan.items || []) selected[item.id] = true
           setWbModelRepairPlan(plan)
           setWbModelRepairSelected(selected)
-          setNotice(`修复预览已生成：${(plan.items || []).length} 项，可勾选后确认应用`)
+          setNotice(`修复预览已生成（${(plan.items || []).length} 项），勾选后确认应用`)
         } catch (failure) {
           setError(errorText(failure))
         } finally {
@@ -1291,7 +1291,7 @@ window.__ModuleLoader__.load({
           const result = await callWrite(ui, 'worldbook-model-repair-apply', {
             gameId, planId: wbModelRepairPlan.planId, itemIds,
           })
-          setNotice(`已应用 ${result.applied} 项模型修复，生成 v${result.rev}`)
+          setNotice(`已应用 ${result.applied} 项修复，生成 v${result.rev}`)
           setWbModelRepairPlan(null)
           setWbModelRepairSelected({})
           await loadWorldbookBaselines()
@@ -1344,7 +1344,7 @@ window.__ModuleLoader__.load({
         try {
           await call(ui, 'worldbook-cancel', { gameId, draftId })
         } catch { /* ignore */ }
-        setNotice('已取消世界书导入草稿')
+        setNotice('已取消世界书导入')
         busyRef.current = false
         setBusy(false)
       }
@@ -1390,7 +1390,7 @@ window.__ModuleLoader__.load({
       const restoreWorldbookBaseline = async (baseline, rev) => {
         if (busyRef.current) return
         if (typeof window.confirm === 'function'
-          && !window.confirm(`把《${baseline.name}》的整本世界书基线切换到第 ${rev} 版？基线按来源跨对局共享，切换会影响所有使用该来源的对局；各基线版本仍会保留，可再切回。`)) return
+          && !window.confirm(`将《${baseline.name}》的世界书基线切换到 v${rev}？切换会影响所有使用该来源的对局；旧版本仍会保留，可再切回。`)) return
         busyRef.current = true
         setBusy(true)
         setError('')
@@ -1494,7 +1494,7 @@ window.__ModuleLoader__.load({
         try {
           value = JSON.parse(wbEditing.text)
         } catch {
-          setError('候选内容的 JSON 格式无效')
+          setError('候选内容格式无效，请检查 JSON 写法')
           return
         }
         if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -1525,7 +1525,7 @@ window.__ModuleLoader__.load({
         try {
           value = JSON.parse(wbRuleEditing.text)
         } catch {
-          setError('规则/机制内容的 JSON 格式无效')
+          setError('规则/机制内容格式无效，请检查 JSON 写法')
           return
         }
         if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -1683,7 +1683,7 @@ window.__ModuleLoader__.load({
             const result = current?.result
             if (!result?.id) return
             setWbModelCheck(result)
-            setNotice(`已载入上次模型检查结果：发现 ${(result.findings || []).length} 条问题，候选判断 ${(result.candidateJudgments || []).length} 条`)
+            setNotice(`已载入上次模型检查结果：发现 ${(result.findings || []).length} 条问题、${(result.candidateJudgments || []).length} 条候选判断`)
             setTab('worldbook')
             await checkWorldbookQuality({ id: result.id, rev: result.rev })
           } catch { /* 恢复模型检查结果不影响页面加载 */ }
@@ -1711,17 +1711,22 @@ window.__ModuleLoader__.load({
               setTab('worldbook')
               return
             }
-            setWbDraft(draft)
-            setWbParse(parse)
-            if (parse.status === 'running') {
-              setWbPreview(null)
-              setNotice(`正在解析《${draft.name || '世界书'}》…`)
-              setTab('worldbook')
-            } else if (parse.status === 'paused') {
-              setWbPreview(null)
-              setNotice(`上次解析已中断，已完成 ${parse.batchesDone}/${parse.batchesTotal} 批，点击“继续解析”继续`)
-              setTab('worldbook')
-            }
+              setWbDraft(draft)
+              setWbParse(parse)
+              if (parse.status === 'running') {
+                setWbPreview(null)
+                setNotice(`正在解析《${draft.name || '世界书'}》…`)
+                setTab('worldbook')
+              } else if (parse.status === 'paused') {
+                setWbPreview(null)
+                const pausedProgress = parse.phase === 'reconcile'
+                  ? `跨批核对 ${parse.reconcileDone || 0}/${parse.reconcileTotal || 0} 批`
+                  : parse.phase === 'finalize'
+                    ? '整理解析结果'
+                    : `批次 ${parse.batchesDone || 0}/${parse.batchesTotal || 0}`
+                setNotice(`上次解析已中断，已完成${pausedProgress}，点击“继续解析”继续`)
+                setTab('worldbook')
+              }
           } catch { /* 恢复世界书草稿不影响页面加载 */ }
         })()
         return () => { alive = false }
@@ -1770,7 +1775,7 @@ window.__ModuleLoader__.load({
               setWbParse(next)
               setWbPreview(parsed)
               setWbRuleEditing(null)
-              setNotice(`已解析《${wbDraft?.name || '世界书'}》：${worldbookCountsText(parsed.report?.counts)}，规则/机制 ${(parsed.rules || []).length}。请检查预览后点“确认导入”。`)
+              setNotice(`已解析《${wbDraft?.name || '世界书'}》，请检查预览后点击“确认导入”`)
               return
             }
             setWbParse(next)
@@ -1788,7 +1793,7 @@ window.__ModuleLoader__.load({
             setWbParse(current => current && current.draftId === draftId
               ? { ...current, status: 'failed', error: message }
               : current)
-            setError(`读取世界书解析进度失败：${message}`)
+            setError(`读取解析进度失败：${message}`)
           }
         }
         timer = setTimeout(poll, 250)
@@ -1828,7 +1833,7 @@ window.__ModuleLoader__.load({
                 return
               }
               setWbModelCheck(next.result)
-              setNotice(`模型检查完成：发现 ${(next.result.findings || []).length} 条问题，候选判断 ${(next.result.candidateJudgments || []).length} 条`)
+              setNotice(`模型检查完成：发现 ${(next.result.findings || []).length} 条问题、${(next.result.candidateJudgments || []).length} 条候选判断`)
               await checkWorldbookQuality({ id: next.result.id, rev: next.result.rev })
               return
             }
@@ -1994,7 +1999,7 @@ window.__ModuleLoader__.load({
           roleView: '角色视角条目', profileVariable: '人物档案条目', placeRule: '地点规则', item: `普通物品“${row.data.name}”`,
         }
         const warning = row.kind === 'entity'
-          ? '关联的事实、事件和实体下的条目不会删除，但在实体恢复前不会显示或参与召回。'
+          ? '关联的事实、事件和下属条目不会删除，但实体恢复前不会显示或参与召回。'
           : '历史会保留，可从历史页恢复。'
         if (typeof window.confirm === 'function' && !window.confirm(`删除${labels[row.kind] || '记录'}？${warning}`)) return
         const result = await runWrite('retire', { gameId, id: row.id, baseRev: row.activeRev }, '已删除，可在历史页恢复')
@@ -2280,7 +2285,7 @@ window.__ModuleLoader__.load({
         return h('details', { className: 'sbs-card sbs-details', key: group },
           h('summary', { className: 'sbs-card-title' }, `${label}（${items.length}）`),
           group === 'entryClassifications'
-            ? h('div', { className: 'sbs-muted' }, 'kind 可改为 setting（设定）、rule（规则/机制）、structure（结构标记）、mixed（混合）。rule 条目整条保留为规则；改为 rule 或 structure 后，确认导入会剔除仅来自该条目的设定候选；由规则改为设定后可用质量检查的补解析重新生成候选。')
+            ? h('div', { className: 'sbs-muted' }, '分类可选：设定、规则/机制、结构标记、混合。规则/机制条目会整条保留为规则；改为规则/机制或结构标记后，导入时会去掉只来自该条目的设定候选；改回设定后，可用补解析重新生成候选。')
             : null,
           h(PagedList, {
             items,
@@ -2509,13 +2514,13 @@ window.__ModuleLoader__.load({
         return h('div', { className: 'sbs-card' },
           h('div', { className: 'sbs-card-title' }, `基线版本质量检查：${wbQuality.name} v${wbQuality.rev}`),
           h('div', { className: 'sbs-muted' }, `漏解析条目 ${missing.length} · 未解析 ${unresolved.length} · 待归入人物档案 ${profileCandidates.length} · 重复项 ${groups.length} 组 · 同名多类型 ${sameName.length} 组 · 共享别名 ${sharedAliases.length} 个 · 条件组问题 ${conditionIssues.length} 处 · 角色视角问题 ${roleViewIssueCount} 条`),
-          qualityStale ? h('div', { className: 'sbs-warning' }, `当前使用的基线版本已是 v${qualityBaseline.activeRev}，这里显示的是 v${wbQuality.rev} 的检查结果；请对当前版本重新检查后再修复。`) : null,
+          qualityStale ? h('div', { className: 'sbs-warning' }, `当前使用的基线版本已是 v${qualityBaseline.activeRev}，这里显示的是 v${wbQuality.rev} 的检查结果；请重新检查当前版本后再修复。`) : null,
           h('details', { className: 'sbs-details' },
             h('summary', null, `漏解析条目（${missing.length}）`),
             h(PagedList, {
               items: missing,
               resetKey: `${wbQuality.id}:${wbQuality.rev}:missing`,
-              emptyText: '没有漏解析的启用内容条目。',
+              emptyText: '没有漏解析的启用条目。',
               renderItem: item => h('div', { className: 'sbs-subitem', key: item.ref },
                 h('div', null, `${item.title} · ${item.ref} · ${item.chars} 字`),
                 h('div', { className: 'sbs-actions' },
@@ -2529,7 +2534,7 @@ window.__ModuleLoader__.load({
             h(PagedList, {
               items: unresolved,
               resetKey: `${wbQuality.id}:${wbQuality.rev}:unresolved`,
-              emptyText: '没有未解析记录；旧版本可能未保留原始未解析清单。',
+              emptyText: '没有未解析记录；旧版本可能未保留清单。',
               renderItem: (item, index) => h('div', { className: 'sbs-subitem', key: `unresolved-${index}` },
                 h('div', null, item?.reason || item?.text || '未解析记录'),
                 item?.text ? h('div', { className: 'sbs-muted' }, item.text) : null,
@@ -2537,7 +2542,7 @@ window.__ModuleLoader__.load({
             })),
           h('details', { className: 'sbs-details' },
             h('summary', null, `待归入人物档案（${profileCandidates.length}）`),
-            h('div', { className: 'sbs-muted' }, '只移动人物的基础信息、性格、能力、身份等直接属性；人物经历、出身、持有变化等保留在事实中。'),
+            h('div', { className: 'sbs-muted' }, '只迁移人物的基础信息、性格、能力、身份等直接属性；经历、出身与持有变化仍保留在事实中。'),
             h(PagedList, {
               items: profileCandidates,
               resetKey: `${wbQuality.id}:${wbQuality.rev}:profile`,
@@ -2549,7 +2554,7 @@ window.__ModuleLoader__.load({
             })),
           h('details', { className: 'sbs-details' },
             h('summary', null, `同名跨类型实体（待判断，${sameName.length} 组）`),
-            h('div', { className: 'sbs-muted' }, '同名不等于同一实体；展开每组的说明和来源后再决定是否合并。'),
+            h('div', { className: 'sbs-muted' }, '同名不代表是同一实体；请核对说明和来源后再决定是否合并。'),
             h(PagedList, {
               items: sameName,
               resetKey: `${wbQuality.id}:${wbQuality.rev}:samename`,
@@ -2577,7 +2582,7 @@ window.__ModuleLoader__.load({
             })),
           h('details', { className: 'sbs-details' },
             h('summary', null, `条件变体组检查（${conditionIssues.length} 处）`),
-            h('div', { className: 'sbs-muted' }, '只做程序结构检查，不调用模型：分支正文、条件表达式、变量依赖、实体引用、来源条目与数据表。'),
+            h('div', { className: 'sbs-muted' }, '只做本地结构检查，不调用模型：检查分支正文、条件、变量依赖、实体引用、来源和数据表。'),
             h(PagedList, {
               items: conditionIssues,
               resetKey: `${wbQuality.id}:${wbQuality.rev}:condition-issues`,
@@ -2588,7 +2593,7 @@ window.__ModuleLoader__.load({
             })),
           h('details', { className: 'sbs-details' },
             h('summary', null, `条件变量依赖（${variableDependencies.length} 条）`),
-            h('div', { className: 'sbs-muted' }, '按变量路径汇总条件变体组的依赖，供后续条件运行时求值参考；动态和回退标记来自模板静态解析。'),
+            h('div', { className: 'sbs-muted' }, '按变量汇总条件变体组的依赖，供后续条件判断参考。'),
             h(PagedList, {
               items: variableDependencies,
               resetKey: `${wbQuality.id}:${wbQuality.rev}:variable-dependencies`,
@@ -2599,7 +2604,7 @@ window.__ModuleLoader__.load({
             })),
           h('details', { className: 'sbs-details' },
             h('summary', null, `角色视角链接（待核对 ${roleViewIssueCount} 条 · 共 ${roleViewLinks.length} 条）`),
-            h('div', { className: 'sbs-muted' }, '自动匹配只在同名目标唯一时建立链接；同名目标不止一个时留空，请在这里选择要链接的事实、事件、条件设定或预设节点，也可取消链接。'),
+            h('div', { className: 'sbs-muted' }, '自动匹配只链接唯一目标；有多个同名目标时需在此选择要链接的条目，也可取消链接。'),
             h(PagedList, {
               items: roleViewLinks,
               resetKey: `${wbQuality.id}:${wbQuality.rev}:role-view-links`,
@@ -2626,7 +2631,7 @@ window.__ModuleLoader__.load({
                       disabled: busy || wbQualityBusy || qualityStale,
                       onChange: event => setWbRoleLinkDrafts(prev => ({ ...prev, [view.viewId]: event.target.value })),
                     },
-                      h('option', { value: '' }, '未链接（不指向共享命题）'),
+                      h('option', { value: '' }, '未链接（不指向共享条目）'),
                       options.map(candidate => h('option', {
                         key: `${candidate.kind}|${candidate.id}`,
                         value: `${candidate.kind}|${candidate.id}`,
@@ -2654,7 +2659,7 @@ window.__ModuleLoader__.load({
             })),
           modelCheck ? h('details', { className: 'sbs-details', open: true },
             h('summary', null, `模型检查结果（问题 ${modelFindings.length} · 候选判断 ${modelJudgments.length}）`),
-            h('div', { className: 'sbs-muted' }, '模型检查只生成报告，不修改基线；如需修复，点“模型修复”生成预览并确认。'),
+            h('div', { className: 'sbs-muted' }, '模型检查只生成报告，不修改基线；修复需点“模型修复”生成预览并确认。'),
             modelFindings.length
               ? h(PagedList, {
                 items: modelFindings,
@@ -2685,7 +2690,7 @@ window.__ModuleLoader__.load({
           ) : null,
           h('div', { className: 'sbs-details sbs-repair-section' },
             h('div', { className: 'sbs-card-title' }, '修复操作'),
-            h('div', { className: 'sbs-muted' }, '修复只生成新版本，不改原版本；模型修复先生成预览，勾选确认后才应用。模型只提出能确认的项目，未提出或未勾选的候选会保留，可再次修复或人工处理。'),
+            h('div', { className: 'sbs-muted' }, '修复只生成新版本，原版本保留；模型修复需先生成预览并勾选确认。未勾选的项目会保留，可稍后修复或人工处理。'),
             hasRepairActions ? h('div', { className: 'sbs-actions' },
               canModelRepair ? h('button', {
                 type: 'button', className: 'sbs-btn', disabled: busy || busyQuality || wbModelRepairBusy || modelCheckRunning || qualityStale || Boolean(wbModelRepairPlan),
@@ -2701,7 +2706,7 @@ window.__ModuleLoader__.load({
               }, h('div', { className: 'sbs-progress-fill sbs-progress-indeterminate-fill' }))) : null,
             wbModelRepairPlan ? h('details', { className: 'sbs-details', open: true },
               h('summary', null, `模型修复预览（${modelPlanItems.length} 项，已选 ${modelSelectedCount} 项）`),
-              h('div', { className: 'sbs-muted' }, '模型只给出建议；勾选后点击“确认应用所选修复”，确认后生成新版本，原版本保留。'),
+              h('div', { className: 'sbs-muted' }, '勾选要应用的修复，点击“确认应用所选修复”后生成新版本，原版本保留。'),
               modelPlanItems.map(item => {
                 const changeText = item.type === 'merge_entities'
                   ? `合并实体：${(item.keys || []).join(' ｜ ')}`
@@ -2732,9 +2737,33 @@ window.__ModuleLoader__.load({
       const wbParseState = wbDraft && wbParse && wbParse.draftId === wbDraft.draftId ? wbParse : null
       const wbParsing = wbParseState?.status === 'running'
       const wbPaused = wbParseState?.status === 'paused'
-      const wbParsePercent = wbParseState && wbParseState.batchesTotal > 0
-        ? Math.min(100, Math.max(0, Math.round((wbParseState.batchesDone / wbParseState.batchesTotal) * 100)))
-        : (wbParseState?.status === 'succeeded' ? 100 : 0)
+      const wbParsePhase = wbParseState?.phase || 'batches'
+      const wbReconcileDone = Math.max(0, Number(wbParseState?.reconcileDone) || 0)
+      const wbReconcileTotal = Math.max(0, Number(wbParseState?.reconcileTotal) || 0)
+      const wbParsePercent = (() => {
+        if (wbParseState?.status === 'succeeded' || wbParsePhase === 'succeeded') return 100
+        if (wbParsePhase === 'reconcile') {
+          const ratio = wbReconcileTotal > 0 ? Math.min(1, wbReconcileDone / wbReconcileTotal) : 1
+          return Math.min(99, Math.round(85 + ratio * 10))
+        }
+        if (wbParsePhase === 'finalize') return 97
+        const batchesTotal = Number(wbParseState?.batchesTotal) || 0
+        const batchesDone = Number(wbParseState?.batchesDone) || 0
+        return Math.min(85, Math.max(0, Math.round((batchesTotal > 0 ? batchesDone / batchesTotal : 0) * 85)))
+      })()
+      const wbReconcileText = wbReconcileTotal > 0 || wbReconcileDone > 0
+        ? `${wbReconcileDone}/${wbReconcileTotal || '?'}`
+        : '准备中'
+      const wbParseProgressText = wbParsePhase === 'reconcile'
+        ? `正在跨批核对：${wbReconcileText} 批（${wbParsePercent}%）`
+        : wbParsePhase === 'finalize'
+          ? `正在整理解析结果（${wbParsePercent}%）`
+          : `正在解析：批次 ${wbParseState?.batchesDone || 0}/${wbParseState?.batchesTotal || 0} · 已处理 ${wbParseState?.entriesDone || 0}/${wbParseState?.entriesTotal || 0} 条（${wbParsePercent}%）${wbParseState?.concurrency ? ` · 同时 ${wbParseState.concurrency} 批` : ''}`
+      const wbParsePausedText = wbParsePhase === 'reconcile'
+        ? `解析已中断：跨批核对已完成 ${wbReconcileText} 批（${wbParsePercent}%）`
+        : wbParsePhase === 'finalize'
+          ? `解析已中断：正在整理解析结果（${wbParsePercent}%）`
+          : `解析已中断：批次已完成 ${wbParseState?.batchesDone || 0}/${wbParseState?.batchesTotal || 0} · 已处理 ${wbParseState?.entriesDone || 0}/${wbParseState?.entriesTotal || 0} 条（${wbParsePercent}%）`
       const wbDraftEntries = Array.isArray(wbDraft?.book?.entries) ? wbDraft.book.entries : []
       const wbEntryPageCount = Math.max(1, Math.ceil(wbDraftEntries.length / SBS_LIST_PAGE_SIZE))
       const wbEntryPageSafe = Math.min(Math.max(1, wbEntryPage), wbEntryPageCount)
@@ -2755,20 +2784,20 @@ window.__ModuleLoader__.load({
         h('div', { className: 'sbs-head' },
           h('h2', null, '沙盒记忆'),
           h('div', { className: 'sbs-toolbar' }, h('button', { type: 'button', className: 'sbs-btn', disabled: loading || busy, onClick: () => setRefreshToken(value => value + 1) }, '刷新'))),
-        h('div', { className: 'sbs-muted' }, '人工录入的实体、事实与连接、事件、人物档案和角色视角；初始世界作为共同根，之后的修改按当前剧情轮次增量保存，回退、重新生成和分叉时随当前线变化。'),
-        h('div', { className: 'sbs-muted' }, '使用 SillyTavern 兼容请求模式时，轮次注入不会生效；这不是插件错误。'),
+        h('div', { className: 'sbs-muted' }, '查看和编辑当前剧情线的实体、事实、事件、人物档案与角色视角；切换分支或回退时，内容随之变化。'),
+        h('div', { className: 'sbs-muted' }, 'SillyTavern 兼容请求模式下，轮次注入不生效，这不是插件故障。'),
         error ? h('div', { className: 'sbs-error' }, error) : null,
         notice ? h('div', { className: 'sbs-notice' }, notice) : null,
         loading ? h('div', { className: 'sbs-empty' }, '读取中…') : null,
         status && !status.ok
           ? h('div', { className: 'sbs-card' },
-            h('div', { className: 'sbs-card-title' }, '当前宿主缺少接口，沙盒记忆暂不可用'),
-            h('div', { className: 'sbs-muted' }, `缺少：${(status.missing || []).join('、') || '未知'}。需要 DSH Tavern 的整局数据、按轮数据、历史读取、轮次注入、插件数据与删局通知接口；正文生成仍可继续。`))
+            h('div', { className: 'sbs-card-title' }, '当前环境缺少接口，沙盒记忆暂不可用'),
+            h('div', { className: 'sbs-muted' }, `缺少：${(status.missing || []).join('、') || '未知'}。请更新 DSH Tavern；正文生成不受影响。`))
           : null,
         status?.ok && !loading
           ? h(React.Fragment, null,
             h('div', { className: 'sbs-tabs' }, tabs.map(([id, label]) => tabButton(id, label))),
-            meta ? h('div', { className: 'sbs-muted' }, `当前世界 ${meta.bytes} 字节 · 初始世界 ${meta.rootBytes ?? meta.bytes} 字节 · 按轮增量 ${meta.turnCount ?? 0} 轮 / ${meta.incrementBytes ?? 0} 字节 · 代次 ${meta.epoch ?? 1} · 第 ${meta.turn ?? '—'} 轮 · 正文版本 ${meta.textVersion ?? '—'} · 召回预算 ${meta.recallBudget} 字`) : null,
+            meta ? h('div', { className: 'sbs-muted' }, `第 ${meta.turn ?? '—'} 轮 · 正文版本 ${meta.textVersion ?? '—'} · 召回预算 ${meta.recallBudget} 字`) : null,
             tab === 'entities' ? h('div', { className: 'sbs-panel' },
               h('div', { className: 'sbs-toolbar' }, h('button', { type: 'button', className: 'sbs-btn sbs-btn-primary', disabled: busy, onClick: () => setEntityDraft({ ...EMPTY_ENTITY }) }, '新增实体')),
               entityDraft ? h(EntityForm, { draft: entityDraft, setDraft: setEntityDraft, onSubmit: saveEntity, onCancel: () => setEntityDraft(null), busy }) : null,
@@ -2785,15 +2814,15 @@ window.__ModuleLoader__.load({
               eventDraft ? h(EventForm, { draft: eventDraft, setDraft: setEventDraft, entities: activeEntities, places, onSubmit: saveEvent, onCancel: () => setEventDraft(null), busy }) : null,
               eventList) : null,
             tab === 'worldbookRules' ? h('div', { className: 'sbs-panel' },
-              h('div', { className: 'sbs-muted' }, '已确认世界书基线中的规则与机制，只读显示；可在条目中注入下一轮。'),
+              h('div', { className: 'sbs-muted' }, '世界书中的规则与机制，只读显示；可注入下一轮。'),
               renderWorldbookSection('规则与机制', wbActiveRules, renderWbRule, '世界书里没有规则与机制。')) : null,
             tab === 'worldbookSettings' ? h('div', { className: 'sbs-panel' },
-              h('div', { className: 'sbs-muted' }, '已确认世界书基线中的条件变体组、条件设定与预设节点，只读显示。条件变体组按条目折叠，条件分支关联的实体也会显示在对应实体下；角色视角显示在对应人物实体下。'),
+              h('div', { className: 'sbs-muted' }, '世界书中的条件变体组、条件设定与预设节点，只读；相关角色视角显示在人物下。'),
               renderWorldbookSection('条件变体组', wbActiveConditionGroups, renderWbConditionGroup, '世界书里没有条件变体组。'),
               renderWorldbookSection('条件设定', wbActiveLatent, renderWbLatent, '世界书里没有条件设定。'),
               renderWorldbookSection('预设节点', wbActivePreset, renderWbPreset, '世界书里没有预设节点。')) : null,
             tab === 'history' ? h('div', { className: 'sbs-panel' },
-              h('div', { className: 'sbs-muted' }, '仅管理当前对局人工记录的单条版本，可逐条恢复；已导入世界书的整本基线版本在“世界书”页的“已导入的世界书基线版本”中管理。'),
+              h('div', { className: 'sbs-muted' }, '这里管理人工记录的单条版本，可逐条恢复；世界书基线的整本版本在“世界书”页管理。'),
               h('div', { className: 'sbs-muted' }, `记录 ${historyEntries.length} 条 · 操作 ${operations.length} 条`),
               historyList,
               h('details', { className: 'sbs-details' },
@@ -2804,41 +2833,41 @@ window.__ModuleLoader__.load({
             tab === 'transfer' ? h('div', { className: 'sbs-panel' },
               h('div', { className: 'sbs-card' },
                 h('div', { className: 'sbs-card-title' }, '导出当前对话的记忆'),
-                h('div', { className: 'sbs-muted' }, '导出当前剧情线上的当前世界：全部记录、全部版本与操作历史，以及全部世界书基线（整本原文与解析结果）；不含日志、备份、非当前线增量与人物卡。'),
+                h('div', { className: 'sbs-muted' }, '导出当前剧情线的记忆：全部记录、版本和操作历史，以及所有世界书基线。不含日志、备份、其他分支的内容和人物卡。'),
                 h('div', { className: 'sbs-actions' },
                   h('button', { type: 'button', className: 'sbs-btn sbs-btn-primary', disabled: busy, onClick: doExport }, busy ? '处理中…' : '生成导出'),
                   exportText ? h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: downloadExport }, '下载文件') : null,
                   exportText ? h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: copyExport }, '复制文本') : null),
                 exportMeta
-                  ? h('div', { className: 'sbs-muted' }, `导出预览：${exportMeta.records} 条记录 · ${exportMeta.versions} 个版本 · ${exportMeta.operations} 条操作 · 世界书 ${exportMeta.worldbooks ?? 0} 本 / ${exportMeta.worldbookVersions ?? 0} 个版本${exportMeta.characterCardName ? ` · 角色卡 ${exportMeta.characterCardName}` : ''} · ${exportMeta.bytes} 字节`)
+                  ? h('div', { className: 'sbs-muted' }, `导出内容：${exportMeta.records} 条记录 · ${exportMeta.versions} 个版本 · 世界书 ${exportMeta.worldbooks ?? 0} 本${exportMeta.characterCardName ? ` · 角色卡 ${exportMeta.characterCardName}` : ''}`)
                   : null,
                 exportText
                   ? h('textarea', { className: 'sbs-textarea', readOnly: true, value: exportText, rows: 8 })
                   : null),
               h('div', { className: 'sbs-card' },
                 h('div', { className: 'sbs-card-title' }, '导入并覆盖'),
-                h('div', { className: 'sbs-muted' }, '选择导出文件或粘贴导出文本。导入会直接覆盖当前对话的记忆、影响该对话所有分支，并连同覆盖当前安装的世界书基线；导入前会自动备份当前记忆与世界书基线。'),
+                h('div', { className: 'sbs-muted' }, '选择导出文件或粘贴导出文本。导入会覆盖当前对话的沙盒记忆和已安装的世界书基线，并影响该对话的所有分支；导入前会自动备份。'),
                 h('div', { className: 'sbs-actions' },
                   h('label', { className: 'sbs-btn' }, '选择文件',
                     h('input', { type: 'file', accept: '.json,application/json', style: { display: 'none' }, onChange: pickImportFile })),
                   h('button', { type: 'button', className: 'sbs-btn sbs-btn-primary', disabled: busy, onClick: doImport }, busy ? '处理中…' : '导入并覆盖')),
-                h('textarea', { className: 'sbs-textarea', placeholder: '可以在这里粘贴导出的 JSON 文本', value: importText, onChange: event => setImportText(event.target.value) })),
+                h('textarea', { className: 'sbs-textarea', placeholder: '可在这里粘贴导出的内容', value: importText, onChange: event => setImportText(event.target.value) })),
               h('div', { className: 'sbs-card' },
                 h('div', { className: 'sbs-card-title' }, '自动备份'),
                 h('div', { className: 'sbs-actions' },
                   h('button', { type: 'button', className: 'sbs-btn', disabled: backupsLoading, onClick: loadBackups }, backupsLoading ? '读取中…' : '刷新备份')),
                 backups.length
                   ? backups.map(backup => h('div', { className: 'sbs-subitem', key: backup.id },
-                h('div', null, `${formatLocalDateTime(backup.at)} · ${backup.records} 条记录 / ${backup.versions} 个版本 / ${backup.operations} 条操作 · 世界书 ${backup.worldbooks ?? 0} 本 · ${backup.bytes} 字节`),
+                h('div', null, `${formatLocalDateTime(backup.at)} · ${backup.records} 条记录 · ${backup.versions} 个版本 · 世界书 ${backup.worldbooks ?? 0} 本`),
                     h('div', { className: 'sbs-actions' },
                       h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => restoreFromBackup(backup) }, '用此备份恢复'))))
                   : h('div', { className: 'sbs-empty' }, backupsLoading ? '读取中…' : '暂无自动备份。')),
-              h('div', { className: 'sbs-muted' }, '导入、导出、恢复与自动备份的成功或失败都会记入日志页的操作事件。')) : null,
+              h('div', { className: 'sbs-muted' }, '导入、导出、恢复与备份的结果会记录在“日志”页。')) : null,
             tab === 'worldbook' ? h('div', { className: 'sbs-panel' },
-              h('div', { className: 'sbs-muted' }, '当前对局人物卡的内置与绑定世界书可便捷直读；其他世界书可从目录额外导入。读取后先解析成预览，确认后才写入世界书基线。这里的“基线版本”按来源世界书跨对局共享，每次导入或修复生成整本基线新版本，切换版本会影响所有使用该来源的对局；当前对局人工记录的单条版本在“历史与回滚”页管理。'),
+              h('div', { className: 'sbs-muted' }, '这里可读取当前对局人物卡的世界书，也可从目录导入其他世界书；解析预览并确认后才会保存。世界书基线按来源跨对局共享，导入或修复会生成新版本，切换版本会影响所有使用该来源的对局。'),
               h('div', { className: 'sbs-card' },
                 h('div', { className: 'sbs-card-title' }, '解析设置'),
-                h('div', { className: 'sbs-muted' }, '同时运行的模型请求数，默认 2。设为 1 时逐批解析；调高可能更快，也更容易触发限流。修改后下一次解析生效。'),
+                h('div', { className: 'sbs-muted' }, '同时运行的模型请求数，默认 2。调高会更快，但可能触发限流；修改在下次解析生效。'),
                 h('div', { className: 'sbs-field-row' },
                   h('label', { className: 'sbs-muted', htmlFor: 'sbs-wb-parse-concurrency' }, '解析并发数'),
                   h('select', {
@@ -2853,9 +2882,9 @@ window.__ModuleLoader__.load({
                     return h('option', { value: String(value), key: value }, String(value))
                   })),
                   wbParseConcurrencySaving ? h('span', { className: 'sbs-muted' }, '保存中…') : null)),
-                h('div', { className: 'sbs-muted' }, '按保守估算的 token 计算单次请求总输入，包含系统提示词、全书目录和条目正文；默认 20K，数值越高批次越少。修改后下一次解析生效。'),
+                h('div', { className: 'sbs-muted' }, '单次请求的输入上限（粗略估算），默认 20K；数值越高批次越少，修改在下次解析生效。'),
                 h('div', { className: 'sbs-field-row' },
-                  h('label', { className: 'sbs-muted', htmlFor: 'sbs-wb-parse-budget' }, '单次请求输入预算（K token，估算）'),
+                  h('label', { className: 'sbs-muted', htmlFor: 'sbs-wb-parse-budget' }, '单次请求输入上限（K token，估算）'),
                   h('input', {
                     id: 'sbs-wb-parse-budget',
                     type: 'number',
@@ -2878,9 +2907,9 @@ window.__ModuleLoader__.load({
                     className: 'sbs-btn',
                     disabled: wbInputBudgetSaving || Number(wbInputBudgetDraft) === wbInputBudget,
                     onClick: changeWorldbookParseInputBudget,
-                  }, wbInputBudgetSaving ? '保存中…' : '保存预算')),
+                  }, wbInputBudgetSaving ? '保存中…' : '保存')),
               h('div', { className: 'sbs-card' },
-                h('div', { className: 'sbs-card-title' }, '当前对局的世界书（便捷直读）'),
+                h('div', { className: 'sbs-card-title' }, '当前对局的世界书'),
                 wbDirect?.card
                   ? h('div', { className: 'sbs-muted' }, `当前人物卡：${wbDirect.card.name || wbDirect.card.id || '—'}`)
                   : null,
@@ -2888,10 +2917,10 @@ window.__ModuleLoader__.load({
                   ? h('div', { className: 'sbs-warning' }, wbDirect.warnings.join('；'))
                   : null,
                 wbDirect === null
-                  ? h('div', { className: 'sbs-empty' }, '尚未读取当前对局世界书。')
+                  ? h('div', { className: 'sbs-empty' }, '尚未读取当前对局的世界书。')
                   : (wbDirect.books && wbDirect.books.length
                     ? wbDirect.books.map(book => h('div', { className: 'sbs-subitem', key: book.sourceKey },
-                      h('div', null, `${book.name} · ${book.kind} · ${book.entryCount} 条（启用 ${book.enabledCount}）${book.fromSnapshot ? ' · 开局快照' : ''}`),
+                      h('div', null, `${book.name} · ${book.kind} · ${book.entryCount} 条（启用 ${book.enabledCount}）${book.fromSnapshot ? ' · 开局时读取' : ''}`),
                       h('div', { className: 'sbs-muted' }, `来源：${book.sourceKey}`),
                       h('div', { className: 'sbs-actions' },
                         h('button', { type: 'button', className: 'sbs-btn', disabled: busy || wbParsing, onClick: () => startWorldbookImport(book, true) }, '读取并解析'))))
@@ -2906,7 +2935,7 @@ window.__ModuleLoader__.load({
                     onClick: () => setWbExtraOpen(open => !open),
                   }, wbExtraOpen ? '收起其他世界书' : '额外导入其他世界书')),
                 wbExtraOpen ? h(React.Fragment, null,
-                  h('div', { className: 'sbs-muted' }, '当前对局角色卡的内置与绑定世界书之外的世界书：独立世界书、其他人物卡的内置世界书。'),
+                  h('div', { className: 'sbs-muted' }, '当前对局角色卡之外的世界书：独立世界书和其他人物卡的内置世界书。'),
                   wbCatalog?.error ? h('div', { className: 'sbs-warning' }, wbCatalog.error) : null,
                   wbCatalog === null
                     ? h('div', { className: 'sbs-empty' }, '尚未读取世界书目录。')
@@ -2918,24 +2947,24 @@ window.__ModuleLoader__.load({
                           h('button', { type: 'button', className: 'sbs-btn', disabled: busy || wbParsing, onClick: () => startWorldbookImport(row, false) }, '解析导入'))))
                       : h('div', { className: 'sbs-empty' }, '没有其他可导入的世界书。'))) : null),
               wbDraft ? h('div', { className: 'sbs-card' },
-                h('div', { className: 'sbs-card-title' }, `世界书草稿：${wbDraft.name || wbDraft.book?.name || '—'}（${wbDraft.sourceKey}）`),
-                h('div', { className: 'sbs-muted' }, `${wbDraft.book?.entries?.length ?? 0} 条原条目，启用 ${(wbDraft.book?.entries || []).filter(entry => entry.enabled !== false).length} 条${wbDraft.fromSnapshot ? ' · 取当前对局人物卡快照' : ''}`),
+                h('div', { className: 'sbs-card-title' }, `待导入的世界书：${wbDraft.name || wbDraft.book?.name || '—'}（${wbDraft.sourceKey}）`),
+                h('div', { className: 'sbs-muted' }, `${wbDraft.book?.entries?.length ?? 0} 条原条目，启用 ${(wbDraft.book?.entries || []).filter(entry => entry.enabled !== false).length} 条${wbDraft.fromSnapshot ? ' · 取自当前对局人物卡' : ''}`),
                 wbParseState && (wbParsing || wbPaused || wbParseState.status === 'succeeded')
                   ? h('div', null,
                     h('div', { className: 'sbs-muted' }, wbParsing
-                      ? `正在解析… 已完成 ${wbParseState.batchesDone}/${wbParseState.batchesTotal} 批 · 已处理 ${wbParseState.entriesDone}/${wbParseState.entriesTotal} 条（${wbParsePercent}%）${wbParseState.concurrency ? ` · 最多同时 ${wbParseState.concurrency} 批` : ''}`
+                      ? wbParseProgressText
                       : wbPaused
-                        ? `解析已中断：已完成 ${wbParseState.batchesDone}/${wbParseState.batchesTotal} 批 · 已处理 ${wbParseState.entriesDone}/${wbParseState.entriesTotal} 条（${wbParsePercent}%）`
+                        ? wbParsePausedText
                         : `解析完成：${wbParseState.batchesDone}/${wbParseState.batchesTotal} 批 · ${wbParseState.entriesDone}/${wbParseState.entriesTotal} 条`),
                     h('div', { className: 'sbs-progress', role: 'progressbar', 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': wbParsePercent },
                       h('div', { className: 'sbs-progress-fill', style: { width: `${wbParsePercent}%` } })))
                   : null,
                 wbPreview || wbParsing ? null
                   : wbPaused
-                    ? h('div', { className: 'sbs-warning' }, '上次解析已中断，已完成进度已保留；点击“继续解析”继续，不会自动请求模型。')
+                    ? h('div', { className: 'sbs-warning' }, '上次解析中断，进度已保留；点击“继续解析”才会继续，不会自动请求模型。')
                     : wbParseState?.status === 'failed'
-                      ? h('div', { className: 'sbs-warning' }, `解析失败：${wbParseState.error || '未知错误'}。未改动已保存基线；可点“重新解析”重试。`)
-                      : h('div', { className: 'sbs-warning' }, '尚无解析结果。可重试解析；解析失败不改任何已保存基线。'),
+                      ? h('div', { className: 'sbs-warning' }, `解析失败：${wbParseState.error || '未知错误'}。已保存的基线不受影响，可点“重新解析”重试。`)
+                      : h('div', { className: 'sbs-warning' }, '尚无解析结果。解析失败不会影响已保存的基线。'),
                 h('div', { className: 'sbs-actions' },
                   wbPreview ? null : h('button', { type: 'button', className: 'sbs-btn', disabled: busy || wbParsing, onClick: parseWorldbookDraft }, wbParsing ? '解析中…' : wbPaused ? '继续解析' : '重新解析'),
                   wbPreview ? h('button', { type: 'button', className: 'sbs-btn sbs-btn-primary', disabled: busy || wbParsing, onClick: commitWorldbook }, '确认导入') : null,
@@ -2973,12 +3002,12 @@ window.__ModuleLoader__.load({
                       h('div', { className: 'sbs-text' }, entry.content || '')))))) : null,
               wbPreview ? h(React.Fragment, null,
                 h('div', { className: 'sbs-card' },
-                  h('div', { className: 'sbs-card-title' }, '解析预览（确认前可逐条编辑或删除）'),
+                  h('div', { className: 'sbs-card-title' }, '解析预览（确认前可修改或删除）'),
                   h('div', { className: 'sbs-muted' }, worldbookCountsText(wbCounts)),
                   h('div', { className: 'sbs-muted' }, `报告：未解析 ${wbPreview.report?.unresolved?.length || 0} · 存疑 ${wbPreview.report?.uncertain?.length || 0} · 条件未触发 ${wbPreview.report?.conditionalUntriggered?.length || 0}`),
                   h('details', { className: 'sbs-details' },
                     h('summary', null, `按来源条目查看（启用 ${wbSourceTotals.entries ?? wbSourceRows.length} 条 · 已产出 ${wbSourceTotals.covered ?? 0} · 未覆盖 ${wbSourceTotals.missing ?? 0} · 规则/结构 ${wbSourceTotals.nonMemory ?? 0} · 有未解析 ${wbSourceTotals.withUnresolved ?? 0}）`),
-                    h('div', { className: 'sbs-muted' }, '先看每条启用条目的产出概况，再展开查看它产出的候选。'),
+                    h('div', { className: 'sbs-muted' }, '先看每条启用条目的产出情况，展开可查看候选。'),
                     h(PagedList, {
                       items: wbSourceRows,
                       resetKey: `source-index:${wbDraft?.draftId || ''}`,
@@ -2991,7 +3020,7 @@ window.__ModuleLoader__.load({
                             h('div', { className: 'sbs-muted' }, `来源：${row.ref} · 实体 ${row.counts?.entities || 0} · 事实 ${row.counts?.facts || 0} · 事件 ${row.counts?.events || 0} · 角色视角 ${row.counts?.roleViews || 0} · 条件设定 ${row.counts?.latentSettings || 0} · 预设节点 ${row.counts?.presetNodes || 0} · 条件组 ${row.counts?.conditionGroups || 0} · 规则 ${row.counts?.rules || 0}`),
                             sourceItems.length
                               ? h('div', { className: 'sbs-text' }, sourceItems.map((text, index) => h('div', { key: `source-item-${index}` }, text)))
-                              : h('div', { className: 'sbs-muted' }, '这条没有产出候选（或只产出了分类）。')))
+                              : h('div', { className: 'sbs-muted' }, '这条没有产出候选。')))
                       },
                     })),
                   h('details', { className: 'sbs-details' },
@@ -3004,7 +3033,7 @@ window.__ModuleLoader__.load({
                 WB_CANDIDATE_GROUPS.map(([group, label]) => renderCandidateList(group, label)),
                 h('details', { className: 'sbs-card sbs-details' },
                   h('summary', { className: 'sbs-card-title' }, `规则/机制（${(wbPreview.rules || []).length}）`),
-                  h('div', { className: 'sbs-muted' }, '整条规则保留原条目；运行逻辑来自混合条目解析，不进入设定记忆。可直接编辑或删除，新增规则需填写标题、正文与来源条目。确认后可在基线内容里查看并注入下一轮。'),
+                  h('div', { className: 'sbs-muted' }, '规则整条保留；运行逻辑不进入设定记忆。可直接编辑或删除；新增规则需填写标题、正文与来源条目。确认后可在基线中查看并注入下一轮。'),
                   h('div', { className: 'sbs-actions' },
                     h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: addRule }, '新增规则')),
                   h(PagedList, {
@@ -3038,8 +3067,8 @@ window.__ModuleLoader__.load({
                   }))) : null,
               h('div', { className: 'sbs-card' },
                 h('div', { className: 'sbs-card-title' }, '已导入的世界书基线版本'),
-                h('div', { className: 'sbs-muted' }, '按来源世界书跨对局共享；每个版本为整本基线（原条目、解析结果、规则与报告）。这些是基线版本，不是当前对局人工记录的单条版本；切换基线版本会影响所有使用该来源的对局。'),
-                h('div', { className: 'sbs-muted' }, '检查统一在此：程序检查为本地检查；模型检查为全量检查（程序候选、全局目录与全部记录扫描），会调用模型并消耗额度。修复操作在下方质量检查区域。'),
+                h('div', { className: 'sbs-muted' }, '按来源跨对局共享；每个版本包含原条目、解析结果、规则与报告。切换版本会影响所有使用该来源的对局。'),
+                h('div', { className: 'sbs-muted' }, '检查统一在此：程序检查在本地完成；模型检查会调用模型并消耗额度，只生成报告。修复在下方质量检查区域操作。'),
                 h('div', { className: 'sbs-actions' },
                   h('button', { type: 'button', className: 'sbs-btn', disabled: wbBaselinesLoading, onClick: loadWorldbookBaselines }, wbBaselinesLoading ? '读取中…' : '刷新基线')),
                 wbQualityLoading ? h('div', { className: 'sbs-muted' }, '正在程序检查…') : null,
@@ -3059,7 +3088,7 @@ window.__ModuleLoader__.load({
                         key: `${baseline.id}-${version.rev}-${baseline.activeRev}`,
                         open: isCurrent ? true : undefined,
                       },
-                      h('summary', { className: 'sbs-muted' }, `v${version.rev} · ${formatLocalDateTime(version.at)} · 原条目 ${version.entries} 条 · 规则/机制 ${version.rules ?? 0} 条 · 实体 ${version.counts?.entities ?? 0} · 事实 ${version.counts?.facts ?? 0} · 事件 ${version.counts?.events ?? 0}${isCurrent ? ' · 当前基线版本' : ''}`),
+                      h('summary', { className: 'sbs-muted' }, `v${version.rev} · ${formatLocalDateTime(version.at)} · 原条目 ${version.entries} 条 · 规则/机制 ${version.rules ?? 0} 条${isCurrent ? ' · 当前基线版本' : ''}`),
                       h('div', { className: 'sbs-actions' },
                         h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => viewWorldbookBaseline(baseline, version.rev) }, '查看'),
                         isCurrent
@@ -3094,7 +3123,7 @@ window.__ModuleLoader__.load({
                     h('div', { className: 'sbs-muted' }, Object.entries(wbDiff.counts || {})
                       .filter(([, counts]) => (counts.added || 0) + (counts.modified || 0) + (counts.removed || 0) > 0)
                       .map(([kind, counts]) => `${WB_DIFF_KIND_LABEL[kind] || kind} 新增 ${counts.added || 0}／修改 ${counts.modified || 0}／删除 ${counts.removed || 0}`)
-                      .join(' · ') || '两个版本没有字段差异。'),
+                      .join(' · ') || '两个版本没有差异。'),
                     h(PagedList, {
                       items: Array.isArray(wbDiff.changes) ? wbDiff.changes : [],
                       resetKey: `diff:${wbView.id}:${wbDiff.fromRev}:${wbDiff.toRev}`,
@@ -3102,7 +3131,7 @@ window.__ModuleLoader__.load({
                       renderItem: (change, index) => h('details', { className: 'sbs-entry', key: `diff-${change.kind}-${change.change}-${change.id || index}-${index}` },
                         h('summary', null, `${WB_DIFF_KIND_LABEL[change.kind] || change.kind} · ${WB_DIFF_CHANGE_LABEL[change.change] || change.change} · ${change.title || change.id || '—'}`),
                         h('div', { className: 'sbs-entry-body' },
-                          change.fields?.length ? h('div', { className: 'sbs-muted' }, `变化字段：${change.fields.join('、')}`) : null,
+                          change.fields?.length ? h('div', { className: 'sbs-muted' }, `变化项：${change.fields.join('、')}`) : null,
                           change.before ? h('div', { className: 'sbs-muted' }, '修改前／删除前：', h('pre', { className: 'sbs-pre' }, JSON.stringify(change.before, null, 2))) : null,
                           change.after ? h('div', { className: 'sbs-muted' }, '修改后／新增：', h('pre', { className: 'sbs-pre' }, JSON.stringify(change.after, null, 2))) : null)),
                     })) : null,
@@ -3112,7 +3141,7 @@ window.__ModuleLoader__.load({
                   h('pre', { className: 'sbs-pre' }, JSON.stringify({ book: wbView.version?.book, report: wbView.version?.report }, null, 2))),
                 wbViewRules.length ? h('div', { className: 'sbs-subitem' },
                   h('div', { className: 'sbs-card-title' }, '规则/机制'),
-                  h('div', { className: 'sbs-muted' }, '整条规则与运行逻辑保留在基线；点击“注入下一轮”后，下一次正文请求会带上该规则。'),
+                  h('div', { className: 'sbs-muted' }, '整条规则与运行逻辑保留在基线；点击“注入下一轮”后，下次正文请求会带上该规则。'),
                   h(PagedList, {
                     items: wbViewRules.map(rule => ({
                       rule,
@@ -3128,8 +3157,8 @@ window.__ModuleLoader__.load({
               h('div', { className: 'sbs-actions' },
                 h('button', { type: 'button', className: 'sbs-btn', disabled: logsLoading, onClick: loadLogs }, logsLoading ? '读取中…' : '刷新日志')),
               h('div', { className: 'sbs-muted' }, logs
-                ? `召回审计 ${logs.recalls?.length || 0} 条 · 操作事件 ${logs.events?.length || 0} 条 · 运行日志 ${logEntries.length} 条；只显示当前对话，重启后仍在。`
-                : '按当前对话显示日志。'),
+                ? `召回审计 ${logs.recalls?.length || 0} 条 · 操作事件 ${logs.events?.length || 0} 条 · 运行日志 ${logEntries.length} 条；仅显示当前对话，重启后仍保留。`
+                : '显示当前对话的日志。'),
               logs ? h('div', { className: 'sbs-card' },
                 h('div', { className: 'sbs-card-title' }, '召回审计'),
                 (logs.recalls || []).length
@@ -3166,8 +3195,8 @@ window.__ModuleLoader__.load({
                   : h('div', { className: 'sbs-empty' }, logLevel === 'all' ? '暂无运行日志。' : '该等级暂无运行日志。')) : null) : null,
             tab === 'debug' ? h('div', { className: 'sbs-panel' },
               h('div', { className: 'sbs-actions' }, h('button', { type: 'button', className: 'sbs-btn', disabled: debugLoading, onClick: loadDebug }, debugLoading ? '读取中…' : '刷新最近一次召回')),
-              h('div', { className: 'sbs-muted' }, '这里只显示最近一次实际召回的记录；不写入整局数据，重启后可能为空。'),
-              debug ? h('pre', { className: 'sbs-pre' }, JSON.stringify(debug, null, 2)) : h('div', { className: 'sbs-empty' }, '本轮尚未召回，发一轮消息后再看。')) : null)
+              h('div', { className: 'sbs-muted' }, '只显示最近一次实际召回的记录；不写入记忆，重启后可能为空。'),
+              debug ? h('pre', { className: 'sbs-pre' }, JSON.stringify(debug, null, 2)) : h('div', { className: 'sbs-empty' }, '还没有召回记录，发一轮消息后再看。')) : null)
           : null)
     }
 
@@ -3187,8 +3216,8 @@ window.__ModuleLoader__.load({
               : h('div', { className: 'sbs-root sbs-panel' },
                 h('style', null, CSS),
                 h('div', { className: 'sbs-card' },
-                  h('div', { className: 'sbs-card-title' }, '当前宿主缺少接口，沙盒记忆暂不可用'),
-                  h('div', { className: 'sbs-muted' }, '需要 DSH Tavern 的侧栏面板与宿主调用接口（tavernUi 第 2 版）；正文生成仍可继续。'))),
+                  h('div', { className: 'sbs-card-title' }, '当前环境缺少接口，沙盒记忆暂不可用'),
+                  h('div', { className: 'sbs-muted' }, '需要 DSH Tavern 的侧栏面板与调用接口（第 2 版）；正文生成不受影响。'))),
           })
         } catch (error) {
           try { console.warn('[dsh-tavern-sandbox] 注册面板失败:', error?.message || error) } catch { /* ignore */ }
