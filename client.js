@@ -153,7 +153,8 @@ window.__ModuleLoader__.load({
     const eventActionLabel = action => ({ export: '导出', import: '导入', restore: '恢复备份', backup: '自动备份' }[action] || String(action || ''))
     const WB_CANDIDATE_GROUPS = [
       ['entities', '实体'], ['facts', '事实与关系'], ['events', '事件'],
-      ['roleViews', '角色视角'], ['latentSettings', '条件设定'], ['presetNodes', '预设节点'],
+      ['roleViews', '角色视角'], ['conditionGroups', '条件变体组'],
+      ['latentSettings', '条件设定'], ['presetNodes', '预设节点'],
     ]
     const MODEL_FINDING_LABEL = {
       contradiction: '事实矛盾',
@@ -940,7 +941,7 @@ window.__ModuleLoader__.load({
         }
       }
 
-      const worldbookCountsText = counts => `实体 ${counts?.entities ?? 0} · 事实 ${counts?.facts ?? 0}（关系 ${counts?.relations ?? 0}） · 事件 ${counts?.events ?? 0} · 角色视角 ${counts?.roleViews ?? 0} · 条件设定 ${counts?.latentSettings ?? 0} · 预设节点 ${counts?.presetNodes ?? 0}`
+      const worldbookCountsText = counts => `实体 ${counts?.entities ?? 0} · 事实 ${counts?.facts ?? 0}（关系 ${counts?.relations ?? 0}） · 事件 ${counts?.events ?? 0} · 角色视角 ${counts?.roleViews ?? 0} · 条件变体组 ${counts?.conditionGroups ?? 0} · 条件设定 ${counts?.latentSettings ?? 0} · 预设节点 ${counts?.presetNodes ?? 0}`
 
       const requestWorldbookParse = async draft => {
         const started = await call(ui, 'worldbook-parse-start', { gameId, draftId: draft.draftId })
@@ -1417,6 +1418,53 @@ window.__ModuleLoader__.load({
         setWbEditing(null)
       }
 
+      const conditionGuardText = conditions => (Array.isArray(conditions) ? conditions : []).map(item => {
+        if (!item || typeof item !== 'object') return ''
+        if (item.op === 'loop') return `循环：${item.header || ''}`
+        const label = item.op === 'not' ? '否则' : '条件'
+        return `${label}${item.condition ? `：${item.condition}` : ''}`
+      }).filter(Boolean).join('；') || '无条件'
+      const conditionActivationText = activation => {
+        if (!activation || typeof activation !== 'object') return '—'
+        const parts = []
+        if (activation.constant) parts.push('常驻')
+        if (Array.isArray(activation.keys) && activation.keys.length) parts.push(`关键词：${activation.keys.join('、')}`)
+        if (Array.isArray(activation.secondaryKeys) && activation.secondaryKeys.length) parts.push(`次级关键词：${activation.secondaryKeys.join('、')}`)
+        if (typeof activation.probability === 'number' && activation.probability !== 100) parts.push(`概率：${activation.probability}%`)
+        if (activation.group) parts.push(`分组：${activation.group}`)
+        return parts.length ? parts.join(' · ') : '—'
+      }
+      const renderConditionGroupContent = item => {
+        const variables = Array.isArray(item?.variables) ? item.variables : []
+        const cases = Array.isArray(item?.cases) ? item.cases : []
+        const tables = Array.isArray(item?.tables) ? item.tables : []
+        const dynamic = Array.isArray(item?.dynamic) ? item.dynamic : []
+        return h('div', null,
+          h('div', { className: 'sbs-muted' }, `变量依赖 ${variables.length} 项 · 激活：${conditionActivationText(item?.activation)}`),
+          variables.length
+            ? h('div', { className: 'sbs-muted' }, `变量：${variables.map(variable => `${variable.path || variable.raw || variable.kind || '—'}${variable.scope ? `（${variable.scope}）` : ''}${variable.access ? ` ${variable.access}` : ''}`).join('；')}`)
+            : null,
+          cases.map((branch, index) => h('div', { className: 'sbs-subitem', key: `condition-case-${index}` },
+            h('div', { className: 'sbs-muted' }, `分支 ${branch.order || index + 1}${branch.line ? ` · 第 ${branch.line} 行` : ''} · ${conditionGuardText(branch.conditions)}`),
+            branch.text ? h('div', { className: 'sbs-text' }, branch.text) : null,
+            branch.definitions && typeof branch.definitions === 'object' && Object.keys(branch.definitions).length
+              ? h('div', { className: 'sbs-muted' }, `局部定义：${Object.entries(branch.definitions).map(([name, definition]) => `${name} = ${definition?.expr ?? ''}`).join('；')}`)
+              : null,
+            Array.isArray(branch.entityRefs) && branch.entityRefs.length
+              ? h('div', { className: 'sbs-muted' }, `关联实体：${branch.entityRefs.join('、')}`)
+              : null)),
+          tables.length
+            ? h('details', { className: 'sbs-subitem' },
+              h('summary', null, `数据表（${tables.length}）`),
+              tables.map((table, index) => h('div', { key: `condition-table-${index}` },
+                h('div', { className: 'sbs-muted' }, `${table?.name || `表 ${index + 1}`}${table?.rowCount != null ? ` · ${table.rowCount} 行` : ''}`),
+                h('pre', { className: 'sbs-pre' }, JSON.stringify(table?.rows ?? table, null, 2)))))
+            : null,
+          dynamic.length
+            ? h('div', { className: 'sbs-muted' }, `动态未展开（${dynamic.length}）：${dynamic.map(entry => `${entry.reason || '动态'}${entry.line ? `（第 ${entry.line} 行）` : ''}`).join('；')}`)
+            : null)
+      }
+
       const candidateSummary = (group, item) => {
         if (!item || typeof item !== 'object') return JSON.stringify(item)
         if (group === 'entities') {
@@ -1431,6 +1479,7 @@ window.__ModuleLoader__.load({
         if (group === 'events') return `事件 · ${item.title}：${item.text}`
         if (group === 'roleViews') return `${item.ownerRef} 知道「${item.about}」${item.targetId ? `（${item.targetKind} ${item.targetId}）` : ''}`
         if (group === 'latentSettings') return `条件设定 · ${item.title}：${item.text}（条件：${item.condition || '—'}）`
+        if (group === 'conditionGroups') return `条件变体组 · ${item.title}：${Array.isArray(item.cases) ? item.cases.length : 0} 个分支`
         return `预设节点 · ${item.title}：${item.text}（时间：${item.timeAnchor || '—'}，触发：${item.trigger || '—'}）`
       }
       const candidateBrief = (group, item) => {
@@ -1444,6 +1493,7 @@ window.__ModuleLoader__.load({
         if (group === 'events') return `事件 · ${item.title || '（无标题）'}`
         if (group === 'roleViews') return `角色视角 · ${item.ownerRef || '—'} 知道「${item.about || '—'}」`
         if (group === 'latentSettings') return `条件设定 · ${item.title || '（无标题）'}`
+        if (group === 'conditionGroups') return `条件变体组 · ${item.title || '（无标题）'} · ${Array.isArray(item.cases) ? item.cases.length : 0} 分支`
         return `预设节点 · ${item.title || '（无标题）'}`
       }
 
@@ -2080,7 +2130,9 @@ window.__ModuleLoader__.load({
                       h('button', { type: 'button', className: 'sbs-btn sbs-btn-primary', disabled: busy, onClick: saveEditCandidate }, '保存'),
                       h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => setWbEditing(null) }, '取消')))
                     : h(React.Fragment, null,
-                    h('div', { className: 'sbs-text' }, candidateSummary(group, item)),
+                    group === 'conditionGroups'
+                      ? renderConditionGroupContent(item)
+                      : h('div', { className: 'sbs-text' }, candidateSummary(group, item)),
                     h('div', { className: 'sbs-muted' }, `来源：${Array.isArray(item.sources) && item.sources.length ? item.sources.join('、') : '—'}${item.uncertain ? ' · 不确定' : ''}`),
                     h('div', { className: 'sbs-actions' },
                       h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => startEditCandidate(group, index) }, '编辑'),
@@ -2091,7 +2143,7 @@ window.__ModuleLoader__.load({
 
       const tabs = [
         ['entities', '实体'], ['facts', '事实与连接'], ['events', '事件'],
-        ['worldbookRules', '规则与机制'], ['worldbookSettings', '设定'], ['history', '历史与回滚'],
+        ['worldbookRules', '规则与机制'], ['worldbookSettings', '条件与分支'], ['history', '历史与回滚'],
         ['transfer', '导入与备份'], ['worldbook', '世界书'], ['logs', '日志'], ['debug', '召回调试'],
       ]
       const logEntries = Array.isArray(logs?.logs) ? logs.logs : []
@@ -2119,6 +2171,16 @@ window.__ModuleLoader__.load({
       }
       const wbActiveLatent = wbActive.flatMap(baseline => (Array.isArray(baseline.parsed?.latentSettings) ? baseline.parsed.latentSettings : []).map(item => ({ item, baseline })))
       const wbActivePreset = wbActive.flatMap(baseline => (Array.isArray(baseline.parsed?.presetNodes) ? baseline.parsed.presetNodes : []).map(item => ({ item, baseline })))
+      const wbActiveConditionGroups = wbActive.flatMap(baseline => (Array.isArray(baseline.parsed?.conditionGroups) ? baseline.parsed.conditionGroups : []).map(item => ({ item, baseline })))
+      const wbConditionCasesByEntity = new Map()
+      for (const entry of wbActiveConditionGroups) {
+        for (const branch of Array.isArray(entry.item?.cases) ? entry.item.cases : []) {
+          for (const ref of Array.isArray(branch.entityRefs) ? branch.entityRefs : []) {
+            if (!wbConditionCasesByEntity.has(ref)) wbConditionCasesByEntity.set(ref, [])
+            wbConditionCasesByEntity.get(ref).push({ baseline: entry.baseline, group: entry.item, case: branch })
+          }
+        }
+      }
       const wbActiveRules = wbActive.flatMap(baseline => (Array.isArray(baseline.rules) ? baseline.rules : []).map(rule => ({ rule, baseline })))
       const wbListText = value => (Array.isArray(value) && value.length ? value.join('、') : '—')
       const wbParticipantText = participants => (Array.isArray(participants) ? participants : [])
@@ -2132,6 +2194,7 @@ window.__ModuleLoader__.load({
       const renderWbEntity = ({ item, baseline }) => {
         const isPerson = entityTypesOf(item).includes('person')
         const roleViews = isPerson ? (wbRoleViewsByOwner.get(item.key) || []) : []
+        const conditionCases = wbConditionCasesByEntity.get(item.key) || []
         const profileFacts = isPerson ? (wbProfileByOwner.get(item.key) || []) : []
         const experienceFacts = isPerson
           ? (wbExperienceByOwner.get(item.key) || []).filter(entry => {
@@ -2167,6 +2230,14 @@ window.__ModuleLoader__.load({
                   h('div', null, `${entry.item.awareness || '知道'}「${entry.item.about || '—'}」${entry.item.targetKind ? ` · ${entry.item.targetKind} ${entry.item.targetId || '—'}` : ' · 未匹配共享命题'}`),
                   h('div', { className: 'sbs-muted' }, wbSourceText(entry.item, entry.baseline)))))
               : null,
+            conditionCases.length
+              ? h('div', { className: 'sbs-section' },
+                h('div', { className: 'sbs-muted' }, `条件分支引用（${conditionCases.length}）`),
+                conditionCases.map((entry, index) => h('div', { className: 'sbs-subitem', key: `condition-${entry.baseline.id}:${entry.group.id}:${index}` },
+                  h('div', null, `${entry.group.title || entry.group.id} · 分支 ${entry.case.order || index + 1}`),
+                  h('div', { className: 'sbs-muted' }, `${conditionGuardText(entry.case.conditions)} · 《${entry.baseline.name}》`),
+                  entry.case.text ? h('div', { className: 'sbs-text' }, entry.case.text) : null)))
+              : null,
             h('div', { className: 'sbs-muted' }, wbSourceText(item, baseline))))
       }
       const renderWbFact = ({ item, baseline }) => {
@@ -2197,6 +2268,11 @@ window.__ModuleLoader__.load({
         h('div', { className: 'sbs-entry-body' },
           h('div', { className: 'sbs-text' }, item.text || ''),
           h('div', { className: 'sbs-muted' }, `时间锚点：${item.timeAnchor || '—'} · 触发：${item.trigger || '—'} · 分支：${item.branch || '—'} · 依赖：${wbListText(item.dependsOn)}`),
+          h('div', { className: 'sbs-muted' }, wbSourceText(item, baseline))))
+      const renderWbConditionGroup = ({ item, baseline }) => h('details', { className: 'sbs-entry', key: `${baseline.id}:${item.id}` },
+        h('summary', null, `条件变体组 · ${item.title || '（无标题）'} · ${Array.isArray(item.cases) ? item.cases.length : 0} 分支${item.uncertain ? ' · 不确定' : ''} · 《${baseline.name}》`),
+        h('div', { className: 'sbs-entry-body' },
+          renderConditionGroupContent(item),
           h('div', { className: 'sbs-muted' }, wbSourceText(item, baseline))))
       const renderWbRule = ({ rule, baseline }) => h('details', { className: 'sbs-entry', key: `${baseline.id}:${rule.id}` },
         h('summary', null, `${rule.kind === 'runtime' ? '运行逻辑' : '整条规则'} · ${rule.title || rule.id} · ${String(rule.text || '').length} 字${rule.trigger ? ` · 触发：${rule.trigger}` : ''} · 《${baseline.name}》`),
@@ -2453,7 +2529,8 @@ window.__ModuleLoader__.load({
               h('div', { className: 'sbs-muted' }, '已确认世界书基线中的规则与机制，只读显示；可在条目中注入下一轮。'),
               renderWorldbookSection('规则与机制', wbActiveRules, renderWbRule, '世界书里没有规则与机制。')) : null,
             tab === 'worldbookSettings' ? h('div', { className: 'sbs-panel' },
-              h('div', { className: 'sbs-muted' }, '已确认世界书基线中的条件设定与预设节点，只读显示。角色视角已显示在对应人物实体下。'),
+              h('div', { className: 'sbs-muted' }, '已确认世界书基线中的条件变体组、条件设定与预设节点，只读显示。条件变体组按条目折叠，条件分支关联的实体也会显示在对应实体下；角色视角显示在对应人物实体下。'),
+              renderWorldbookSection('条件变体组', wbActiveConditionGroups, renderWbConditionGroup, '世界书里没有条件变体组。'),
               renderWorldbookSection('条件设定', wbActiveLatent, renderWbLatent, '世界书里没有条件设定。'),
               renderWorldbookSection('预设节点', wbActivePreset, renderWbPreset, '世界书里没有预设节点。')) : null,
             tab === 'history' ? h('div', { className: 'sbs-panel' },

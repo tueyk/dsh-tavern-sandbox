@@ -52,7 +52,7 @@ test('浏览器入口加载并注册沙盒记忆面板，带兼容模式提示�
   for (const route of ['export-memory', 'import-memory', 'list-backups', 'restore-backup', 'read-logs', 'report-error']) {
     assert.match(source, new RegExp(route))
   }
-  for (const label of ['世界书', '读取并解析', '解析导入', '确认导入', '世界书基线', '已导入的世界书基线版本', '原条目', '解析预览', '回退到此基线版本', '当前基线版本', '仅管理当前对局人工记录的单条版本', '规则/机制', '规则与机制', '设定', '注入下一轮', '正在解析', '解析完成', '解析失败', '解析并发数', '第一页', '上一页', '下一页', '最后一页', '跳转', '质量检查', '基线版本质量检查', '检查统一在此', '程序检查', '模型检查', '模型检查中', '模型修复', '模型检查结果', '模型修复预览', '修复操作', '确认应用所选修复', '取消预览', '补解析缺失条目', '人物信息归入人物档案', '合并同名重复项', '人物档案（', '人物经历（指向事实', '查看事实', '清除筛选', '同名多类型', '共享别名', '同名跨类型实体', '合并此组', '额外导入其他世界书', '收起其他世界书']) {
+  for (const label of ['世界书', '读取并解析', '解析导入', '确认导入', '世界书基线', '已导入的世界书基线版本', '原条目', '解析预览', '回退到此基线版本', '当前基线版本', '仅管理当前对局人工记录的单条版本', '规则/机制', '规则与机制', '条件与分支', '条件变体组', '条件分支引用', '注入下一轮', '正在解析', '解析完成', '解析失败', '解析并发数', '第一页', '上一页', '下一页', '最后一页', '跳转', '质量检查', '基线版本质量检查', '检查统一在此', '程序检查', '模型检查', '模型检查中', '模型修复', '模型检查结果', '模型修复预览', '修复操作', '确认应用所选修复', '取消预览', '补解析缺失条目', '人物信息归入人物档案', '合并同名重复项', '人物档案（', '人物经历（指向事实', '查看事实', '清除筛选', '同名多类型', '共享别名', '同名跨类型实体', '合并此组', '额外导入其他世界书', '收起其他世界书']) {
     assert.match(source, new RegExp(label))
   }
   assert.match(source, /SBS_LIST_PAGE_SIZE = 30/)
@@ -60,6 +60,9 @@ test('浏览器入口加载并注册沙盒记忆面板，带兼容模式提示�
   assert.match(source, /entry\.kind === 'manual'/)
   assert.match(source, /const entitySection =/)
   assert.match(source, /wbRoleViewsByOwner/)
+  assert.match(source, /wbActiveConditionGroups/)
+  assert.match(source, /wbConditionCasesByEntity/)
+  assert.match(source, /renderConditionGroupContent/)
   assert.match(source, /className: 'sbs-entry'/)
   assert.match(source, /className: 'sbs-pagination'/)
   for (const route of [

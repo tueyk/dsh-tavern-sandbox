@@ -10,6 +10,7 @@ import {
   addWorldbookVersion,
   applyWorldbookReconciliation,
   batchEnabledEntries,
+  buildWorldbookConditionGroups,
   buildWorldbookParsePlan,
   buildWorldbookReconciliationChunks,
   buildWorldbookRules,
@@ -41,7 +42,7 @@ import {
   fitPluginData,
   normalizePluginData,
 } from '../lib/logs.mjs'
-import { buildReportFromParsed } from '../lib/worldbook-quality.mjs'
+import { analyzeWorldbookQuality, buildReportFromParsed } from '../lib/worldbook-quality.mjs'
 
 const AT = '2026-12-30T04:00:00.000Z'
 const storedWorldbooksOf = pluginData => normalizeWorldbooks(JSON.parse(pluginData.value).worldbooks, { strict: true })
@@ -343,21 +344,28 @@ test('模板条目经静态预处理后进入模型，原始 EJS／宏语法不�
   const macroItem = items.find(item => item.id === 'entry:1')
   assert.ok(ejsItem && macroItem)
   assert.equal(ejsItem.content.includes('<%'), false)
-  assert.match(ejsItem.content, /阶段一的世界设定正文/)
-  assert.match(ejsItem.content, /阶段二的世界设定正文/)
-  assert.match(ejsItem.content, /【条件：/)
+  assert.equal(ejsItem.content.includes('阶段一的世界设定正文'), false)
+  assert.equal(ejsItem.content.includes('阶段二的世界设定正文'), false)
+  assert.equal(ejsItem.content.includes('【条件：'), false)
   assert.match(ejsItem.content, /【数据表：_ROWS】/)
   assert.match(ejsItem.content, /"名":"甲"/)
+  assert.equal(ejsItem.conditionBranches.length, 2)
+  assert.match(ejsItem.conditionBranches[0].text, /阶段一的世界设定正文/)
+  assert.match(ejsItem.conditionBranches[1].text, /阶段二的世界设定正文/)
+  assert.equal(ejsItem.conditionBranches[1].conditions[0].op, 'not')
   assert.equal(ejsItem.template.syntaxes.ejs, true)
   assert.equal(macroItem.content.includes('{{'), false)
   assert.match(macroItem.content, /前文/)
-  assert.match(macroItem.content, /高阶段正文/)
-  assert.match(macroItem.content, /低阶段正文/)
-  assert.match(macroItem.content, /【条件：/)
+  assert.equal(macroItem.content.includes('高阶段正文'), false)
+  assert.equal(macroItem.content.includes('低阶段正文'), false)
+  assert.equal(macroItem.conditionBranches.length, 2)
+  assert.match(macroItem.conditionBranches[0].text, /高阶段正文/)
+  assert.match(macroItem.conditionBranches[1].text, /低阶段正文/)
   assert.equal(macroItem.template.syntaxes.stMacros, true)
   const prompt = buildWorldbookUserPrompt(batches[0])
   assert.equal(prompt.includes('<%'), false)
   assert.equal(prompt.includes('{{user}}'), false)
+  assert.match(prompt, /conditionBranches/)
 })
 
 test('模板解析失败或没有静态正文时不送模型，并写入未解析报告', () => {
@@ -371,6 +379,77 @@ test('模板解析失败或没有静态正文时不送模型，并写入未解�
   assert.ok(report.unresolved.some(item => item.sources.includes('entry:1') && item.reason === '模板无静态可解析内容'))
 })
 
+test('条件变体组：每个模板条目一组，保留分支、变量、激活、数据表并自动关联实体', () => {
+  const ejs = '<% const _ROWS = [{ 名: "甲" }]; %><% if (stat_data.阶段 === "一") { %>阶段一的张三状态<% } else { %>阶段二的李四状态<% } %>'
+  const sourceEntry = entry(EXTRA_SOURCE, 'entry:0', ejs, { title: '阶段状态', keys: ['阶段'] })
+  sourceEntry.probability = 40
+  const entries = normalizeBookEntries([sourceEntry])
+  const rawGroups = buildWorldbookConditionGroups(entries)
+  assert.equal(rawGroups.length, 1)
+  assert.equal(rawGroups[0].cases.length, 2)
+  const { parsed, report } = normalizeWorldbookProposal({
+    entities: [
+      { entityType: 'person', name: '张三', sources: ['entry:0'] },
+      { entityType: 'person', name: '李四', sources: ['entry:0'] },
+    ],
+    conditionGroups: rawGroups,
+  }, entries)
+  assert.equal(parsed.conditionGroups.length, 1)
+  const group = parsed.conditionGroups[0]
+  assert.equal(group.id, 'condition_1')
+  assert.equal(group.title, '阶段状态')
+  assert.deepEqual(group.sources, ['entry:0'])
+  assert.equal(group.cases.length, 2)
+  assert.equal(group.cases[0].order, 1)
+  assert.equal(group.cases[1].order, 2)
+  assert.ok(group.variables.some(variable => String(variable.path || variable.raw || '').includes('阶段')))
+  assert.equal(group.activation.keys[0], '阶段')
+  assert.equal(group.activation.probability, 40)
+  assert.equal(group.tables.length, 1)
+  assert.equal(group.tables[0].name, '_ROWS')
+  assert.deepEqual(group.cases[0].entityRefs, ['person:张三'])
+  assert.deepEqual(group.cases[1].entityRefs, ['person:李四'])
+  assert.equal(report.counts.conditionGroups, 1)
+  assert.equal(report.conditionalUntriggered.some(item => item.kind === 'conditionGroup'), true)
+})
+
+test('条件变体组：跨批核对合并实体后分支引用跟随合并结果', () => {
+  const entries = normalizeBookEntries([
+    entry(EXTRA_SOURCE, 'entry:0', '<% if (夜) { %>老张戒备<% } %>', { title: '戒备状态' }),
+  ])
+  const normalized = normalizeWorldbookProposal({
+    entities: [
+      { entityType: 'person', name: '张三', sources: ['entry:0'] },
+      { entityType: 'person', name: '老张', sources: ['entry:0'] },
+    ],
+    conditionGroups: buildWorldbookConditionGroups(entries),
+  }, entries)
+  assert.deepEqual(normalized.parsed.conditionGroups[0].cases[0].entityRefs, ['person:老张'])
+  const applied = applyWorldbookReconciliation(normalized.parsed, normalized.report, [{
+    entityMerges: [{ from: 'person:老张', into: 'person:张三', confidence: 'high', reason: '同一个人' }],
+    recordMerges: [],
+    conflicts: [],
+  }], entries)
+  assert.deepEqual(applied.parsed.conditionGroups[0].cases[0].entityRefs, ['person:张三'])
+})
+
+test('条件变体组：只在模板条件分支出现的内容也算已解析来源', () => {
+  const entries = normalizeBookEntries([
+    entry(EXTRA_SOURCE, 'entry:0', '<% if (雨) { %>北门关闭<% } %>', { title: '天气状态' }),
+  ])
+  const normalized = normalizeWorldbookProposal({
+    entities: [],
+    conditionGroups: buildWorldbookConditionGroups(entries),
+  }, entries)
+  const quality = analyzeWorldbookQuality({
+    entries,
+    parsed: normalized.parsed,
+    rules: [],
+    report: normalized.report,
+  })
+  assert.deepEqual(quality.missingEntries, [])
+})
+
 test('超长模板条目不经拆分而整条单独成批', () => {
   const longStatic = '纪元设定正文'.repeat(4000)
   const longEjs = `<% if (x) { %>${longStatic}<% } %>\n纪元触发器尾部`
@@ -382,7 +461,9 @@ test('超长模板条目不经拆分而整条单独成批', () => {
   assert.equal(batches.length, 2)
   assert.deepEqual(batches[0].map(item => item.id), ['entry:0'])
   assert.equal(batches[0][0].content.includes('<%'), false)
-  assert.match(batches[0][0].content, /纪元设定正文/)
+  assert.equal(batches[0][0].content.includes('纪元设定正文'), false)
+  assert.match(batches[0][0].content, /纪元触发器尾部/)
+  assert.match(batches[0][0].conditionBranches[0].text, /纪元设定正文/)
   assert.ok(batches[0][0].template)
   assert.equal(batches[0][0].runtime, true)
   assert.deepEqual(batches[1].map(item => item.id), ['entry:1'])
@@ -398,7 +479,7 @@ test('分批：共享关键词或标题词的条目相邻成组，提示附全�
   const batches = batchEnabledEntries(entries, { maxEntries: 2 })
   assert.deepEqual(batches.map(batch => batch.map(item => item.id)), [['entry:0', 'entry:2'], ['entry:1']])
   const plan = buildWorldbookParsePlan(entries, { maxEntries: 2 })
-  assert.equal(plan.version, 3)
+  assert.equal(plan.version, 4)
   assert.deepEqual(plan.directory.map(row => row.id), ['entry:0', 'entry:1', 'entry:2'])
   const prompt = buildWorldbookUserPrompt(plan.batches[0], { directory: plan.directory })
   assert.match(prompt, /"directory"/)
@@ -1003,6 +1084,44 @@ test('服务：单次输入预算设置进入新解析计划，低预算拆出�
   assert.ok(capturedBatches.length > 2)
   assert.equal(capturedBatches.reduce((sum, batch) => sum + batch.length, 0), 21)
   assert.equal(capturedDirectory.length, 21)
+})
+
+test('服务：模板条件分支生成独立条件组并随基线保存', async () => {
+  const setup = createWorldbookHost()
+  const originalRead = setup.host.readWorldbook
+  const templateEntry = entry(
+    EXTRA_SOURCE,
+    'entry:0',
+    '<% if (stat_data.好感 >= 50) { %>张三信任你。<% } else { %>张三保持戒备。<% } %>',
+    { title: '张三状态', keys: ['张三'] },
+  )
+  setup.host.readWorldbook = async query => query.path === EXTRA_SOURCE.path
+    ? { source: EXTRA_SOURCE, name: '条件书', revision: 'r1', globalEnabled: false, entries: [templateEntry] }
+    : originalRead(query)
+  let capturedBatches = []
+  const service = createMemoryService(setup.host, {
+    getLlm: () => setup.llm,
+    generateWorldbookProposal: async ({ batches }) => {
+      capturedBatches = batches
+      return { entities: [{ entityType: 'person', name: '张三', sources: ['entry:0'] }] }
+    },
+  })
+  const prepared = await service.worldbookPrepare({ gameId: 'game-a', source: EXTRA_SOURCE })
+  const parsed = await service.worldbookParse({ gameId: 'game-a', draftId: prepared.draftId })
+  const item = capturedBatches.flat().find(entryItem => entryItem.id === 'entry:0')
+  assert.ok(item)
+  assert.equal(item.conditionBranches.length, 2)
+  assert.equal(item.content.includes('张三信任你'), false)
+  assert.equal(parsed.parsed.conditionGroups.length, 1)
+  assert.equal(parsed.parsed.conditionGroups[0].cases.length, 2)
+  assert.deepEqual(parsed.parsed.conditionGroups[0].cases[0].entityRefs, ['person:张三'])
+  assert.equal(parsed.report.counts.conditionGroups, 1)
+  await service.worldbookCommit({
+    gameId: 'game-a', draftId: prepared.draftId, preview: { parsed: parsed.parsed },
+  })
+  const read = await service.worldbookRead({ gameId: 'game-a', id: sourceKeyOf(EXTRA_SOURCE) })
+  assert.equal(read.version.parsed.conditionGroups.length, 1)
+  assert.deepEqual(read.version.parsed.conditionGroups[0].cases[1].entityRefs, ['person:张三'])
 })
 
 test('服务：解析按并发数限流请求，每批独立会话，结果仍按批次顺序合并', async () => {
