@@ -10,6 +10,14 @@ window.__ModuleLoader__.load({
     const CATEGORIES = ['原动力', '长期目标', '倾向', '底线', '人格']
     const ENTITY_TYPES = [['person', '人物'], ['place', '地点'], ['object', '关键物品'], ['organization', '组织']]
     const TYPE_LABEL = Object.fromEntries(ENTITY_TYPES)
+    const entityTypesOf = data => {
+      const types = []
+      for (const value of Array.isArray(data?.types) ? data.types : [data?.entityType]) {
+        if (value && TYPE_LABEL[value] && !types.includes(value)) types.push(value)
+      }
+      return types
+    }
+    const entityTypeLabel = data => entityTypesOf(data).map(type => TYPE_LABEL[type] || type).join('、') || '实体'
     const FACT_CATEGORIES = [['base', '世界基础设定'], ['fact', '世界事实／设定'], ['relation', '关系与连接']]
     const FACT_LABEL = { ...Object.fromEntries(FACT_CATEGORIES), profile: '人物档案' }
     const factCategoryOf = value => value === 'relation' ? 'relation' : value === 'base' ? 'base' : value === 'profile' ? 'profile' : 'fact'
@@ -950,6 +958,32 @@ window.__ModuleLoader__.load({
         }
       }
 
+      const mergeWorldbookMultiTypeEntities = async () => {
+        if (busyRef.current || wbQualityBusy || !wbQuality) return
+        const count = wbQuality.sameNameEntities?.length || 0
+        if (!count) return
+        if (typeof window.confirm === 'function'
+          && !window.confirm(`将 ${count} 组同名跨类型实体合并为一个实体，合并类型与来源并改写引用；生成新版本？原版本会保留。`)) return
+        busyRef.current = true
+        setBusy(true)
+        setWbQualityBusy(true)
+        setError('')
+        setNotice('')
+        try {
+          const result = await callWrite(ui, 'worldbook-repair-merge-entities', { gameId, id: wbQuality.id, rev: wbQuality.rev })
+          setNotice(`已合并 ${result.merged} 组同名跨类型实体，生成 v${result.rev}`)
+          await loadWorldbookBaselines()
+          setWbActiveRefresh(value => value + 1)
+          await checkWorldbookQuality({ id: wbQuality.id })
+        } catch (failure) {
+          setError(errorText(failure))
+        } finally {
+          busyRef.current = false
+          setBusy(false)
+          setWbQualityBusy(false)
+        }
+      }
+
       const parseWorldbookDraft = async () => {
         if (busyRef.current || !wbDraft) return
         if (wbParse?.status === 'running' && wbParse.draftId === wbDraft.draftId) return
@@ -1127,7 +1161,7 @@ window.__ModuleLoader__.load({
         if (!item || typeof item !== 'object') return JSON.stringify(item)
         if (group === 'entities') {
           const aliases = Array.isArray(item.aliases) && item.aliases.length ? `（别名：${item.aliases.join('、')}）` : ''
-          return `${item.entityType} · ${item.name}${aliases} · 键 ${item.key || '—'}`
+          return `${entityTypeLabel(item)} · ${item.name}${aliases} · 键 ${item.key || '—'}`
         }
         if (group === 'facts') {
           const category = factCategoryOf(item.category)
@@ -1141,7 +1175,7 @@ window.__ModuleLoader__.load({
       }
       const candidateBrief = (group, item) => {
         if (!item || typeof item !== 'object') return String(item)
-        if (group === 'entities') return `${TYPE_LABEL[item.entityType] || item.entityType || '实体'} · ${item.name || '（无名）'}`
+        if (group === 'entities') return `${entityTypeLabel(item)} · ${item.name || '（无名）'}`
         if (group === 'facts') {
           const category = factCategoryOf(item.category)
           const label = category === 'relation' ? `关系·${item.relationType || '—'}` : FACT_LABEL[category]
@@ -1500,25 +1534,25 @@ window.__ModuleLoader__.load({
       const visibleEntities = activeEntities.filter(row => row.id !== entityDraft?.id)
       const renderEntity = row => {
           const open = expandedId === row.id
-          const type = row.data.entityType
+          const types = entityTypesOf(row.data)
           return h('div', { className: 'sbs-card', key: row.id },
-            h('div', { className: 'sbs-card-title' }, `${TYPE_LABEL[type] || type} · ${row.data.name}`),
+            h('div', { className: 'sbs-card-title' }, `${entityTypeLabel(row.data)} · ${row.data.name}`),
             h('div', { className: 'sbs-muted' }, `别名：${joinList(row.data.aliases) || '无'} · 来源：人工录入／场外设定${row.data.note ? ` · 备注：${row.data.note}` : ''}`),
             h('div', { className: 'sbs-actions' },
               h('button', { type: 'button', className: 'sbs-btn', onClick: () => openEntity(row.id) }, open ? '收起' : '展开'),
               h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => editEntity(row) }, '编辑'),
               h('button', { type: 'button', className: 'sbs-btn sbs-btn-danger', disabled: busy, onClick: () => retire(row) }, '删除')),
             open ? h('div', { className: 'sbs-detail' },
-              type === 'person' ? profileSection(row) : null,
-              type === 'person' ? viewSection(row) : null,
-              type === 'person' ? itemSection(row) : null,
-              type === 'place' ? ruleSection(row) : null,
+              types.includes('person') ? profileSection(row) : null,
+              types.includes('person') ? viewSection(row) : null,
+              types.includes('person') ? itemSection(row) : null,
+              types.includes('place') ? ruleSection(row) : null,
               relatedSection(row)) : null)
       }
       const entitySection = (type, label) => {
         const rows = [
-          ...visibleEntities.filter(row => row.data?.entityType === type).map(row => ({ kind: 'manual', row })),
-          ...wbActiveEntities.filter(({ item }) => item.entityType === type).map(entry => ({ kind: 'worldbook', ...entry })),
+          ...visibleEntities.filter(row => entityTypesOf(row.data).includes(type)).map(row => ({ kind: 'manual', row })),
+          ...wbActiveEntities.filter(({ item }) => entityTypesOf(item).includes(type)).map(entry => ({ kind: 'worldbook', ...entry })),
         ]
         return h('div', { className: 'sbs-section', key: type },
           h('div', { className: 'sbs-section-title' }, `${label}（${rows.length}）`),
@@ -1711,16 +1745,17 @@ window.__ModuleLoader__.load({
         setTab('facts')
       }
       const renderWbEntity = ({ item, baseline }) => {
-        const roleViews = item.entityType === 'person' ? (wbRoleViewsByOwner.get(item.key) || []) : []
-        const profileFacts = item.entityType === 'person' ? (wbProfileByOwner.get(item.key) || []) : []
-        const experienceFacts = item.entityType === 'person'
+        const isPerson = entityTypesOf(item).includes('person')
+        const roleViews = isPerson ? (wbRoleViewsByOwner.get(item.key) || []) : []
+        const profileFacts = isPerson ? (wbProfileByOwner.get(item.key) || []) : []
+        const experienceFacts = isPerson
           ? (wbExperienceByOwner.get(item.key) || []).filter(entry => {
             const name = String(item.name || '')
             return name && String(entry.item?.title || '').includes(name)
           })
           : []
         return h('details', { className: 'sbs-entry', key: `${baseline.id}:${item.key}` },
-          h('summary', null, `${TYPE_LABEL[item.entityType] || item.entityType || '实体'} · ${item.name || '（无名）'} · 《${baseline.name}》`),
+          h('summary', null, `${entityTypeLabel(item)} · ${item.name || '（无名）'} · 《${baseline.name}》`),
           h('div', { className: 'sbs-entry-body' },
             h('div', { className: 'sbs-muted' }, `别名：${wbListText(item.aliases)}`),
             item.note ? h('div', { className: 'sbs-text' }, item.note) : null,
@@ -1802,6 +1837,8 @@ window.__ModuleLoader__.load({
         const missing = Array.isArray(wbQuality.missingEntries) ? wbQuality.missingEntries : []
         const unresolved = Array.isArray(wbQuality.unresolved) ? wbQuality.unresolved : []
         const profileCandidates = Array.isArray(wbQuality.characterProfileFacts) ? wbQuality.characterProfileFacts : []
+        const sameName = Array.isArray(wbQuality.sameNameEntities) ? wbQuality.sameNameEntities : []
+        const sharedAliases = Array.isArray(wbQuality.sharedAliases) ? wbQuality.sharedAliases : []
         const groups = [
           ...(wbQuality.duplicateGroups?.facts || []).map(group => ({ ...group, kind: 'fact' })),
           ...(wbQuality.duplicateGroups?.events || []).map(group => ({ ...group, kind: 'event' })),
@@ -1811,11 +1848,12 @@ window.__ModuleLoader__.load({
         const busyQuality = wbQualityLoading || wbQualityBusy
         return h('div', { className: 'sbs-card' },
           h('div', { className: 'sbs-card-title' }, `质量检查：${wbQuality.name} v${wbQuality.rev}`),
-          h('div', { className: 'sbs-muted' }, `漏解析条目 ${missing.length} · 未解析 ${unresolved.length} · 待归入人物档案 ${profileCandidates.length} · 重复项 ${groups.length} 组`),
+          h('div', { className: 'sbs-muted' }, `漏解析条目 ${missing.length} · 未解析 ${unresolved.length} · 待归入人物档案 ${profileCandidates.length} · 重复项 ${groups.length} 组 · 同名多类型 ${sameName.length} 组 · 共享别名 ${sharedAliases.length} 个`),
           h('div', { className: 'sbs-actions' },
             h('button', { type: 'button', className: 'sbs-btn', disabled: busyQuality, onClick: () => checkWorldbookQuality({ id: wbQuality.id }) }, wbQualityLoading ? '检查中…' : '刷新检查'),
             missing.length ? h('button', { type: 'button', className: 'sbs-btn sbs-btn-primary', disabled: busy || wbQualityBusy, onClick: () => startWorldbookMissingRepair(wbQuality) }, '补解析缺失条目') : null,
             profileCandidates.length ? h('button', { type: 'button', className: 'sbs-btn', disabled: busy || wbQualityBusy, onClick: reclassifyWorldbookProfiles }, '人物信息归入人物档案') : null,
+            sameName.length ? h('button', { type: 'button', className: 'sbs-btn', disabled: busy || wbQualityBusy, onClick: mergeWorldbookMultiTypeEntities }, '合并同名多类型实体') : null,
             groups.length ? h('button', { type: 'button', className: 'sbs-btn', disabled: busy || wbQualityBusy, onClick: mergeWorldbookDuplicates }, '合并同名重复项') : null),
           h('details', { className: 'sbs-details' },
             h('summary', null, `漏解析条目（${missing.length}）`),
@@ -1853,6 +1891,26 @@ window.__ModuleLoader__.load({
                 h('div', null, `${item.title} · ${item.id}`),
                 h('div', { className: 'sbs-text' }, item.text || ''),
                 h('div', { className: 'sbs-muted' }, `原类别：${item.currentCategory === 'base' ? '世界基础设定' : '世界事实／设定'} · 关联：${Array.isArray(item.entityRefs) && item.entityRefs.length ? item.entityRefs.join('、') : '—'} · 来源：${Array.isArray(item.sources) && item.sources.length ? item.sources.join('、') : '—'}`)),
+            })),
+          h('details', { className: 'sbs-details' },
+            h('summary', null, `同名多类型实体（${sameName.length} 组）`),
+            h(PagedList, {
+              items: sameName,
+              resetKey: `${wbQuality.id}:${wbQuality.rev}:samename`,
+              emptyText: '没有同名跨类型的实体。',
+              renderItem: (group, index) => h('div', { className: 'sbs-subitem', key: `same-${index}` },
+                h('div', null, `${group.name} · ${group.count} 条`),
+                h('div', { className: 'sbs-muted' }, (group.items || []).map(item => `${item.key}（${(item.types || [item.entityType]).map(type => TYPE_LABEL[type] || type).join('、')}）`).join(' ｜ '))),
+            })),
+          h('details', { className: 'sbs-details' },
+            h('summary', null, `共享别名（${sharedAliases.length} 个）`),
+            h(PagedList, {
+              items: sharedAliases,
+              resetKey: `${wbQuality.id}:${wbQuality.rev}:aliases`,
+              emptyText: '没有跨实体的共享别名。',
+              renderItem: (group, index) => h('div', { className: 'sbs-subitem', key: `alias-${index}` },
+                h('div', null, group.alias),
+                h('div', { className: 'sbs-muted' }, (group.entities || []).map(entity => `${entity.key}（${entity.name}）`).join(' ｜ '))),
             })),
           h('details', { className: 'sbs-details' },
             h('summary', null, `重复项（${groups.length} 组）`),

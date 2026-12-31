@@ -119,6 +119,7 @@ test('宿主入口注册处理器与轮次注入，不注册 promptSection', () 
     'dsh-tavern-sandbox/worldbook-quality',
     'dsh-tavern-sandbox/worldbook-read',
     'dsh-tavern-sandbox/worldbook-repair-dedupe',
+    'dsh-tavern-sandbox/worldbook-repair-merge-entities',
     'dsh-tavern-sandbox/worldbook-repair-reclassify',
     'dsh-tavern-sandbox/worldbook-restore',
     'dsh-tavern-sandbox/worldbook-save-settings',

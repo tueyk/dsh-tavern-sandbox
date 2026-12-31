@@ -1399,3 +1399,59 @@ test('提案归一化：人物档案接受 profile 类别并必须关联人物�
   assert.equal(parsed.facts[0].title, '甲的性格')
   assert.ok(report.unresolved.some(item => /人物档案需要关联人物实体/.test(item.reason)))
 })
+
+test('提案归一化：同名跨类型实体合并类型，共享别名不把不同实体合并', () => {
+  const entries = normalizeBookEntries([entry(EXTRA_SOURCE, 'entry:0', '荣国府既是地点也是组织；甲商会和乙商会都简称商会。')])
+  const { parsed } = normalizeWorldbookProposal({
+    entities: [
+      { entityType: 'place', name: '荣国府', aliases: ['荣府'], sources: ['entry:0'] },
+      { entityType: 'organization', name: '荣国府', sources: ['entry:0'] },
+      { entityType: 'organization', name: '甲商会', aliases: ['商会'], sources: ['entry:0'] },
+      { entityType: 'organization', name: '乙商会', aliases: ['商会'], sources: ['entry:0'] },
+      { name: '钟楼', types: ['place', 'organization'], sources: ['entry:0'] },
+    ],
+    facts: [{
+      category: 'relation', title: '荣国府归属', text: '荣国府隶属于甲商会。', relationType: '隶属',
+      participants: [
+        { entityRef: 'organization:荣国府', role: '下属' },
+        { entityRef: 'organization:甲商会', role: '上级' },
+      ],
+      sources: ['entry:0'],
+    }],
+  }, entries)
+  const merged = parsed.entities.find(entity => entity.name === '荣国府')
+  assert.equal(parsed.entities.filter(entity => entity.name === '荣国府').length, 1)
+  assert.equal(merged.key, 'place:荣国府')
+  assert.deepEqual(merged.types, ['place', 'organization'])
+  assert.equal(parsed.facts[0].participants[0].entityRef, 'place:荣国府')
+  assert.equal(parsed.entities.filter(entity => ['甲商会', '乙商会'].includes(entity.name)).length, 2)
+  assert.equal(parsed.entities.find(entity => entity.name === '甲商会').key, 'organization:甲商会')
+  assert.equal(parsed.entities.find(entity => entity.name === '乙商会').key, 'organization:乙商会')
+  const clockTower = parsed.entities.find(entity => entity.name === '钟楼')
+  assert.equal(clockTower.key, 'place:钟楼')
+  assert.deepEqual(clockTower.types, ['place', 'organization'])
+})
+
+test('服务：合并同名跨类型实体并改写证据引用', async () => {
+  const setup = createWorldbookHost()
+  const plugin = seededQualityPlugin()
+  const baselineId = sourceKeyOf(EXTRA_SOURCE)
+  const sourceVersion = plugin.worldbooks.baselines[baselineId].versions[0]
+  sourceVersion.parsed.entities.push(
+    { key: 'place:甲宅', entityType: 'place', types: ['place'], name: '甲宅', aliases: [], note: '', sources: ['entry:0'], uncertain: false },
+    { key: 'organization:甲宅', entityType: 'organization', types: ['organization'], name: '甲宅', aliases: [], note: '', sources: ['entry:1'], uncertain: false },
+  )
+  sourceVersion.parsed.facts[0].entityRefs.push('organization:甲宅')
+  setup.pluginData.value = JSON.stringify(plugin)
+  const service = createMemoryService(setup.host, { getLlm: () => setup.llm })
+  const quality = await service.worldbookQuality({ gameId: 'game-a', id: baselineId })
+  assert.equal(quality.sameNameEntities.length, 1)
+  const result = await service.worldbookRepairMergeEntities({ gameId: 'game-a', id: baselineId })
+  assert.equal(result.merged, 1)
+  const saved = JSON.parse(setup.pluginData.value).worldbooks.baselines[baselineId]
+  const merged = saved.versions.at(-1).parsed.entities.find(entity => entity.name === '甲宅')
+  assert.equal(saved.versions.length, 2)
+  assert.deepEqual(merged.types, ['place', 'organization'])
+  assert.equal(merged.key, 'place:甲宅')
+  assert.deepEqual(saved.versions.at(-1).parsed.facts[0].entityRefs, ['person:甲', 'place:甲宅'])
+})

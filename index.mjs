@@ -146,6 +146,7 @@ export function apply(ctx) {
   registerHandle('worldbook-prepare-missing', async args => service.worldbookPrepareMissing(args))
   registerHandle('worldbook-repair-reclassify', async args => service.worldbookRepairReclassify(args))
   registerHandle('worldbook-repair-dedupe', async args => service.worldbookRepairDedupe(args))
+  registerHandle('worldbook-repair-merge-entities', async args => service.worldbookRepairMergeEntities(args))
   registerHandle('worldbook-read', async args => service.worldbookRead(args))
   registerHandle('worldbook-restore', async args => service.worldbookRestore(args))
   registerHandle('worldbook-inject-rule', async args => service.worldbookInjectRule(args))

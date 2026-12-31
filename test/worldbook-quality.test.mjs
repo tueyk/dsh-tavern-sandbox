@@ -5,6 +5,7 @@ import {
   buildReportFromParsed,
   mergeDuplicateItems,
   mergeParsedForMissing,
+  mergeSameNameEntityTypes,
   reclassifyCharacterProfileFacts,
 } from '../lib/worldbook-quality.mjs'
 
@@ -85,4 +86,36 @@ test('补解析合并：实体按 key 合并，新条目重新编号且视角目
   assert.deepEqual(result.parsed.entities[0].aliases, ['新别名'])
   assert.equal(result.parsed.facts.length, 2)
   assert.equal(result.parsed.facts[1].id, 'fact_2')
+})
+
+test('多类型实体：同名跨类型合并类型与来源并改写引用，共享别名不合并实体', () => {
+  const multi = {
+    entities: [
+      { key: 'place:荣国府', entityType: 'place', types: ['place'], name: '荣国府', aliases: ['荣府'], note: '地点说明', sources: ['entry:1'], uncertain: false },
+      { key: 'organization:荣国府', entityType: 'organization', types: ['organization'], name: '荣国府', aliases: [], note: '组织说明', sources: ['entry:2'], uncertain: true },
+      { key: 'organization:甲商会', entityType: 'organization', types: ['organization'], name: '甲商会', aliases: ['商会'], note: '', sources: ['entry:1'], uncertain: false },
+      { key: 'organization:乙商会', entityType: 'organization', types: ['organization'], name: '乙商会', aliases: ['商会'], note: '', sources: ['entry:1'], uncertain: false },
+    ],
+    facts: [{ id: 'fact_1', category: 'fact', title: '荣国府归属', text: '归属甲商会。', entityRefs: ['organization:荣国府', 'organization:甲商会'], participants: [], sources: ['entry:1'], uncertain: false }],
+    events: [{ id: 'event_1', title: '荣国府集会', text: '在荣国府集会。', placeRef: 'organization:荣国府', participants: [{ entityRef: 'organization:荣国府', role: '地点' }], sources: ['entry:1'], uncertain: false }],
+    roleViews: [{ id: 'view_1', ownerRef: 'organization:荣国府', about: '荣国府归属', awareness: '知道', targetKind: 'fact', targetId: 'fact_1', sources: ['entry:1'], uncertain: false }],
+    latentSettings: [], presetNodes: [],
+  }
+  const quality = analyzeWorldbookQuality({ entries: [], parsed: multi, rules: [], report: {} })
+  assert.equal(quality.sameNameEntities.length, 1)
+  assert.equal(quality.sameNameEntities[0].name, '荣国府')
+  assert.equal(quality.sharedAliases.length, 1)
+  assert.equal(quality.sharedAliases[0].alias, '商会')
+  const result = mergeSameNameEntityTypes(multi)
+  assert.equal(result.merged.length, 1)
+  const merged = result.parsed.entities.find(entity => entity.name === '荣国府')
+  assert.equal(result.parsed.entities.filter(entity => entity.name === '荣国府').length, 1)
+  assert.deepEqual(merged.types, ['place', 'organization'])
+  assert.equal(merged.key, 'place:荣国府')
+  assert.deepEqual(merged.sources, ['entry:1', 'entry:2'])
+  assert.deepEqual(result.parsed.facts[0].entityRefs, ['place:荣国府', 'organization:甲商会'])
+  assert.equal(result.parsed.events[0].placeRef, 'place:荣国府')
+  assert.equal(result.parsed.events[0].participants[0].entityRef, 'place:荣国府')
+  assert.equal(result.parsed.roleViews[0].ownerRef, 'place:荣国府')
+  assert.equal(result.parsed.entities.filter(entity => ['甲商会', '乙商会'].includes(entity.name)).length, 2)
 })
