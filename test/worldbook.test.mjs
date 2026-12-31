@@ -2,6 +2,11 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   WORLDBOOK_MODEL_SESSION_PREFIX,
+  WORLDBOOK_MODEL_SYSTEM_PROMPT,
+  WORLDBOOK_RECONCILE_MODEL_SYSTEM_PROMPT,
+  DEFAULT_WORLDBOOK_PARSE_INPUT_BUDGET_K,
+  MAX_WORLDBOOK_PARSE_INPUT_BUDGET_K,
+  MIN_WORLDBOOK_PARSE_INPUT_BUDGET_K,
   addWorldbookVersion,
   applyWorldbookReconciliation,
   batchEnabledEntries,
@@ -12,10 +17,12 @@ import {
   compactWorldbooks,
   createEmptyWorldbooks,
   entriesFromCardBook,
+  estimateWorldbookTokens,
   isMixedEjsEntry,
   isRuleEntry,
   isStructureMarkerEntry,
   normalizeBookEntries,
+  normalizeWorldbookParseInputBudgetK,
   normalizeWorldbookProposal,
   normalizeWorldbooks,
   parseModelJson,
@@ -391,12 +398,43 @@ test('分批：共享关键词或标题词的条目相邻成组，提示附全�
   const batches = batchEnabledEntries(entries, { maxEntries: 2 })
   assert.deepEqual(batches.map(batch => batch.map(item => item.id)), [['entry:0', 'entry:2'], ['entry:1']])
   const plan = buildWorldbookParsePlan(entries, { maxEntries: 2 })
-  assert.equal(plan.version, 2)
+  assert.equal(plan.version, 3)
   assert.deepEqual(plan.directory.map(row => row.id), ['entry:0', 'entry:1', 'entry:2'])
   const prompt = buildWorldbookUserPrompt(plan.batches[0], { directory: plan.directory })
   assert.match(prompt, /"directory"/)
   assert.match(prompt, /"title":\s*"天气系统"/)
   assert.doesNotMatch(prompt, /停用张三/)
+})
+
+test('解析预算：默认 20K token 含系统提示与目录，批次估算不超过预算', () => {
+  assert.equal(DEFAULT_WORLDBOOK_PARSE_INPUT_BUDGET_K, 20)
+  assert.equal(normalizeWorldbookParseInputBudgetK(undefined), 20)
+  assert.equal(normalizeWorldbookParseInputBudgetK(1), MIN_WORLDBOOK_PARSE_INPUT_BUDGET_K)
+  assert.equal(normalizeWorldbookParseInputBudgetK(9999), MAX_WORLDBOOK_PARSE_INPUT_BUDGET_K)
+  assert.ok(estimateWorldbookTokens('中文') > 0)
+  const entries = normalizeBookEntries(Array.from({ length: 21 }, (_, index) =>
+    entry(EXTRA_SOURCE, `entry:${index}`, `第 ${index} 条原文。`.repeat(20), { title: `条目 ${index}` })))
+  const normal = buildWorldbookParsePlan(entries)
+  const wide = buildWorldbookParsePlan(entries, { inputBudgetK: 4 })
+  assert.equal(normal.budgetTokens, 20000)
+  assert.equal(wide.budgetTokens, 4000)
+  assert.equal(normal.inputBudgetK, 20)
+  assert.equal(wide.inputBudgetK, 4)
+  assert.ok(wide.batches.length > normal.batches.length)
+  for (const plan of [normal, wide]) {
+    for (const batch of plan.batches) {
+      const total = estimateWorldbookTokens(WORLDBOOK_MODEL_SYSTEM_PROMPT)
+        + estimateWorldbookTokens(buildWorldbookUserPrompt(batch, { directory: plan.directory }))
+      assert.ok(total <= plan.budgetTokens, `批次估算 ${total} 应不超过预算 ${plan.budgetTokens}`)
+    }
+  }
+  const bigTemplate = normalizeBookEntries([
+    entry(EXTRA_SOURCE, 'entry:0', `<% if (x) { %>${'长文'.repeat(4000)}<% } %>`, { title: '大模板' }),
+  ])
+  assert.throws(
+    () => buildWorldbookParsePlan(bigTemplate, { inputBudgetK: 4 }),
+    error => error.code === 'PARSE_BUDGET_TOO_SMALL',
+  )
 })
 
 test('跨批核对：同类型实体与确定重复记录自动合并，跨类型和矛盾只记未解析', () => {
@@ -443,6 +481,21 @@ test('跨批核对：同类型实体与确定重复记录自动合并，跨类�
   assert.deepEqual(oldNameFact.entityRefs, ['person:张三'])
   assert.ok(applied.report.unresolved.some(item => item.reason.includes('跨批核对') && item.text.includes('时间冲突')))
   assert.ok(applied.report.unresolved.some(item => item.reason.includes('不同实体类型')))
+})
+
+test('跨批核对：候选分块与系统提示合计遵守单次输入预算', () => {
+  const entries = normalizeBookEntries([entry(EXTRA_SOURCE, 'entry:0', '甲地设定。', { title: '甲' })])
+  const facts = Array.from({ length: 20 }, (_, index) => ({
+    category: 'fact', title: `事实${index}`, text: '甲地内容'.repeat(60), sources: ['entry:0'],
+  }))
+  const normalized = normalizeWorldbookProposal({ facts }, entries)
+  const chunks = buildWorldbookReconciliationChunks(normalized.parsed, { budgetTokens: 4000 })
+  assert.ok(chunks.length > 1)
+  for (const chunk of chunks) {
+    const total = estimateWorldbookTokens(WORLDBOOK_RECONCILE_MODEL_SYSTEM_PROMPT)
+      + estimateWorldbookTokens(chunk.prompt)
+    assert.ok(total <= 4000, `核对分块估算 ${total} 应不超过 4000`)
+  }
 })
 
 test('混合条目的运行规则与整条规则分开归一化，非混合来源的运行规则被隔离', () => {
@@ -889,10 +942,18 @@ test('服务：世界书解析并发数默认 2，可设置并持久化，旧数
   const initial = await service.worldbookSettings({ gameId: 'game-a' })
   assert.equal(initial.parseConcurrency, DEFAULT_WORLDBOOK_PARSE_CONCURRENCY)
   assert.equal(initial.maxParseConcurrency, MAX_WORLDBOOK_PARSE_CONCURRENCY)
+  assert.equal(initial.inputBudgetK, DEFAULT_WORLDBOOK_PARSE_INPUT_BUDGET_K)
+  assert.equal(initial.minInputBudgetK, MIN_WORLDBOOK_PARSE_INPUT_BUDGET_K)
+  assert.equal(initial.maxInputBudgetK, MAX_WORLDBOOK_PARSE_INPUT_BUDGET_K)
   const saved = await service.worldbookSaveSettings({ gameId: 'game-a', parseConcurrency: 3 })
   assert.equal(saved.parseConcurrency, 3)
   assert.equal((await service.worldbookSettings({ gameId: 'game-a' })).parseConcurrency, 3)
   assert.equal(JSON.parse(setup.pluginData.value).settings.worldbookParseConcurrency, 3)
+  const budgetSaved = await service.worldbookSaveSettings({ gameId: 'game-a', inputBudgetK: 30 })
+  assert.equal(budgetSaved.inputBudgetK, 30)
+  assert.equal(budgetSaved.parseConcurrency, 3)
+  assert.equal((await service.worldbookSettings({ gameId: 'game-a' })).inputBudgetK, 30)
+  assert.equal(JSON.parse(setup.pluginData.value).settings.worldbookParseInputBudgetK, 30)
   await assert.rejects(
     () => service.worldbookSaveSettings({ gameId: 'game-a', parseConcurrency: 0 }),
     error => error.code === 'INVALID_ARGUMENT',
@@ -901,8 +962,47 @@ test('服务：世界书解析并发数默认 2，可设置并持久化，旧数
     () => service.worldbookSaveSettings({ gameId: 'game-a', parseConcurrency: MAX_WORLDBOOK_PARSE_CONCURRENCY + 1 }),
     error => error.code === 'INVALID_ARGUMENT',
   )
+  await assert.rejects(
+    () => service.worldbookSaveSettings({ gameId: 'game-a', inputBudgetK: MIN_WORLDBOOK_PARSE_INPUT_BUDGET_K - 1 }),
+    error => error.code === 'INVALID_ARGUMENT',
+  )
+  await assert.rejects(
+    () => service.worldbookSaveSettings({ gameId: 'game-a', inputBudgetK: MAX_WORLDBOOK_PARSE_INPUT_BUDGET_K + 1 }),
+    error => error.code === 'INVALID_ARGUMENT',
+  )
+  await assert.rejects(
+    () => service.worldbookSaveSettings({ gameId: 'game-a' }),
+    error => error.code === 'INVALID_ARGUMENT',
+  )
   const legacy = normalizePluginData({ schema: 'dsh-tavern-sandbox/plugin@1', games: {}, worldbooks: createEmptyWorldbooks() })
   assert.equal(legacy.settings.worldbookParseConcurrency, DEFAULT_WORLDBOOK_PARSE_CONCURRENCY)
+  assert.equal(legacy.settings.worldbookParseInputBudgetK, DEFAULT_WORLDBOOK_PARSE_INPUT_BUDGET_K)
+})
+
+test('服务：单次输入预算设置进入新解析计划，低预算拆出更多批次', async () => {
+  const setup = createWorldbookHost()
+  const originalRead = setup.host.readWorldbook
+  const entries = Array.from({ length: 21 }, (_, index) =>
+    entry(EXTRA_SOURCE, `entry:${index}`, `第 ${index} 条预算原文。`.repeat(20), { title: `条目 ${index}` }))
+  setup.host.readWorldbook = async query => query.path === EXTRA_SOURCE.path
+    ? { source: EXTRA_SOURCE, name: '预算书', revision: 'r1', globalEnabled: true, entries }
+    : originalRead(query)
+  let capturedBatches = []
+  let capturedDirectory = []
+  const service = createMemoryService(setup.host, {
+    getLlm: () => setup.llm,
+    generateWorldbookProposal: async ({ batches, directory }) => {
+      capturedBatches = batches
+      capturedDirectory = directory
+      return { facts: [] }
+    },
+  })
+  await service.worldbookSaveSettings({ gameId: 'game-a', inputBudgetK: 4 })
+  const prepared = await service.worldbookPrepare({ gameId: 'game-a', source: EXTRA_SOURCE })
+  await service.worldbookParse({ gameId: 'game-a', draftId: prepared.draftId })
+  assert.ok(capturedBatches.length > 2)
+  assert.equal(capturedBatches.reduce((sum, batch) => sum + batch.length, 0), 21)
+  assert.equal(capturedDirectory.length, 21)
 })
 
 test('服务：解析按并发数限流请求，每批独立会话，结果仍按批次顺序合并', async () => {

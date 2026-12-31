@@ -34,6 +34,9 @@ window.__ModuleLoader__.load({
     const DRAFT_CHUNK_CHARS = 32 * 1024
     const DEFAULT_WORLDBOOK_PARSE_CONCURRENCY = 2
     const MAX_WORLDBOOK_PARSE_CONCURRENCY = 8
+    const DEFAULT_WORLDBOOK_PARSE_INPUT_BUDGET_K = 20
+    const MIN_WORLDBOOK_PARSE_INPUT_BUDGET_K = 4
+    const MAX_WORLDBOOK_PARSE_INPUT_BUDGET_K = 512
     const SBS_LIST_PAGE_SIZE = 30
 
     const call = (ui, path, args) => ui.callHost(`${PLUGIN}/${path}`, args)
@@ -546,6 +549,11 @@ window.__ModuleLoader__.load({
       const [wbParseConcurrency, setWbParseConcurrency] = React.useState(DEFAULT_WORLDBOOK_PARSE_CONCURRENCY)
       const [wbParseConcurrencyMax, setWbParseConcurrencyMax] = React.useState(MAX_WORLDBOOK_PARSE_CONCURRENCY)
       const [wbParseConcurrencySaving, setWbParseConcurrencySaving] = React.useState(false)
+      const [wbInputBudget, setWbInputBudget] = React.useState(DEFAULT_WORLDBOOK_PARSE_INPUT_BUDGET_K)
+      const [wbInputBudgetMin, setWbInputBudgetMin] = React.useState(MIN_WORLDBOOK_PARSE_INPUT_BUDGET_K)
+      const [wbInputBudgetMax, setWbInputBudgetMax] = React.useState(MAX_WORLDBOOK_PARSE_INPUT_BUDGET_K)
+      const [wbInputBudgetDraft, setWbInputBudgetDraft] = React.useState(String(DEFAULT_WORLDBOOK_PARSE_INPUT_BUDGET_K))
+      const [wbInputBudgetSaving, setWbInputBudgetSaving] = React.useState(false)
       const [wbEntryPage, setWbEntryPage] = React.useState(1)
       const [wbEntryPageJump, setWbEntryPageJump] = React.useState('')
       const [wbActive, setWbActive] = React.useState([])
@@ -868,8 +876,21 @@ window.__ModuleLoader__.load({
           const value = Number.isSafeInteger(result?.parseConcurrency)
             ? Math.min(max, Math.max(1, result.parseConcurrency))
             : DEFAULT_WORLDBOOK_PARSE_CONCURRENCY
+          const budgetMin = Number.isSafeInteger(result?.minInputBudgetK) && result.minInputBudgetK >= 1
+            ? result.minInputBudgetK
+            : MIN_WORLDBOOK_PARSE_INPUT_BUDGET_K
+          const budgetMax = Number.isSafeInteger(result?.maxInputBudgetK) && result.maxInputBudgetK >= budgetMin
+            ? result.maxInputBudgetK
+            : MAX_WORLDBOOK_PARSE_INPUT_BUDGET_K
+          const budget = Number.isSafeInteger(result?.inputBudgetK)
+            ? Math.min(budgetMax, Math.max(budgetMin, result.inputBudgetK))
+            : DEFAULT_WORLDBOOK_PARSE_INPUT_BUDGET_K
           setWbParseConcurrencyMax(max)
           setWbParseConcurrency(value)
+          setWbInputBudgetMin(budgetMin)
+          setWbInputBudgetMax(budgetMax)
+          setWbInputBudget(budget)
+          setWbInputBudgetDraft(String(budget))
         } catch {
           // 旧宿主或一次性读取失败时保留默认值，不阻塞世界书页其余功能。
         }
@@ -890,6 +911,32 @@ window.__ModuleLoader__.load({
           setError(errorText(failure))
         } finally {
           setWbParseConcurrencySaving(false)
+        }
+      }
+
+      const changeWorldbookParseInputBudget = async () => {
+        if (wbInputBudgetSaving) return
+        const next = Number(wbInputBudgetDraft)
+        if (!Number.isSafeInteger(next) || next < wbInputBudgetMin || next > wbInputBudgetMax) {
+          setError(`单次请求输入预算需为 ${wbInputBudgetMin} 到 ${wbInputBudgetMax} 的整数（K token）`)
+          return
+        }
+        if (next === wbInputBudget) {
+          setWbInputBudgetDraft(String(wbInputBudget))
+          return
+        }
+        setWbInputBudgetSaving(true)
+        setError('')
+        try {
+          const result = await call(ui, 'worldbook-save-settings', { gameId, inputBudgetK: next })
+          const saved = Number.isSafeInteger(result?.inputBudgetK) ? result.inputBudgetK : next
+          setWbInputBudget(saved)
+          setWbInputBudgetDraft(String(saved))
+          setNotice(`单次请求输入预算已设为 ${saved}K token（按保守估算），下一次解析生效`)
+        } catch (failure) {
+          setError(errorText(failure))
+        } finally {
+          setWbInputBudgetSaving(false)
         }
       }
 
@@ -2470,6 +2517,32 @@ window.__ModuleLoader__.load({
                     return h('option', { value: String(value), key: value }, String(value))
                   })),
                   wbParseConcurrencySaving ? h('span', { className: 'sbs-muted' }, '保存中…') : null)),
+                h('div', { className: 'sbs-muted' }, '按保守估算的 token 计算单次请求总输入，包含系统提示词、全书目录和条目正文；默认 20K，数值越高批次越少。修改后下一次解析生效。'),
+                h('div', { className: 'sbs-field-row' },
+                  h('label', { className: 'sbs-muted', htmlFor: 'sbs-wb-parse-budget' }, '单次请求输入预算（K token，估算）'),
+                  h('input', {
+                    id: 'sbs-wb-parse-budget',
+                    type: 'number',
+                    className: 'sbs-input',
+                    style: { maxWidth: '120px' },
+                    min: wbInputBudgetMin,
+                    max: wbInputBudgetMax,
+                    step: 1,
+                    value: wbInputBudgetDraft,
+                    disabled: wbInputBudgetSaving,
+                    onChange: event => setWbInputBudgetDraft(event.target.value),
+                    onKeyDown: event => {
+                      if (event.key !== 'Enter') return
+                      event.preventDefault()
+                      changeWorldbookParseInputBudget()
+                    },
+                  }),
+                  h('button', {
+                    type: 'button',
+                    className: 'sbs-btn',
+                    disabled: wbInputBudgetSaving || Number(wbInputBudgetDraft) === wbInputBudget,
+                    onClick: changeWorldbookParseInputBudget,
+                  }, wbInputBudgetSaving ? '保存中…' : '保存预算')),
               h('div', { className: 'sbs-card' },
                 h('div', { className: 'sbs-card-title' }, '当前对局的世界书（便捷直读）'),
                 wbDirect?.card
