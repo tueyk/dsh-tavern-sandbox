@@ -188,6 +188,14 @@ window.__ModuleLoader__.load({
       merge_duplicate_records: '合并重复记录',
       manual_review: '人工核对',
     }
+    const MODEL_PHASE_LABEL = {
+      preparing: '准备数据',
+      candidate: '判断程序候选',
+      directory: '检查全局目录',
+      verify: '核对跨批候选',
+      scan: '扫描全部记录',
+      done: '完成',
+    }
     const downloadText = (filename, text) => {
       if (typeof window === 'undefined' || typeof window.document === 'undefined') return false
       if (typeof window.Blob !== 'function' || !window.URL || typeof window.URL.createObjectURL !== 'function') return false
@@ -258,6 +266,7 @@ window.__ModuleLoader__.load({
 .sbs-warning { color: #a35c00; font-size: 12px; }
 .sbs-progress { height: 8px; border-radius: 999px; overflow: hidden; background: color-mix(in srgb, currentColor 12%, transparent); }
 .sbs-progress-fill { height: 100%; border-radius: 999px; background: var(--dsw-alias-state-business-primary, #2f6fed); transition: width .2s ease; }
+.sbs-model-progress { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
 .sbs-pre { white-space: pre-wrap; word-break: break-word; background: color-mix(in srgb, currentColor 5%, transparent); border-radius: 6px; padding: 8px; max-height: 360px; overflow: auto; }
 .sbs-details { border-top: 1px solid var(--dsw-alias-border-l2, color-mix(in srgb, currentColor 12%, transparent)); padding-top: 8px; }
 .sbs-details summary { cursor: pointer; font-weight: 600; }
@@ -772,7 +781,7 @@ window.__ModuleLoader__.load({
       const restoreFromBackup = async backup => {
         if (busyRef.current) return
         if (typeof window.confirm === 'function'
-          && !window.confirm(`用 ${backup.at} 的备份覆盖当前对话的沙盒记忆？覆盖前会再次备份当前记忆。`)) return
+          && !window.confirm(`用 ${formatLocalDateTime(backup.at)} 的备份覆盖当前对话的沙盒记忆？覆盖前会再次备份当前记忆。`)) return
         busyRef.current = true
         setBusy(true)
         setError('')
@@ -1056,7 +1065,13 @@ window.__ModuleLoader__.load({
             gameId, id: target.id, rev: target.rev,
           })
           if (!started?.taskId) throw clientError('worldbook-model-check', '宿主未返回模型检查任务')
-          setWbModelCheckJob({ taskId: started.taskId, id: target.id, rev: target.rev, status: 'running' })
+          setWbModelCheckJob({
+            taskId: started.taskId,
+            id: target.id,
+            rev: target.rev,
+            status: 'running',
+            progress: started.progress || { phase: 'preparing', percent: 2 },
+          })
           setNotice('模型检查进行中…')
         } catch (failure) {
           setWbModelCheckJob(null)
@@ -1069,7 +1084,7 @@ window.__ModuleLoader__.load({
       const startWorldbookModelRepair = async () => {
         if (!wbQuality || wbModelRepairBusy || wbModelCheckJob?.status === 'running') return
         if (typeof window.confirm === 'function'
-          && !window.confirm('模型修复会再次调用当前对局的后台模型并消耗额度；先生成修复预览，不会直接修改基线。继续？')) return
+          && !window.confirm('模型修复会调用当前对局的后台模型并消耗额度；先生成修复预览，不会直接修改基线。继续？')) return
         setWbModelRepairBusy(true)
         setError('')
         setNotice('')
@@ -1430,17 +1445,24 @@ window.__ModuleLoader__.load({
             const next = await callLarge(ui, 'worldbook-model-check-status', { gameId, taskId: job.taskId }, gameId)
             if (!alive || !next || next.taskId !== job.taskId) return
             if (next.status === 'running') {
+              setWbModelCheckJob(prev => prev && prev.taskId === job.taskId
+                ? { ...prev, status: 'running', progress: next.progress || prev.progress }
+                : prev)
               timer = setTimeout(poll, 800)
               return
             }
             if (next.status === 'succeeded' && next.result) {
-              setWbModelCheckJob(prev => prev && prev.taskId === job.taskId ? { ...prev, status: 'succeeded' } : prev)
+              setWbModelCheckJob(prev => prev && prev.taskId === job.taskId
+                ? { ...prev, status: 'succeeded', progress: next.progress || prev.progress }
+                : prev)
               setWbModelCheck(next.result)
               setNotice(`模型检查完成：发现 ${(next.result.findings || []).length} 条问题，候选判断 ${(next.result.candidateJudgments || []).length} 条`)
               return
             }
             const message = next.error || '模型检查未返回有效结果'
-            setWbModelCheckJob(prev => prev && prev.taskId === job.taskId ? { ...prev, status: 'failed', error: message } : prev)
+            setWbModelCheckJob(prev => prev && prev.taskId === job.taskId
+              ? { ...prev, status: 'failed', error: message, progress: next.progress || prev.progress }
+              : prev)
             setError(`模型检查失败：${message}`)
           } catch (failure) {
             if (!alive) return
@@ -1849,7 +1871,7 @@ window.__ModuleLoader__.load({
             h('div', { className: 'sbs-card-title' }, `${kindLabel(record.kind)} · ${historyTitle(latest)}`, h('span', { className: 'sbs-badge' }, record.activeRev == null ? '已删除' : '使用中')),
             h('div', { className: 'sbs-muted' }, `记录 ${id} · 共 ${versions.length} 个版本`),
             versions.map(version => h('div', { className: 'sbs-version', key: version.rev },
-              h('div', { className: 'sbs-muted' }, `v${version.rev} · ${kindLabel(version.kind)} · ${version.createdAt}${record.activeRev === version.rev ? ' · 当前版本' : ''}`),
+              h('div', { className: 'sbs-muted' }, `v${version.rev} · ${kindLabel(version.kind)} · ${formatLocalDateTime(version.createdAt)}${record.activeRev === version.rev ? ' · 当前版本' : ''}`),
               h('div', { className: 'sbs-text' }, versionPreview(version)),
               record.activeRev === version.rev || version.kind !== record.kind
                 ? null
@@ -2042,6 +2064,10 @@ window.__ModuleLoader__.load({
         const modelJudgments = Array.isArray(modelCheck?.candidateJudgments) ? modelCheck.candidateJudgments : []
         const modelPlanItems = Array.isArray(wbModelRepairPlan?.items) ? wbModelRepairPlan.items : []
         const modelSelectedCount = modelPlanItems.filter(item => wbModelRepairSelected[item.id]).length
+        const programRepairCount = profileCandidates.length + sameName.length + groups.length + sharedAliases.length
+        const canModelRepair = Boolean(modelCheck) || programRepairCount > 0
+        const modelCheckPercent = Math.max(0, Math.min(100, Math.round(Number(wbModelCheckJob?.progress?.percent) || 0)))
+        const modelCheckPhaseLabel = MODEL_PHASE_LABEL[wbModelCheckJob?.progress?.phase] || '准备数据'
         return h('div', { className: 'sbs-card' },
           h('div', { className: 'sbs-card-title' }, `基线版本质量检查：${wbQuality.name} v${wbQuality.rev}`),
           h('div', { className: 'sbs-muted' }, `漏解析条目 ${missing.length} · 未解析 ${unresolved.length} · 待归入人物档案 ${profileCandidates.length} · 重复项 ${groups.length} 组 · 同名多类型 ${sameName.length} 组 · 共享别名 ${sharedAliases.length} 个`),
@@ -2051,7 +2077,7 @@ window.__ModuleLoader__.load({
               type: 'button', className: 'sbs-btn', disabled: busy || busyQuality || wbModelCheckStarting || modelCheckRunning,
               onClick: () => startWorldbookModelCheck(wbQuality),
             }, wbModelCheckStarting || modelCheckRunning ? '模型检查中…' : '模型检查'),
-            modelCheck ? h('button', {
+            canModelRepair ? h('button', {
               type: 'button', className: 'sbs-btn', disabled: busy || busyQuality || wbModelRepairBusy || modelCheckRunning || Boolean(wbModelRepairPlan),
               onClick: startWorldbookModelRepair,
             }, wbModelRepairBusy ? '生成预览中…' : '模型修复') : null,
@@ -2135,7 +2161,12 @@ window.__ModuleLoader__.load({
                   (group.items || []).map((item, itemIndex) => h('div', { className: 'sbs-muted', key: `${item.id || 'item'}-${itemIndex}` },
                     `${item.id || '—'} · ${item.occurredAt || item.trigger || ''}${item.timeAnchor ? ` · 锚点：${item.timeAnchor}` : ''} · 来源：${Array.isArray(item.sources) && item.sources.length ? item.sources.join('、') : '—'}`)))),
             })),
-          modelCheckRunning ? h('div', { className: 'sbs-muted' }, '模型检查进行中…') : null,
+          modelCheckRunning ? h('div', { className: 'sbs-model-progress' },
+            h('div', { className: 'sbs-muted' }, `模型检查中… ${modelCheckPercent}% · ${modelCheckPhaseLabel}`),
+            h('div', {
+              className: 'sbs-progress', role: 'progressbar',
+              'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': modelCheckPercent,
+            }, h('div', { className: 'sbs-progress-fill', style: { width: `${modelCheckPercent}%` } }))) : null,
           modelCheck ? h('details', { className: 'sbs-details', open: true },
             h('summary', null, `模型检查结果（问题 ${modelFindings.length} · 候选判断 ${modelJudgments.length}）`),
             h('div', { className: 'sbs-muted' }, '模型检查只生成报告，不修改基线；如需修复，点“模型修复”生成预览并确认。'),
@@ -2256,7 +2287,7 @@ window.__ModuleLoader__.load({
               h('details', { className: 'sbs-details' },
                 h('summary', null, '操作历史'),
                 operations.length
-                  ? operations.map(operation => h('div', { className: 'sbs-muted', key: operation.seq }, `#${operation.seq} · ${operation.at} · ${actionLabel(operation.action)} · ${operation.targetId} · ${operation.fromRev == null ? '—' : `v${operation.fromRev}`} → ${operation.toRev == null ? '—' : `v${operation.toRev}`}`))
+                  ? operations.map(operation => h('div', { className: 'sbs-muted', key: operation.seq }, `#${operation.seq} · ${formatLocalDateTime(operation.at)} · ${actionLabel(operation.action)} · ${operation.targetId} · ${operation.fromRev == null ? '—' : `v${operation.fromRev}`} → ${operation.toRev == null ? '—' : `v${operation.toRev}`}`))
                   : h('div', { className: 'sbs-empty' }, '暂无操作记录。'))) : null,
             tab === 'transfer' ? h('div', { className: 'sbs-panel' },
               h('div', { className: 'sbs-card' },
@@ -2286,7 +2317,7 @@ window.__ModuleLoader__.load({
                   h('button', { type: 'button', className: 'sbs-btn', disabled: backupsLoading, onClick: loadBackups }, backupsLoading ? '读取中…' : '刷新备份')),
                 backups.length
                   ? backups.map(backup => h('div', { className: 'sbs-subitem', key: backup.id },
-                    h('div', null, `${backup.at} · ${backup.records} 条记录 / ${backup.versions} 个版本 / ${backup.operations} 条操作 · 世界书 ${backup.worldbooks ?? 0} 本 · ${backup.bytes} 字节`),
+                h('div', null, `${formatLocalDateTime(backup.at)} · ${backup.records} 条记录 / ${backup.versions} 个版本 / ${backup.operations} 条操作 · 世界书 ${backup.worldbooks ?? 0} 本 · ${backup.bytes} 字节`),
                     h('div', { className: 'sbs-actions' },
                       h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => restoreFromBackup(backup) }, '用此备份恢复'))))
                   : h('div', { className: 'sbs-empty' }, backupsLoading ? '读取中…' : '暂无自动备份。')),
@@ -2474,14 +2505,14 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'sbs-card-title' }, '召回审计'),
                 (logs.recalls || []).length
                   ? (logs.recalls || []).slice().reverse().map((item, index) => h('details', { className: 'sbs-details', key: `${item.at || ''}-${item.turn ?? 'x'}-${index}` },
-                    h('summary', null, `${item.at || ''} · 第 ${item.turn ?? '—'} 轮 · 版本 ${item.textVersion ?? '—'} · 命中实体 ${item.matchedEntities?.length || 0} · 入选 ${item.included?.length || 0} · 省略 ${item.omitted?.length || 0} · 输出 ${item.outputLength ?? 0} 字${item.error ? ' · 失败' : ''}`),
+                    h('summary', null, `${formatLocalDateTime(item.at)} · 第 ${item.turn ?? '—'} 轮 · 版本 ${item.textVersion ?? '—'} · 命中实体 ${item.matchedEntities?.length || 0} · 入选 ${item.included?.length || 0} · 省略 ${item.omitted?.length || 0} · 输出 ${item.outputLength ?? 0} 字${item.error ? ' · 失败' : ''}`),
                     h('pre', { className: 'sbs-pre' }, JSON.stringify(item, null, 2))))
                   : h('div', { className: 'sbs-empty' }, '暂无召回审计。')) : null,
               logs ? h('div', { className: 'sbs-card' },
                 h('div', { className: 'sbs-card-title' }, '操作事件'),
                 (logs.events || []).length
                   ? (logs.events || []).slice().reverse().map((item, index) => h('div', { className: 'sbs-subitem', key: `${item.at || ''}-${item.action || ''}-${index}` },
-                    h('div', null, `${item.at || ''} · ${eventActionLabel(item.action)} · ${item.ok ? '成功' : '失败'}`),
+                    h('div', null, `${formatLocalDateTime(item.at)} · ${eventActionLabel(item.action)} · ${item.ok ? '成功' : '失败'}`),
                     h('div', { className: 'sbs-muted' }, item.error
                       ? `原因：${item.error}`
                       : (item.summary ? Object.entries(item.summary).map(([key, value]) => `${key}: ${value}`).join(' · ') : ''))))
@@ -2499,7 +2530,7 @@ window.__ModuleLoader__.load({
                   ? visibleLogs.slice().reverse().map((item, index) => {
                     const level = LOG_LEVEL_LABEL[item.level] ? item.level : 'info'
                     return h('div', { className: 'sbs-subitem', key: `${item.at || ''}-${level}-${item.category || ''}-${index}` },
-                      h('div', null, `${item.at || ''} `, h('span', { className: `sbs-badge sbs-log-level sbs-log-level-${level}` }, LOG_LEVEL_LABEL[level]),
+                      h('div', null, `${formatLocalDateTime(item.at)} `, h('span', { className: `sbs-badge sbs-log-level sbs-log-level-${level}` }, LOG_LEVEL_LABEL[level]),
                         ` · ${item.category || '日志'}${item.turn != null ? ` · 第 ${item.turn} 轮` : ''}`),
                       h('div', { className: 'sbs-muted' }, item.message || ''))
                   })

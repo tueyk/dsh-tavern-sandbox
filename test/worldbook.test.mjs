@@ -1516,6 +1516,9 @@ test('服务：模型检查走后端模型且不改基线，模型修复先预�
     yield { type: 'finish', reason: { kind: 'stop' } }
   }
   const service = createMemoryService(setup.host, { getLlm: () => setup.llm })
+  const directPlan = await service.worldbookModelRepairPlan({ gameId: 'game-a', id: baselineId })
+  assert.equal(directPlan.items.length, 4)
+  assert.equal(JSON.parse(setup.pluginData.value).worldbooks.baselines[baselineId].versions.length, 1)
   const started = await service.worldbookModelCheckStart({ gameId: 'game-a', id: baselineId })
   assert.match(started.taskId, /^wbcheck_/)
   let status = null
@@ -1525,6 +1528,7 @@ test('服务：模型检查走后端模型且不改基线，模型修复先预�
     await new Promise(resolve => setTimeout(resolve, 5))
   }
   assert.equal(status.status, 'succeeded')
+  assert.equal(status.progress.percent, 100)
   assert.equal(status.result.findings.length, 1)
   assert.equal(status.result.findings[0].relatedFactIds.length, 2)
   assert.ok(status.result.candidateJudgments.some(item => item.kind === 'same_name_entity' && item.ref === '甲宅' && item.decision === 'merge'))
@@ -1630,4 +1634,58 @@ test('增量存储与导出：首版完整快照，后续版本按父版本差�
     () => normalizeWorldbooks(broken, { strict: true }),
     error => error.code === 'INVALID_IMPORT',
   )
+})
+
+test('服务：模型检查先筛全局目录再核对候选组，传输失败可重试', async () => {
+  const setup = createWorldbookHost()
+  const plugin = seededQualityPlugin()
+  const baselineId = sourceKeyOf(EXTRA_SOURCE)
+  const sourceVersion = plugin.worldbooks.baselines[baselineId].versions[0]
+  sourceVersion.parsed.entities.push(
+    { key: 'place:甲宅', entityType: 'place', types: ['place'], name: '甲宅', aliases: [], note: '甲的住处', sources: ['entry:0'], uncertain: false },
+    { key: 'organization:甲宅', entityType: 'organization', types: ['organization'], name: '甲宅', aliases: [], note: '甲宅也是组织', sources: ['entry:0'], uncertain: false },
+  )
+  setup.pluginData.value = JSON.stringify(plugin)
+  let directoryCalls = 0
+  let verifyCalls = 0
+  setup.llm.stream = async function* (request) {
+    const user = request?.messages?.[0]?.content?.[0]?.text || ''
+    let body = { judgments: [], findings: [] }
+    if (user.includes('模式：directory')) {
+      directoryCalls += 1
+      if (directoryCalls === 1) {
+        const failure = new Error('Stream ended without finish_reason')
+        failure.code = 'TRANSPORT'
+        throw failure
+      }
+      body = { clusters: [{ kind: 'duplicate_entity', entityCodes: ['E2', 'E3'], reason: '同名的地点与组织' }] }
+    } else if (user.includes('模式：verify')) {
+      verifyCalls += 1
+      body = {
+        findings: [{
+          category: 'duplicate_entity', severity: 'high', title: '甲宅可能重复', description: '同名实体需要核对',
+          evidence: 'place:甲宅 与 organization:甲宅', relatedEntityKeys: ['place:甲宅', 'organization:甲宅'],
+          suggestedAction: 'merge_entities',
+        }],
+      }
+    }
+    yield { type: 'text-delta', text: JSON.stringify(body) }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  }
+  const service = createMemoryService(setup.host, { getLlm: () => setup.llm })
+  const started = await service.worldbookModelCheckStart({ gameId: 'game-a', id: baselineId })
+  let status = null
+  for (let index = 0; index < 300; index += 1) {
+    status = await service.worldbookModelCheckStatus({ gameId: 'game-a', taskId: started.taskId })
+    if (status.status !== 'running') break
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.equal(status.status, 'succeeded')
+  assert.equal(directoryCalls, 2)
+  assert.equal(verifyCalls, 1)
+  assert.equal(status.progress.percent, 100)
+  assert.equal(status.result.findings.length, 1)
+  assert.equal(status.result.findings[0].title, '甲宅可能重复')
+  assert.deepEqual(status.result.findings[0].relatedEntityKeys, ['place:甲宅', 'organization:甲宅'])
+  assert.equal(JSON.parse(setup.pluginData.value).worldbooks.baselines[baselineId].versions.length, 1)
 })
