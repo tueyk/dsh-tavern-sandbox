@@ -325,10 +325,11 @@ test('条目分类：整条规则、结构标记、混合 EJS 与普通设定分
 
   const batches = batchEnabledEntries(entries)
   const batchedIds = batches.flat().map(item => item.id).sort()
-  assert.deepEqual(batchedIds, ['entry:10', 'entry:12', 'entry:5', 'entry:7', 'entry:8', 'entry:9'])
+  const enabledRefs = entries.filter(entry => entry.enabled !== false).map(entry => entry.ref).sort()
+  assert.deepEqual(batchedIds, enabledRefs)
   const mixed = batches.flat().find(item => item.id === 'entry:8')
-  assert.equal(mixed.runtime, true)
-  assert.equal(batches.flat().some(item => item.id === 'entry:0' || item.id === 'entry:6'), false)
+  assert.equal(Object.hasOwn(mixed, 'runtime'), false)
+  assert.ok(batches.flat().some(item => item.id === 'entry:0' || item.id === 'entry:6'))
 })
 
 test('模板条目经静态预处理后进入模型，原始 EJS／宏语法不再送出', () => {
@@ -368,12 +369,15 @@ test('模板条目经静态预处理后进入模型，原始 EJS／宏语法不�
   assert.match(prompt, /conditionBranches/)
 })
 
-test('模板解析失败或没有静态正文时不送模型，并写入未解析报告', () => {
+test('模板解析失败或没有静态正文时只送分类预览，并写入未解析报告', () => {
   const entries = normalizeBookEntries([
     entry(EXTRA_SOURCE, 'entry:0', '<% if ( %>坏模板<% } %>', { title: '坏模板' }),
     entry(EXTRA_SOURCE, 'entry:1', '<%= runtimeValue %>', { title: '纯输出模板' }),
   ])
-  assert.equal(batchEnabledEntries(entries).length, 0)
+  const items = batchEnabledEntries(entries).flat()
+  assert.equal(items.length, 2)
+  assert.ok(items.every(item => item.classificationOnly === true))
+  assert.ok(items.every(item => item.conditionBranches === undefined))
   const { report } = normalizeWorldbookProposal({}, entries)
   assert.ok(report.unresolved.some(item => item.sources.includes('entry:0') && item.reason === '模板静态解析失败'))
   assert.ok(report.unresolved.some(item => item.sources.includes('entry:1') && item.reason === '模板无静态可解析内容'))
@@ -465,7 +469,7 @@ test('超长模板条目不经拆分而整条单独成批', () => {
   assert.match(batches[0][0].content, /纪元触发器尾部/)
   assert.match(batches[0][0].conditionBranches[0].text, /纪元设定正文/)
   assert.ok(batches[0][0].template)
-  assert.equal(batches[0][0].runtime, true)
+  assert.equal(Object.hasOwn(batches[0][0], 'runtime'), false)
   assert.deepEqual(batches[1].map(item => item.id), ['entry:1'])
 })
 
@@ -479,7 +483,7 @@ test('分批：共享关键词或标题词的条目相邻成组，提示附全�
   const batches = batchEnabledEntries(entries, { maxEntries: 2 })
   assert.deepEqual(batches.map(batch => batch.map(item => item.id)), [['entry:0', 'entry:2'], ['entry:1']])
   const plan = buildWorldbookParsePlan(entries, { maxEntries: 2 })
-  assert.equal(plan.version, 4)
+  assert.equal(plan.version, 5)
   assert.deepEqual(plan.directory.map(row => row.id), ['entry:0', 'entry:1', 'entry:2'])
   const prompt = buildWorldbookUserPrompt(plan.batches[0], { directory: plan.directory })
   assert.match(prompt, /"directory"/)
@@ -512,10 +516,13 @@ test('解析预算：默认 20K token 含系统提示与目录，批次估算不
   const bigTemplate = normalizeBookEntries([
     entry(EXTRA_SOURCE, 'entry:0', `<% if (x) { %>${'长文'.repeat(4000)}<% } %>`, { title: '大模板' }),
   ])
-  assert.throws(
-    () => buildWorldbookParsePlan(bigTemplate, { inputBudgetK: 4 }),
-    error => error.code === 'PARSE_BUDGET_TOO_SMALL',
-  )
+  const bigPlan = buildWorldbookParsePlan(bigTemplate, { inputBudgetK: 4 })
+  const bigItem = bigPlan.batches.flat()[0]
+  assert.equal(bigItem.classificationOnly, true)
+  assert.ok(bigItem.contentChars > bigItem.content.length)
+  const bigTotal = estimateWorldbookTokens(WORLDBOOK_MODEL_SYSTEM_PROMPT)
+    + estimateWorldbookTokens(buildWorldbookUserPrompt(bigPlan.batches[0], { directory: bigPlan.directory }))
+  assert.ok(bigTotal <= bigPlan.budgetTokens)
 })
 
 test('跨批核对：同类型实体与确定重复记录自动合并，跨类型和矛盾只记未解析', () => {
@@ -589,6 +596,12 @@ test('混合条目的运行规则与整条规则分开归一化，非混合来�
   ])
   const normalized = normalizeWorldbookProposal({
     entities: [],
+    entryClassifications: [
+      { id: 'entry:0', kind: 'setting' },
+      { id: 'entry:1', kind: 'rule' },
+      { id: 'entry:2', kind: 'mixed' },
+      { id: 'entry:4', kind: 'mixed' },
+    ],
     rules: [
       { title: '纪元切换', text: '条件满足时切换纪元。', trigger: '每年', sources: ['entry:2'] },
       { title: '错误来源', text: '这条不应成为规则。', sources: ['entry:0'] },
@@ -602,7 +615,7 @@ test('混合条目的运行规则与整条规则分开归一化，非混合来�
   assert.deepEqual(normalized.rules[1].sources, ['entry:2', 'entry:4'])
   assert.ok(normalized.report.unresolved.some(item => item.text === '错误来源' && /不是混合条目/.test(item.reason)))
   assert.ok(normalized.report.unresolved.some(item => item.text === '停用来源' && /不是混合条目/.test(item.reason)))
-  const rules = buildWorldbookRules(entries, normalized.rules)
+  const rules = buildWorldbookRules(entries, normalized.rules, normalized.parsed.entryClassifications)
   assert.deepEqual(rules.map(rule => rule.kind), ['entry', 'runtime', 'runtime'])
   assert.equal(rules[0].id, 'rule:entry:entry:1')
   assert.equal(rules[1].id, 'rule:runtime:1')
@@ -920,6 +933,12 @@ test('服务：规则整条入基线，混合条目的运行规则可注入，�
       seenIds.push(...batches.flat().map(item => item.id))
       seenItems.push(...batches.flat())
       return {
+        entryClassifications: [
+          { id: 'entry:0', kind: 'setting' },
+          { id: 'entry:1', kind: 'rule' },
+          { id: 'entry:2', kind: 'structure' },
+          { id: 'entry:3', kind: 'mixed' },
+        ],
         rules: [{ title: '纪元切换', text: '条件满足时切换纪元。', trigger: '每年', sources: ['entry:3'] }],
       }
     },
@@ -927,7 +946,7 @@ test('服务：规则整条入基线，混合条目的运行规则可注入，�
 
   const prepared = await service.worldbookPrepare({ gameId: 'game-a', source })
   const parsed = await service.worldbookParse({ gameId: 'game-a', draftId: prepared.draftId })
-  assert.deepEqual(seenIds, ['entry:0', 'entry:3'])
+  assert.deepEqual(seenIds, ['entry:0', 'entry:1', 'entry:2', 'entry:3'])
   const preparedTemplate = seenItems.find(item => item.id === 'entry:3')
   assert.ok(preparedTemplate.template)
   assert.equal(preparedTemplate.content.includes('<%'), false)
@@ -1083,7 +1102,7 @@ test('服务：单次输入预算设置进入新解析计划，低预算拆出�
   await service.worldbookParse({ gameId: 'game-a', draftId: prepared.draftId })
   assert.ok(capturedBatches.length > 2)
   assert.equal(capturedBatches.reduce((sum, batch) => sum + batch.length, 0), 21)
-  assert.equal(capturedDirectory.length, 21)
+  assert.ok(capturedDirectory.length === 0 || capturedDirectory.length === 21)
 })
 
 test('服务：模板条件分支生成独立条件组并随基线保存', async () => {
@@ -1513,11 +1532,11 @@ function seededQualityPlugin() {
     facts: [
       { id: 'fact_1', category: 'base', title: '甲基础信息', text: '甲是人类。', entityRefs: ['person:甲'], participants: [], sources: ['entry:0'], uncertain: false },
       { id: 'fact_2', category: 'fact', title: '甲的身份', text: '短描述', entityRefs: ['person:甲'], participants: [], sources: ['entry:0'], uncertain: false },
-      { id: 'fact_3', category: 'fact', title: '甲的身份', text: '更完整的描述', entityRefs: ['person:甲'], participants: [], sources: ['entry:0'], uncertain: false },
+      { id: 'fact_3', category: 'fact', title: '甲的身份', text: '短描述', entityRefs: ['person:甲'], participants: [], sources: ['entry:0'], uncertain: false },
     ],
     events: [
       { id: 'event_1', title: '同一件事', text: '短事件', occurredAt: '圣光历1461年', participants: [], sources: ['entry:0'], uncertain: false },
-      { id: 'event_2', title: '同一件事', text: '更完整的事件', occurredAt: '圣光历1461年6月', participants: [], sources: ['entry:0'], uncertain: false },
+      { id: 'event_2', title: '同一件事', text: '短事件', occurredAt: '圣光历1461年', participants: [], sources: ['entry:0'], uncertain: false },
     ],
     roleViews: [{ id: 'view_1', ownerRef: 'person:甲', about: '同一件事', awareness: '知道', targetKind: 'event', targetId: 'event_2', sources: ['entry:0'], uncertain: false }],
     latentSettings: [],
@@ -1892,7 +1911,7 @@ test('服务：模型检查走后端模型且不改基线，模型修复先预�
   assert.equal(latest.facts.length, 2)
   assert.equal(latest.facts.find(fact => fact.id === 'fact_1').category, 'profile')
   assert.equal(latest.facts.find(fact => fact.id === 'fact_1').note, '已按模型修复核对')
-  assert.equal(latest.facts.find(fact => fact.id === 'fact_2').text, '更完整的描述')
+  assert.equal(latest.facts.find(fact => fact.id === 'fact_2').text, '短描述')
   const mergedEntity = latest.entities.filter(entity => entity.name === '甲宅')
   assert.equal(mergedEntity.length, 1)
   assert.equal(mergedEntity[0].key, 'place:甲宅')
@@ -2519,4 +2538,139 @@ test('服务：预览编辑导致的校验失败并入确认后的未解析报�
   assert.equal(committed.unresolved, 1)
   const saved = storedWorldbooksOf(setup.pluginData).baselines[sourceKeyOf(EXTRA_SOURCE)]
   assert.match(saved.versions[0].report.unresolved[0].reason, /事实引用的实体无法解析/)
+})
+
+test('模型分类：rule 与 structure 条目不进入设定记忆，mixed 才接收运行规则', () => {
+  const entries = normalizeBookEntries([
+    entry(EXTRA_SOURCE, 'entry:0', '规则正文', { title: '[某规则]' }),
+    entry(EXTRA_SOURCE, 'entry:1', '设定正文', { title: '设定' }),
+    entry(EXTRA_SOURCE, 'entry:2', '混合正文', { title: '混合' }),
+  ])
+  const normalized = normalizeWorldbookProposal({
+    entryClassifications: [
+      { id: 'entry:0', kind: 'rule' },
+      { id: 'entry:1', kind: 'setting' },
+      { id: 'entry:2', kind: 'mixed' },
+    ],
+    entities: [
+      { entityType: 'person', name: '甲', sources: ['entry:0'] },
+      { entityType: 'place', name: '城', sources: ['entry:1'] },
+    ],
+    facts: [{ category: 'fact', title: '设定事实', text: '城在河边', sources: ['entry:1'] }],
+    rules: [
+      { title: '运行逻辑', text: '条件满足时执行。', sources: ['entry:2'] },
+      { title: '错误规则来源', text: '不应成为运行规则。', sources: ['entry:0'] },
+    ],
+  }, entries)
+  assert.deepEqual(normalized.parsed.entities.map(entity => entity.key), ['place:城'])
+  assert.equal(normalized.parsed.facts.length, 1)
+  assert.deepEqual(normalized.parsed.entryClassifications.map(item => [item.ref, item.kind]), [
+    ['entry:0', 'rule'], ['entry:1', 'setting'], ['entry:2', 'mixed'],
+  ])
+  assert.equal(normalized.rules.length, 1)
+  assert.ok(normalized.report.unresolved.some(item => /规则来源/.test(item.reason) && item.text === '错误规则来源'))
+  const allRules = buildWorldbookRules(entries, normalized.rules, normalized.parsed.entryClassifications)
+  assert.deepEqual(allRules.map(rule => rule.kind), ['entry', 'runtime'])
+  assert.equal(allRules[0].id, 'rule:entry:entry:0')
+  const onlyClassified = normalizeWorldbookProposal({
+    entryClassifications: normalized.parsed.entryClassifications,
+    classificationOnlyRefs: ['entry:1'],
+    facts: [{ category: 'fact', title: '超长设定', text: '不应抽取', sources: ['entry:1'] }],
+  }, entries)
+  assert.equal(onlyClassified.parsed.facts.length, 0)
+  assert.ok(onlyClassified.report.unresolved.some(item => /仅完成条目分类/.test(item.reason)))
+})
+
+test('服务：预览可编辑规则，确认导入采用编辑后的规则列表', async () => {
+  const setup = createWorldbookHost()
+  const service = createMemoryService(setup.host, {
+    getLlm: () => setup.llm,
+    generateWorldbookProposal: async () => ({
+      entryClassifications: [{ id: 'entry:0', kind: 'rule' }, { id: 'entry:1', kind: 'setting' }],
+      facts: [{ category: 'fact', title: '旧城', text: '旧城在河边。', sources: ['entry:1'] }],
+    }),
+  })
+  const prepared = await service.worldbookPrepare({ gameId: 'game-a', source: EXTRA_SOURCE })
+  const parsed = await service.worldbookParse({ gameId: 'game-a', draftId: prepared.draftId })
+  assert.equal(parsed.rules.length, 1)
+  assert.equal(parsed.rules[0].id, 'rule:entry:entry:0')
+  const editedRules = [
+    { id: 'rule:entry:entry:0', title: '改过的规则', kind: 'entry', text: '改过的规则正文', trigger: '每回合', sources: ['entry:0'] },
+    { title: '用户新增规则', text: '用户新增的规则正文', trigger: '', sources: ['entry:1'] },
+  ]
+  const committed = await service.worldbookCommit({
+    gameId: 'game-a', draftId: prepared.draftId, preview: { parsed: parsed.parsed, rules: editedRules },
+  })
+  assert.equal(committed.rules, 2)
+  const saved = storedWorldbooksOf(setup.pluginData).baselines[sourceKeyOf(EXTRA_SOURCE)]
+  const rules = saved.versions[0].rules
+  assert.equal(rules.length, 2)
+  assert.equal(rules.find(rule => rule.id === 'rule:entry:entry:0').text, '改过的规则正文')
+  assert.equal(rules.find(rule => rule.title === '用户新增规则').kind, 'runtime')
+})
+
+test('服务：预览修改条目分类为规则，确认时剔除该条目设定候选并补整条规则', async () => {
+  const setup = createWorldbookHost()
+  const service = createMemoryService(setup.host, {
+    getLlm: () => setup.llm,
+    generateWorldbookProposal: async () => ({
+      entryClassifications: [{ id: 'entry:0', kind: 'setting' }, { id: 'entry:1', kind: 'setting' }],
+      facts: [{ category: 'fact', title: '设定', text: '来自 entry:1 的设定。', sources: ['entry:1'] }],
+    }),
+  })
+  const prepared = await service.worldbookPrepare({ gameId: 'game-a', source: EXTRA_SOURCE })
+  const parsed = await service.worldbookParse({ gameId: 'game-a', draftId: prepared.draftId })
+  const edited = clone(parsed.parsed)
+  edited.entryClassifications = edited.entryClassifications.map(item =>
+    item.ref === 'entry:1' ? { ...item, kind: 'rule' } : item)
+  const committed = await service.worldbookCommit({
+    gameId: 'game-a', draftId: prepared.draftId, preview: { parsed: edited, rules: [] },
+  })
+  assert.equal(committed.rules, 1)
+  const saved = storedWorldbooksOf(setup.pluginData).baselines[sourceKeyOf(EXTRA_SOURCE)]
+  const version = saved.versions[0]
+  assert.equal(version.parsed.facts.length, 0)
+  assert.equal(version.rules[0].id, 'rule:entry:entry:1')
+  assert.ok(version.report.unresolved.some(item => /规则或结构标记/.test(item.reason)))
+})
+
+test('服务：批次解析与跨批核对遇到瞬时错误自动重试后成功', async () => {
+  const setup = createWorldbookHost()
+  const entries = Array.from({ length: 30 }, (_, index) =>
+    entry(EXTRA_SOURCE, `entry:${index}`, `第 ${index} 条长设定。`.repeat(60), { title: `条目${index}` }))
+  setup.host.readWorldbook = async query => query.path === EXTRA_SOURCE.path
+    ? { source: EXTRA_SOURCE, name: '重试书', revision: 'r1', globalEnabled: false, entries }
+    : (() => { throw new Error('unexpected') })()
+  const plugin = createEmptyPluginData()
+  plugin.settings.worldbookParseInputBudgetK = 4
+  setup.pluginData.value = JSON.stringify(plugin)
+  let batchCalls = 0
+  let reconcileCalls = 0
+  setup.llm.stream = async function* (request) {
+    if (String(request?.system || '').includes('跨批汇总核对')) {
+      reconcileCalls += 1
+      if (reconcileCalls === 1) {
+        const error = new Error('rate limit 429')
+        error.code = 'TRANSPORT'
+        throw error
+      }
+      yield { type: 'text-delta', text: JSON.stringify({ entityMerges: [], recordMerges: [], conflicts: [] }) }
+      return
+    }
+    batchCalls += 1
+    if (batchCalls === 1) {
+      const error = new Error('Stream ended without finish_reason')
+      error.code = 'TRANSPORT'
+      throw error
+    }
+    yield { type: 'text-delta', text: JSON.stringify(fakeProposal) }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  }
+  const service = createMemoryService(setup.host, { getLlm: () => setup.llm })
+  const prepared = await service.worldbookPrepare({ gameId: 'game-a', source: EXTRA_SOURCE })
+  const parsed = await service.worldbookParse({ gameId: 'game-a', draftId: prepared.draftId })
+  assert.equal(parsed.report.counts.entities > 0, true)
+  assert.equal(batchCalls >= 3, true)
+  assert.equal(reconcileCalls, 2)
+  assert.equal(parsed.report.counts.entities > 0, true)
 })

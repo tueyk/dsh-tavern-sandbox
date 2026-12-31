@@ -1,9 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  analyzeConditionGroupIssues,
   analyzeWorldbookQuality,
   buildReportFromParsed,
   mergeDuplicateItems,
+  mergeDuplicateRecordGroup,
   mergeParsedForMissing,
   mergeSameNameEntityTypes,
   reclassifyCharacterProfileFacts,
@@ -37,8 +39,9 @@ test('质量检查：找出漏解析条目、待归入人物档案的信息、�
   assert.deepEqual(quality.missingEntries.map(item => item.ref), ['entry:2'])
   assert.equal(quality.unresolved.length, 1)
   assert.deepEqual(quality.characterProfileFacts.map(item => item.id), ['fact_1', 'fact_2', 'fact_3'])
-  assert.equal(quality.duplicateGroups.facts.length, 1)
-  assert.equal(quality.duplicateGroups.events.length, 1)
+  // 同名但核心字段（正文、时间）不同，不算可自动合并的重复项。
+  assert.equal(quality.duplicateGroups.facts.length, 0)
+  assert.equal(quality.duplicateGroups.events.length, 0)
   assert.equal(quality.duplicateGroups.presets.length, 0)
 })
 
@@ -51,15 +54,33 @@ test('人物档案重分类移动人物直接属性，人物经历仍保留为�
   assert.equal(result.parsed.facts.find(item => item.id === 'fact_4').category, 'fact')
 })
 
-test('重复合并：保留更完整正文、更明确事件时间并重映射角色视角目标', () => {
+test('重复合并：同名但核心字段不一致时不合并', () => {
   const result = mergeDuplicateItems(parsed)
+  assert.equal(result.merged.facts.length, 0)
+  assert.equal(result.merged.events.length, 0)
+  assert.equal(result.parsed.facts.filter(item => item.title === '同一身份').length, 2)
+  assert.equal(result.parsed.events.length, 2)
+  assert.equal(result.parsed.roleViews[0].targetId, 'event_2')
+})
+
+test('重复合并：核心字段一致的重复项合并并重映射角色视角目标', () => {
+  const sameCore = {
+    ...parsed,
+    facts: parsed.facts.map(fact => fact.id === 'fact_3'
+      ? { ...fact, text: '短描述', sources: ['entry:2'] }
+      : fact),
+    events: [
+      { ...parsed.events[0], sources: ['entry:1'] },
+      { ...parsed.events[0], id: 'event_2', sources: ['entry:2'] },
+    ],
+  }
+  const result = mergeDuplicateItems(sameCore)
   assert.equal(result.merged.facts.length, 1)
   assert.equal(result.merged.events.length, 1)
-  assert.equal(result.parsed.facts.filter(item => item.title === '同一身份').length, 1)
-  assert.equal(result.parsed.facts.find(item => item.title === '同一身份').text, '更完整的描述')
-  const event = result.parsed.events.find(item => item.title === '同一事件')
-  assert.equal(event.occurredAt, '圣光历1461年6月')
-  assert.equal(result.parsed.roleViews[0].targetId, event.id)
+  const keptFact = result.parsed.facts.find(item => item.id === 'fact_2')
+  assert.deepEqual(keptFact.sources, ['entry:1', 'entry:2'])
+  assert.equal(result.parsed.events.length, 1)
+  assert.equal(result.parsed.roleViews[0].targetId, 'event_1')
 })
 
 test('报告由解析数组重新生成并保留未解析清单', () => {
@@ -148,4 +169,51 @@ test('质量检查：已记入未解析报告的条目不再列入漏解析', ()
   const quality = analyzeWorldbookQuality({ entries, parsed, rules: [], report })
   assert.deepEqual(quality.missingEntries, [])
   assert.equal(quality.unresolved.length, 1)
+})
+
+test('条件变体组程序校验：空分支、缺条件、坏依赖、坏实体引用、空表与重复分支标识', () => {
+  const testEntries = [
+    { ref: 'entry:1', title: '模板', enabled: true, content: 'x' },
+  ]
+  const badParsed = {
+    entities: [{ key: 'person:甲', entityType: 'person', name: '甲', sources: ['entry:1'] }],
+    facts: [], events: [], roleViews: [], latentSettings: [], presetNodes: [],
+    conditionGroups: [
+      {
+        id: 'condition_1', title: '问题组', sources: ['entry:1'],
+        variables: [{ kind: 'state' }],
+        cases: [
+          { id: 'case_1', conditions: [], text: '', entityRefs: ['person:不存在'] },
+          { id: 'case_1', conditions: [{ op: 'if', condition: '' }, { op: 'loop' }], text: '有正文' },
+        ],
+        tables: [{ name: '空表', rows: [] }],
+      },
+      {
+        id: 'condition_2', title: '', sources: ['entry:404'], variables: [],
+        cases: [{ id: 'case_2', conditions: [{ op: 'if', condition: 'a' }], text: '正文' }],
+        tables: [],
+      },
+    ],
+  }
+  const issues = analyzeConditionGroupIssues(badParsed, testEntries)
+  const text = issues.map(item => item.issue).join('|')
+  assert.match(text, /条件分支正文为空/)
+  assert.match(text, /条件分支没有任何条件/)
+  assert.match(text, /缺少条件表达式/)
+  assert.match(text, /循环条件缺少循环头/)
+  assert.match(text, /条件分支引用了不存在的实体/)
+  assert.match(text, /变量依赖缺少 kind 或 path/)
+  assert.match(text, /数据表「空表」没有行/)
+  assert.match(text, /条件分支标识重复/)
+  assert.match(text, /条件变体组的来源条目不存在/)
+  assert.match(text, /条件变体组缺少标题/)
+  assert.equal(badParsed.conditionGroups.length, 2)
+})
+
+test('手动合并重复记录：核心字段不一致时拒绝合并', () => {
+  assert.throws(
+    () => mergeDuplicateRecordGroup(parsed, 'event', ['event_1', 'event_2'], 'event_1'),
+    /核心字段不一致/,
+  )
+  assert.equal(parsed.events.length, 2)
 })

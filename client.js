@@ -152,10 +152,12 @@ window.__ModuleLoader__.load({
     const actionLabel = action => ({ add: '新增', edit: '修改', retire: '删除', restore: '恢复', convert: '转为关键物品' }[action] || action)
     const eventActionLabel = action => ({ export: '导出', import: '导入', restore: '恢复备份', backup: '自动备份' }[action] || String(action || ''))
     const WB_CANDIDATE_GROUPS = [
+      ['entryClassifications', '条目分类'],
       ['entities', '实体'], ['facts', '事实与关系'], ['events', '事件'],
       ['roleViews', '角色视角'], ['conditionGroups', '条件变体组'],
       ['latentSettings', '条件设定'], ['presetNodes', '预设节点'],
     ]
+    const ENTRY_KIND_LABEL = { setting: '设定', rule: '规则/机制', structure: '结构标记', mixed: '混合' }
     const MODEL_FINDING_LABEL = {
       contradiction: '事实矛盾',
       duplicate_entity: '重复实体',
@@ -545,6 +547,7 @@ window.__ModuleLoader__.load({
       const [wbDraft, setWbDraft] = React.useState(null)
       const [wbPreview, setWbPreview] = React.useState(null)
       const [wbEditing, setWbEditing] = React.useState(null)
+      const [wbRuleEditing, setWbRuleEditing] = React.useState(null)
       const [wbView, setWbView] = React.useState(null)
       const [wbParse, setWbParse] = React.useState(null)
       const [wbParseConcurrency, setWbParseConcurrency] = React.useState(DEFAULT_WORLDBOOK_PARSE_CONCURRENCY)
@@ -1297,13 +1300,17 @@ window.__ModuleLoader__.load({
           const result = await callWrite(ui, 'worldbook-commit', {
             gameId,
             draftId,
-            preview: { parsed: wbPreview.parsed },
+            preview: {
+              parsed: wbPreview.parsed,
+              ...(Array.isArray(wbPreview.rules) ? { rules: wbPreview.rules } : {}),
+            },
           })
           committedDraftRef.current = draftId
           setNotice(`${repairAction ? '补解析已合并' : '世界书已导入'}：${result.name || wbDraft.name} v${result.rev}（未解析 ${result.unresolved ?? 0} 条，存疑 ${result.uncertain ?? 0} 条）`)
           setWbDraft(null)
           setWbPreview(null)
           setWbEditing(null)
+          setWbRuleEditing(null)
           setWbParse(null)
           await loadWorldbookBaselines()
           setWbActiveRefresh(value => value + 1)
@@ -1418,6 +1425,53 @@ window.__ModuleLoader__.load({
         setWbEditing(null)
       }
 
+      const updateWbRules = updater => {
+        setWbPreview(prev => {
+          if (!prev) return prev
+          const rules = Array.isArray(prev.rules) ? prev.rules : []
+          return { ...prev, rules: updater(rules) }
+        })
+      }
+
+      const startEditRule = index => {
+        const rule = wbPreview?.rules?.[index]
+        if (rule === undefined) return
+        setWbRuleEditing({ index, text: JSON.stringify(rule, null, 2) })
+      }
+
+      const saveEditRule = () => {
+        if (!wbRuleEditing) return
+        let value
+        try {
+          value = JSON.parse(wbRuleEditing.text)
+        } catch {
+          setError('规则/机制内容的 JSON 格式无效')
+          return
+        }
+        if (!value || typeof value !== 'object' || Array.isArray(value)) {
+          setError('规则/机制内容必须是 JSON 对象')
+          return
+        }
+        updateWbRules(list => list.map((rule, index) => index === wbRuleEditing.index ? value : rule))
+        setWbRuleEditing(null)
+      }
+
+      const deleteRule = index => {
+        updateWbRules(list => list.filter((_, itemIndex) => itemIndex !== index))
+        setWbRuleEditing(current => {
+          if (!current) return current
+          if (current.index === index) return null
+          return current.index > index ? { ...current, index: current.index - 1 } : current
+        })
+      }
+
+      const addRule = () => {
+        const blank = { id: '', title: '', text: '', trigger: '', kind: 'runtime', sources: [] }
+        const index = Array.isArray(wbPreview?.rules) ? wbPreview.rules.length : 0
+        updateWbRules(list => [...list, blank])
+        setWbRuleEditing({ index, text: JSON.stringify(blank, null, 2) })
+      }
+
       const conditionGuardText = conditions => (Array.isArray(conditions) ? conditions : []).map(item => {
         if (!item || typeof item !== 'object') return ''
         if (item.op === 'loop') return `循环：${item.header || ''}`
@@ -1480,6 +1534,7 @@ window.__ModuleLoader__.load({
         if (group === 'roleViews') return `${item.ownerRef} 知道「${item.about}」${item.targetId ? `（${item.targetKind} ${item.targetId}）` : ''}`
         if (group === 'latentSettings') return `条件设定 · ${item.title}：${item.text}（条件：${item.condition || '—'}）`
         if (group === 'conditionGroups') return `条件变体组 · ${item.title}：${Array.isArray(item.cases) ? item.cases.length : 0} 个分支`
+        if (group === 'entryClassifications') return `条目分类 · ${item.title || item.ref || item.id || '（无标题）'}：${ENTRY_KIND_LABEL[item.kind] || item.kind || '—'}${item.reason ? `（${item.reason}）` : ''}`
         return `预设节点 · ${item.title}：${item.text}（时间：${item.timeAnchor || '—'}，触发：${item.trigger || '—'}）`
       }
       const candidateBrief = (group, item) => {
@@ -1494,6 +1549,7 @@ window.__ModuleLoader__.load({
         if (group === 'roleViews') return `角色视角 · ${item.ownerRef || '—'} 知道「${item.about || '—'}」`
         if (group === 'latentSettings') return `条件设定 · ${item.title || '（无标题）'}`
         if (group === 'conditionGroups') return `条件变体组 · ${item.title || '（无标题）'} · ${Array.isArray(item.cases) ? item.cases.length : 0} 分支`
+        if (group === 'entryClassifications') return `条目分类 · ${item.title || item.ref || item.id || '（无标题）'} · ${ENTRY_KIND_LABEL[item.kind] || item.kind || '—'}`
         return `预设节点 · ${item.title || '（无标题）'}`
       }
 
@@ -1558,6 +1614,7 @@ window.__ModuleLoader__.load({
               setWbDraft(draft)
               setWbParse(parse)
               setWbPreview(preview)
+              setWbRuleEditing(null)
               setNotice(`已恢复《${draft.name || '世界书'}》的解析结果，请检查预览后确认导入`)
               setTab('worldbook')
               return
@@ -1620,6 +1677,7 @@ window.__ModuleLoader__.load({
               if (!alive) return
               setWbParse(next)
               setWbPreview(parsed)
+              setWbRuleEditing(null)
               setNotice(`已解析《${wbDraft?.name || '世界书'}》：${worldbookCountsText(parsed.report?.counts)}，规则/机制 ${(parsed.rules || []).length}。请检查预览后点“确认导入”。`)
               return
             }
@@ -2109,6 +2167,9 @@ window.__ModuleLoader__.load({
         const items = Array.isArray(wbPreview?.parsed?.[group]) ? wbPreview.parsed[group] : []
         return h('details', { className: 'sbs-card sbs-details', key: group },
           h('summary', { className: 'sbs-card-title' }, `${label}（${items.length}）`),
+          group === 'entryClassifications'
+            ? h('div', { className: 'sbs-muted' }, 'kind 可改为 setting（设定）、rule（规则/机制）、structure（结构标记）、mixed（混合）。rule 条目整条保留为规则；改为 rule 或 structure 后，确认导入会剔除仅来自该条目的设定候选；由规则改为设定后可用质量检查的补解析重新生成候选。')
+            : null,
           h(PagedList, {
             items,
             resetKey: wbDraft?.draftId || '',
@@ -2300,6 +2361,7 @@ window.__ModuleLoader__.load({
         const profileCandidates = Array.isArray(wbQuality.characterProfileFacts) ? wbQuality.characterProfileFacts : []
         const sameName = Array.isArray(wbQuality.sameNameEntities) ? wbQuality.sameNameEntities : []
         const sharedAliases = Array.isArray(wbQuality.sharedAliases) ? wbQuality.sharedAliases : []
+        const conditionIssues = Array.isArray(wbQuality.conditionGroupIssues) ? wbQuality.conditionGroupIssues : []
         const groups = [
           ...(wbQuality.duplicateGroups?.facts || []).map(group => ({ ...group, kind: 'fact' })),
           ...(wbQuality.duplicateGroups?.events || []).map(group => ({ ...group, kind: 'event' })),
@@ -2320,7 +2382,7 @@ window.__ModuleLoader__.load({
         const qualityStale = Boolean(qualityBaseline && qualityBaseline.activeRev !== wbQuality.rev)
         return h('div', { className: 'sbs-card' },
           h('div', { className: 'sbs-card-title' }, `基线版本质量检查：${wbQuality.name} v${wbQuality.rev}`),
-          h('div', { className: 'sbs-muted' }, `漏解析条目 ${missing.length} · 未解析 ${unresolved.length} · 待归入人物档案 ${profileCandidates.length} · 重复项 ${groups.length} 组 · 同名多类型 ${sameName.length} 组 · 共享别名 ${sharedAliases.length} 个`),
+          h('div', { className: 'sbs-muted' }, `漏解析条目 ${missing.length} · 未解析 ${unresolved.length} · 待归入人物档案 ${profileCandidates.length} · 重复项 ${groups.length} 组 · 同名多类型 ${sameName.length} 组 · 共享别名 ${sharedAliases.length} 个 · 条件组问题 ${conditionIssues.length} 处`),
           qualityStale ? h('div', { className: 'sbs-warning' }, `当前使用的基线版本已是 v${qualityBaseline.activeRev}，这里显示的是 v${wbQuality.rev} 的检查结果；请对当前版本重新检查后再修复。`) : null,
           h('details', { className: 'sbs-details' },
             h('summary', null, `漏解析条目（${missing.length}）`),
@@ -2386,6 +2448,17 @@ window.__ModuleLoader__.load({
               renderItem: (group, index) => h('div', { className: 'sbs-subitem', key: `alias-${index}` },
                 h('div', null, group.alias),
                 h('div', { className: 'sbs-muted' }, (group.entities || []).map(entity => `${entity.key}（${entity.name}）`).join(' ｜ '))),
+            })),
+          h('details', { className: 'sbs-details' },
+            h('summary', null, `条件变体组检查（${conditionIssues.length} 处）`),
+            h('div', { className: 'sbs-muted' }, '只做程序结构检查，不调用模型：分支正文、条件表达式、变量依赖、实体引用、来源条目与数据表。'),
+            h(PagedList, {
+              items: conditionIssues,
+              resetKey: `${wbQuality.id}:${wbQuality.rev}:condition-issues`,
+              emptyText: '条件变体组没有发现结构问题。',
+              renderItem: (item, index) => h('div', { className: 'sbs-subitem', key: `condition-issue-${index}` },
+                h('div', null, `${item.groupTitle || item.groupId || '条件变体组'}${item.caseId ? ` · 分支 ${item.caseId}` : ''}：${item.issue}`),
+                item.groupId ? h('div', { className: 'sbs-muted' }, `组标识：${item.groupId}${item.detail ? ` · ${item.detail}` : ''}`) : null),
             })),
           h('details', { className: 'sbs-details' },
             h('summary', null, `重复项（${groups.length} 组）`),
@@ -2727,16 +2800,37 @@ window.__ModuleLoader__.load({
                 WB_CANDIDATE_GROUPS.map(([group, label]) => renderCandidateList(group, label)),
                 h('details', { className: 'sbs-card sbs-details' },
                   h('summary', { className: 'sbs-card-title' }, `规则/机制（${(wbPreview.rules || []).length}）`),
-                  h('div', { className: 'sbs-muted' }, '整条规则保留原条目；运行逻辑来自混合条目解析，不进入设定记忆。确认后可在基线内容里查看并注入下一轮。'),
+                  h('div', { className: 'sbs-muted' }, '整条规则保留原条目；运行逻辑来自混合条目解析，不进入设定记忆。可直接编辑或删除，新增规则需填写标题、正文与来源条目。确认后可在基线内容里查看并注入下一轮。'),
+                  h('div', { className: 'sbs-actions' },
+                    h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: addRule }, '新增规则')),
                   h(PagedList, {
                     items: wbPreview.rules || [],
                     resetKey: wbDraft?.draftId || '',
                     emptyText: '本批没有规则/机制。',
-                    renderItem: rule => h('details', { className: 'sbs-entry', key: rule.id },
-                      h('summary', null, `${rule.kind === 'runtime' ? '运行逻辑' : '整条规则'} · ${rule.title || rule.id} · ${String(rule.text || '').length} 字${rule.trigger ? ` · 触发：${rule.trigger}` : ''}`),
-                      h('div', { className: 'sbs-entry-body' },
-                        rule.text ? h('pre', { className: 'sbs-pre' }, rule.text) : h('div', { className: 'sbs-muted' }, '无正文')),
-                    ),
+                    renderItem: (rule, index) => {
+                      const editing = wbRuleEditing && wbRuleEditing.index === index
+                      return h('details', { className: 'sbs-entry', key: rule.id || `rule-${index}`, open: editing ? true : undefined },
+                        h('summary', null, `${rule.kind === 'runtime' ? '运行逻辑' : '整条规则'} · ${rule.title || rule.id || '（无标题）'} · ${String(rule.text || '').length} 字${rule.trigger ? ` · 触发：${rule.trigger}` : ''}`),
+                        h('div', { className: 'sbs-entry-body' },
+                          editing
+                            ? h(React.Fragment, null,
+                              h('textarea', {
+                                className: 'sbs-textarea',
+                                rows: 10,
+                                value: wbRuleEditing.text,
+                                onChange: event => setWbRuleEditing(prev => prev ? { ...prev, text: event.target.value } : prev),
+                              }),
+                              h('div', { className: 'sbs-actions' },
+                                h('button', { type: 'button', className: 'sbs-btn sbs-btn-primary', disabled: busy, onClick: saveEditRule }, '保存'),
+                                h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => setWbRuleEditing(null) }, '取消')))
+                            : h(React.Fragment, null,
+                              rule.text ? h('pre', { className: 'sbs-pre' }, rule.text) : h('div', { className: 'sbs-muted' }, '无正文'),
+                              h('div', { className: 'sbs-muted' }, `来源：${Array.isArray(rule.sources) && rule.sources.length ? rule.sources.join('、') : '—'}`),
+                              h('div', { className: 'sbs-actions' },
+                                h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => startEditRule(index) }, '编辑'),
+                                h('button', { type: 'button', className: 'sbs-btn sbs-btn-danger', disabled: busy, onClick: () => deleteRule(index) }, '删除')))),
+                      )
+                    },
                   }))) : null,
               h('div', { className: 'sbs-card' },
                 h('div', { className: 'sbs-card-title' }, '已导入的世界书基线版本'),

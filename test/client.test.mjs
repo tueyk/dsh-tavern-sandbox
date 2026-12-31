@@ -156,3 +156,18 @@ test('宿主接口版本不足时仍注册面板并显示阻塞', () => {
   assert.match(text, /缺少接口/)
   assert.match(text, /暂不可用/)
 })
+
+test('世界书预览：条目分类可改、规则可编辑并随确认提交，质量卡显示条件组检查', () => {
+  const { source } = loadClient()
+  assert.match(source, /\['entryClassifications', '条目分类'\]/)
+  assert.match(source, /const ENTRY_KIND_LABEL/)
+  assert.match(source, /可改为 setting（设定）、rule（规则\/机制）、structure（结构标记）、mixed（混合）/)
+  assert.match(source, /const startEditRule =/)
+  assert.match(source, /const saveEditRule =/)
+  assert.match(source, /const deleteRule =/)
+  assert.match(source, /const addRule =/)
+  assert.match(source, /rules: wbPreview\.rules/)
+  assert.match(source, /新增规则/)
+  assert.match(source, /条件变体组检查/)
+  assert.match(source, /conditionGroupIssues/)
+})
