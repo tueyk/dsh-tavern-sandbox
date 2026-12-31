@@ -179,6 +179,13 @@ window.__ModuleLoader__.load({
       } catch { /* ignore */ }
       return false
     }
+    const formatLocalDateTime = value => {
+      if (!value) return ''
+      const date = new Date(value)
+      if (Number.isNaN(date.getTime())) return String(value)
+      const pad = number => String(number).padStart(2, '0')
+      return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+    }
 
     const CSS = `
 .sbs-root { box-sizing: border-box; width: 100%; height: 100%; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; padding: 10px 12px 24px; }
@@ -565,8 +572,6 @@ window.__ModuleLoader__.load({
         setBusy(true)
         setError('')
         setNotice('')
-        const qualityId = wbQuality?.id
-        const repairAction = wbDraft.repair?.kind === 'missing'
         try {
           const result = await callWrite(ui, path, args)
           setNotice(message)
@@ -1036,6 +1041,8 @@ window.__ModuleLoader__.load({
         setBusy(true)
         setError('')
         setNotice('')
+        const qualityId = wbQuality?.id
+        const repairAction = wbDraft.repair?.kind === 'missing'
         try {
           const result = await callWrite(ui, 'worldbook-commit', {
             gameId,
@@ -2170,7 +2177,7 @@ window.__ModuleLoader__.load({
                   ? wbBaselines.map(baseline => h('div', { className: 'sbs-subitem', key: baseline.id },
                     h('div', null, `《${baseline.name}》 · 当前 v${baseline.activeRev} · ${baseline.sourceKey}`),
                     (baseline.versions || []).map(version => h('div', { className: 'sbs-version', key: `${baseline.id}-${version.rev}` },
-                      h('div', { className: 'sbs-muted' }, `v${version.rev} · ${version.at || ''} · 原条目 ${version.entries} 条 · 规则/机制 ${version.rules ?? 0} 条 · 实体 ${version.counts?.entities ?? 0} · 事实 ${version.counts?.facts ?? 0} · 事件 ${version.counts?.events ?? 0}${baseline.activeRev === version.rev ? ' · 当前版本' : ''}`),
+              h('div', { className: 'sbs-muted' }, `v${version.rev} · ${formatLocalDateTime(version.at)} · 原条目 ${version.entries} 条 · 规则/机制 ${version.rules ?? 0} 条 · 实体 ${version.counts?.entities ?? 0} · 事实 ${version.counts?.facts ?? 0} · 事件 ${version.counts?.events ?? 0}${baseline.activeRev === version.rev ? ' · 当前版本' : ''}`),
                       h('div', { className: 'sbs-actions' },
                         h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => viewWorldbookBaseline(baseline, version.rev) }, '查看'),
                         baseline.activeRev === version.rev

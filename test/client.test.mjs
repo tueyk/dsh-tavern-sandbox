@@ -83,6 +83,12 @@ test('浏览器入口加载并注册沙盒记忆面板，带兼容模式提示�
   // 解析期间不占全局 busy：刷新仍可用，只有草稿重入按钮按解析状态禁用。
   assert.match(source, /disabled: loading \|\| busy, onClick: \(\) => setRefreshToken/)
   assert.match(source, /disabled: busy \|\| wbParsing/)
+  const commitStart = source.indexOf('const commitWorldbook = async () => {')
+  const commitEnd = source.indexOf('const restoreWorldbookBaseline = async', commitStart)
+  const commitBlock = source.slice(commitStart, commitEnd)
+  assert.match(commitBlock, /const qualityId = wbQuality\?\.id/)
+  assert.match(commitBlock, /const repairAction = wbDraft\.repair\?\.kind === 'missing'/)
+  assert.match(source, /formatLocalDateTime\(version\.at\)/)
 })
 
 test('宿主接口版本不足时仍注册面板并显示阻塞', () => {
