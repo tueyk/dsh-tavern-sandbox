@@ -230,6 +230,10 @@ window.__ModuleLoader__.load({
       const pad = number => String(number).padStart(2, '0')
       return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
     }
+    const formatRecallAuditForDisplay = item => {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return item
+      return item.at ? { ...item, at: formatLocalDateTime(item.at) } : item
+    }
 
     const CSS = `
 .sbs-root { box-sizing: border-box; width: 100%; height: 100%; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; padding: 10px 12px 24px; }
@@ -2572,7 +2576,7 @@ window.__ModuleLoader__.load({
                 (logs.recalls || []).length
                   ? (logs.recalls || []).slice().reverse().map((item, index) => h('details', { className: 'sbs-details', key: `${item.at || ''}-${item.turn ?? 'x'}-${index}` },
                     h('summary', null, `${formatLocalDateTime(item.at)} · 第 ${item.turn ?? '—'} 轮 · 版本 ${item.textVersion ?? '—'} · 命中实体 ${item.matchedEntities?.length || 0} · 入选 ${item.included?.length || 0} · 省略 ${item.omitted?.length || 0} · 输出 ${item.outputLength ?? 0} 字${item.error ? ' · 失败' : ''}`),
-                    h('pre', { className: 'sbs-pre' }, JSON.stringify(item, null, 2))))
+                    h('pre', { className: 'sbs-pre' }, JSON.stringify(formatRecallAuditForDisplay(item), null, 2))))
                   : h('div', { className: 'sbs-empty' }, '暂无召回审计。')) : null,
               logs ? h('div', { className: 'sbs-card' },
                 h('div', { className: 'sbs-card-title' }, '操作事件'),

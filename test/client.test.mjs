@@ -108,6 +108,8 @@ test('浏览器入口加载并注册沙盒记忆面板，带兼容模式提示�
   assert.match(source, /const qualityStale =/)
   assert.match(source, /MODEL_PHASE_LABEL/)
   assert.match(source, /formatLocalDateTime\(item\.at\)/)
+  assert.match(source, /formatRecallAuditForDisplay/)
+  assert.match(source, /JSON\.stringify\(formatRecallAuditForDisplay\(item\), null, 2\)/)
   assert.match(source, /formatLocalDateTime\(operation\.at\)/)
   assert.match(source, /formatLocalDateTime\(backup\.at\)/)
   assert.match(source, /worldbook-model-check-status/)
