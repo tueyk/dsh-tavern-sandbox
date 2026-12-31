@@ -103,6 +103,16 @@ test('字段校验：实体类型、事实类别与关系参与、各类归属',
     () => normalizeFactData({ category: 'relation', title: '关系', text: '不足两项', relationType: '亲属', participants: [{ entityId: 'ent_a', role: '主体' }] }),
     error => error.code === 'INVALID_ARGUMENT',
   )
+  assert.deepEqual(normalizeFactData({
+    category: 'fact', title: '甲持有钥匙', text: '甲持有铜钥匙。',
+    entityRefs: ['ent_a'],
+    participants: [{ entityId: 'ent_obj', role: '持有物' }, { entityId: 'ent_a', role: '持有者' }],
+  }), {
+    category: 'fact', title: '甲持有钥匙', text: '甲持有铜钥匙。',
+    entityRefs: ['ent_a', 'ent_obj'], relationType: '',
+    participants: [{ entityId: 'ent_obj', role: '持有物' }, { entityId: 'ent_a', role: '持有者' }],
+    validFrom: '', validTo: '', note: '',
+  })
   assert.deepEqual(normalizeProfileData({ ownerId: 'ent_1', category: '倾向', text: '护短' }), {
     ownerId: 'ent_1', category: '倾向', text: '护短',
   })

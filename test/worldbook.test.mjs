@@ -485,7 +485,7 @@ test('分批：共享关键词或标题词的条目相邻成组，提示附全�
   const batches = batchEnabledEntries(entries, { maxEntries: 2 })
   assert.deepEqual(batches.map(batch => batch.map(item => item.id)), [['entry:0', 'entry:2'], ['entry:1']])
   const plan = buildWorldbookParsePlan(entries, { maxEntries: 2 })
-  assert.equal(plan.version, 5)
+  assert.equal(plan.version, 6)
   assert.deepEqual(plan.directory.map(row => row.id), ['entry:0', 'entry:1', 'entry:2'])
   const prompt = buildWorldbookUserPrompt(plan.batches[0], { directory: plan.directory })
   assert.match(prompt, /"directory"/)
@@ -1613,7 +1613,10 @@ test('服务：补解析缺失条目在确认时合并进新版本并保留两�
     yield {
       type: 'text-delta',
       text: JSON.stringify({
-        facts: [{ category: 'fact', title: '物价设定', text: '一顿饭 2 铜盾。', sources: ['entry:1'] }],
+        facts: [{
+          category: 'fact', title: '物价设定', text: '一顿饭 2 铜盾。', sources: ['entry:1'],
+          evidence: [{ source: 'entry:1', quote: '一顿饭 2 铜盾。' }],
+        }],
       }),
     }
     yield { type: 'finish', reason: { kind: 'stop' } }
@@ -2548,7 +2551,10 @@ test('服务：预览编辑导致的校验失败并入确认后的未解析报�
     getLlm: () => setup.llm,
     generateWorldbookProposal: async () => ({
       entities: [{ entityType: 'person', name: '甲', sources: ['entry:0'] }],
-      facts: [{ category: 'fact', title: '甲的事', text: '甲在河边。', entityRefs: ['person:甲'], sources: ['entry:0'] }],
+      facts: [{
+        category: 'fact', title: '甲的事', text: '甲在河边。', entityRefs: ['person:甲'], sources: ['entry:0'],
+        evidence: [{ source: 'entry:0', quote: '旧城在河边。' }],
+      }],
     }),
   })
   const prepared = await service.worldbookPrepare({ gameId: 'game-a', source: EXTRA_SOURCE })
@@ -2836,4 +2842,66 @@ test('服务：版本差异与角色视角重链生成新的基线版本', async
   const view = latest.parsed.roleViews.find(item => item.id === link.viewId)
   assert.equal(view.targetKind, 'fact')
   assert.equal(view.targetId, 'fact_1')
+})
+
+test('候选证据：引文逐字命中才通过，缺失或核不到时标记存疑并记未解析', () => {
+  const list = normalizeBookEntries([
+    entry(EXTRA_SOURCE, 'entry:0', '旧城在河边。守夜会守北门。', { title: '旧城' }),
+  ])
+  const normalized = normalizeWorldbookProposal({
+    entryClassifications: [{ id: 'entry:0', kind: 'setting' }],
+    facts: [
+      {
+        category: 'fact', title: '旧城', text: '旧城在河边。', sources: ['entry:0'],
+        evidence: [{ source: 'entry:0', quote: '旧城 在 河边。' }],
+      },
+      {
+        category: 'fact', title: '假事实', text: '守夜会投降。', sources: ['entry:0'],
+        evidence: [{ source: 'entry:0', quote: '守夜会投降' }],
+      },
+      { category: 'fact', title: '缺证据', text: '无引文。', sources: ['entry:0'] },
+    ],
+    events: [{
+      title: '守北门', text: '守夜会守北门。', sources: ['entry:0'],
+      evidence: { source: 'entry:0', quote: '守夜会守北门。' },
+    }],
+  }, list)
+  const byTitle = title => normalized.parsed.facts.find(fact => fact.title === title)
+  assert.equal(byTitle('旧城').evidenceStatus, 'verified')
+  assert.equal(byTitle('旧城').uncertain, false)
+  assert.equal(byTitle('旧城').evidence[0].verified, true)
+  assert.equal(byTitle('假事实').evidenceStatus, 'unverified')
+  assert.equal(byTitle('假事实').uncertain, true)
+  assert.equal(byTitle('缺证据').evidenceStatus, 'missing')
+  assert.equal(byTitle('缺证据').uncertain, true)
+  assert.equal(normalized.parsed.events[0].evidenceStatus, 'verified')
+  assert.ok(normalized.report.unresolved.some(item => /引文未在来源条目原文中找到/.test(item.reason) && item.text === '假事实'))
+  assert.ok(normalized.report.unresolved.some(item => /缺少逐字证据引文/.test(item.reason) && item.text === '缺证据'))
+  assert.ok(normalized.report.uncertain.some(item => item.kind === 'fact' && item.title === '假事实'))
+})
+
+test('角色化事实：普通事实也可带 participants，实体引用取并集且保留角色', () => {
+  const list = normalizeBookEntries([
+    entry(EXTRA_SOURCE, 'entry:0', '甲持有铜钥匙。乙在场。', { title: '持有' }),
+  ])
+  const normalized = normalizeWorldbookProposal({
+    entryClassifications: [{ id: 'entry:0', kind: 'setting' }],
+    entities: [
+      { entityType: 'person', name: '甲', sources: ['entry:0'] },
+      { entityType: 'person', name: '乙', sources: ['entry:0'] },
+      { entityType: 'object', name: '铜钥匙', sources: ['entry:0'] },
+    ],
+    facts: [{
+      category: 'fact', title: '甲持有铜钥匙', text: '甲持有铜钥匙。', entityRefs: ['person:甲'],
+      participants: [{ entityRef: 'object:铜钥匙', role: '持有物' }, { entityRef: 'person:乙', role: '见证者' }],
+      sources: ['entry:0'], evidence: [{ source: 'entry:0', quote: '甲持有铜钥匙。' }],
+    }],
+  }, list)
+  const fact = normalized.parsed.facts[0]
+  assert.deepEqual(fact.entityRefs, ['person:甲', 'object:铜钥匙', 'person:乙'])
+  assert.deepEqual(fact.participants, [
+    { entityRef: 'object:铜钥匙', role: '持有物' },
+    { entityRef: 'person:乙', role: '见证者' },
+  ])
+  assert.equal(fact.evidenceStatus, 'verified')
 })

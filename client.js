@@ -158,6 +158,7 @@ window.__ModuleLoader__.load({
       ['latentSettings', '条件设定'], ['presetNodes', '预设节点'],
     ]
     const ENTRY_KIND_LABEL = { setting: '设定', rule: '规则/机制', structure: '结构标记', mixed: '混合' }
+    const WB_EVIDENCE_STATUS_LABEL = { verified: '引文已核验', unverified: '引文未核验', missing: '缺少引文' }
     const WB_DIFF_KIND_LABEL = {
       entities: '实体', facts: '事实', events: '事件', roleViews: '角色视角',
       latentSettings: '条件设定', presetNodes: '预设节点', conditionGroups: '条件变体组', rules: '规则/机制',
@@ -370,13 +371,13 @@ window.__ModuleLoader__.load({
         rows)
     }
 
-    function ParticipantsEditor({ value, entities, onChange }) {
+    function ParticipantsEditor({ value, entities, onChange, hint }) {
       const rows = Array.isArray(value) ? value : []
       const update = (index, key, next) => {
         onChange(rows.map((row, i) => i === index ? { ...row, [key]: next } : row))
       }
       return h('div', { className: 'sbs-section' },
-        h('div', { className: 'sbs-muted' }, '参与实体与角色（至少两项；每项选一个实体并写角色，如：主体／对象／创办人）'),
+        h('div', { className: 'sbs-muted' }, hint || '参与实体与角色（至少两项；每项选一个实体并写角色，如：主体／对象／创办人）'),
         rows.map((row, index) => h('div', { className: 'sbs-participant', key: index },
           h('select', {
             className: 'sbs-select', value: row.entityId || '',
@@ -408,12 +409,16 @@ window.__ModuleLoader__.load({
       const set = (key, value) => setDraft(prev => ({ ...prev, [key]: value }))
       const category = draft.category || 'fact'
       const activeIds = new Set(entities.map(entity => entity.id))
-      const staleIds = category === 'relation'
-        ? (draft.participants || []).filter(item => item.entityId && !activeIds.has(item.entityId)).map(item => item.entityId)
-        : (draft.entityRefs || []).filter(id => !activeIds.has(id))
+      const staleIds = [...new Set([
+        ...(draft.entityRefs || []),
+        ...(draft.participants || []).map(item => item.entityId),
+      ].filter(id => id && !activeIds.has(id)))]
       const clearStale = () => {
-        if (category === 'relation') set('participants', (draft.participants || []).filter(item => !item.entityId || activeIds.has(item.entityId)))
-        else set('entityRefs', (draft.entityRefs || []).filter(id => activeIds.has(id)))
+        setDraft(prev => ({
+          ...prev,
+          entityRefs: (prev.entityRefs || []).filter(id => activeIds.has(id)),
+          participants: (prev.participants || []).filter(item => !item.entityId || activeIds.has(item.entityId)),
+        }))
       }
       return h('form', { className: 'sbs-form', onSubmit: event => { event.preventDefault(); onSubmit() } },
         h('div', { className: 'sbs-card-title' }, draft.id ? '编辑事实／连接' : '新增事实／连接'),
@@ -432,6 +437,14 @@ window.__ModuleLoader__.load({
               value: draft.entityRefs,
               onChange: event => set('entityRefs', Array.from(event.target.selectedOptions).map(option => option.value)),
             }, entities.map(entity => h('option', { key: entity.id, value: entity.id }, `${entity.data.name}（${TYPE_LABEL[entity.data.entityType] || entity.data.entityType}）`)))),
+        category === 'relation'
+          ? null
+          : h(React.Fragment, null,
+            h(ParticipantsEditor, {
+              value: draft.participants, entities, onChange: value => set('participants', value),
+              hint: '参与实体与角色（可空；原文写到多个实体的角色时填写，如持有者／承受者／见证者）',
+            }),
+            h('div', { className: 'sbs-muted' }, '关联实体与参与实体会合并用于关联和召回。')),
         staleIds.length
           ? h('div', { className: 'sbs-warning' },
             `引用了已删除或不存在的实体：${[...new Set(staleIds)].join('、')}。请先恢复实体或移除这些引用后再保存。`,
@@ -1585,6 +1598,15 @@ window.__ModuleLoader__.load({
 
       const candidateSummary = (group, item) => {
         if (!item || typeof item !== 'object') return JSON.stringify(item)
+        const participantText = Array.isArray(item.participants) && item.participants.length
+          ? `；参与：${item.participants.map(part => `${part.entityRef}${part.role ? `（${part.role}）` : ''}`).join('、')}`
+          : ''
+        const evidenceText = Array.isArray(item.evidence) && item.evidence.length
+          ? `；引文：${item.evidence.map(entry => `${entry.source}「${entry.quote}」${entry.verified ? '已核验' : '未核验'}`).join('；')}`
+          : ''
+        const evidenceStatus = item.evidenceStatus && item.evidenceStatus !== 'verified'
+          ? `（${WB_EVIDENCE_STATUS_LABEL[item.evidenceStatus] || item.evidenceStatus}）`
+          : ''
         if (group === 'entities') {
           const aliases = Array.isArray(item.aliases) && item.aliases.length ? `（别名：${item.aliases.join('、')}）` : ''
           return `${entityTypeLabel(item)} · ${item.name}${aliases} · 键 ${item.key || '—'}`
@@ -1592,29 +1614,32 @@ window.__ModuleLoader__.load({
         if (group === 'facts') {
           const category = factCategoryOf(item.category)
           const label = category === 'relation' ? `关系·${item.relationType || '—'}` : FACT_LABEL[category]
-          return `${label} · ${item.title}：${item.text}`
+          return `${label} · ${item.title}：${item.text}${participantText}${evidenceText}${evidenceStatus}`
         }
-        if (group === 'events') return `事件 · ${item.title}：${item.text}`
-        if (group === 'roleViews') return `${item.ownerRef} 知道「${item.about}」${item.targetId ? `（${item.targetKind} ${item.targetId}）` : ''}`
-        if (group === 'latentSettings') return `条件设定 · ${item.title}：${item.text}（条件：${item.condition || '—'}）`
+        if (group === 'events') return `事件 · ${item.title}：${item.text}${participantText}${evidenceText}${evidenceStatus}`
+        if (group === 'roleViews') return `${item.ownerRef} 知道「${item.about}」${item.targetId ? `（${item.targetKind} ${item.targetId}）` : ''}${evidenceText}${evidenceStatus}`
+        if (group === 'latentSettings') return `条件设定 · ${item.title}：${item.text}（条件：${item.condition || '—'}）${evidenceText}${evidenceStatus}`
         if (group === 'conditionGroups') return `条件变体组 · ${item.title}：${Array.isArray(item.cases) ? item.cases.length : 0} 个分支`
         if (group === 'entryClassifications') return `条目分类 · ${item.title || item.ref || item.id || '（无标题）'}：${ENTRY_KIND_LABEL[item.kind] || item.kind || '—'}${item.reason ? `（${item.reason}）` : ''}`
-        return `预设节点 · ${item.title}：${item.text}（时间：${item.timeAnchor || '—'}，触发：${item.trigger || '—'}）`
+        return `预设节点 · ${item.title}：${item.text}（时间：${item.timeAnchor || '—'}，触发：${item.trigger || '—'}）${evidenceText}${evidenceStatus}`
       }
       const candidateBrief = (group, item) => {
         if (!item || typeof item !== 'object') return String(item)
+        const evidenceStatus = item.evidenceStatus && item.evidenceStatus !== 'verified'
+          ? ` · ${WB_EVIDENCE_STATUS_LABEL[item.evidenceStatus] || item.evidenceStatus}`
+          : ''
         if (group === 'entities') return `${entityTypeLabel(item)} · ${item.name || '（无名）'}`
         if (group === 'facts') {
           const category = factCategoryOf(item.category)
           const label = category === 'relation' ? `关系·${item.relationType || '—'}` : FACT_LABEL[category]
-          return `${label} · ${item.title || '（无标题）'}`
+          return `${label} · ${item.title || '（无标题）'}${evidenceStatus}`
         }
-        if (group === 'events') return `事件 · ${item.title || '（无标题）'}`
-        if (group === 'roleViews') return `角色视角 · ${item.ownerRef || '—'} 知道「${item.about || '—'}」`
-        if (group === 'latentSettings') return `条件设定 · ${item.title || '（无标题）'}`
+        if (group === 'events') return `事件 · ${item.title || '（无标题）'}${evidenceStatus}`
+        if (group === 'roleViews') return `角色视角 · ${item.ownerRef || '—'} 知道「${item.about || '—'}」${evidenceStatus}`
+        if (group === 'latentSettings') return `条件设定 · ${item.title || '（无标题）'}${evidenceStatus}`
         if (group === 'conditionGroups') return `条件变体组 · ${item.title || '（无标题）'} · ${Array.isArray(item.cases) ? item.cases.length : 0} 分支`
         if (group === 'entryClassifications') return `条目分类 · ${item.title || item.ref || item.id || '（无标题）'} · ${ENTRY_KIND_LABEL[item.kind] || item.kind || '—'}`
-        return `预设节点 · ${item.title || '（无标题）'}`
+        return `预设节点 · ${item.title || '（无标题）'}${evidenceStatus}`
       }
 
       React.useEffect(() => {
@@ -1920,7 +1945,7 @@ window.__ModuleLoader__.load({
           category, title: factDraft.title, text: factDraft.text,
           entityRefs: category === 'relation' ? [] : factDraft.entityRefs,
           relationType: category === 'relation' ? factDraft.relationType : '',
-          participants: category === 'relation' ? factDraft.participants : [],
+          participants: factDraft.participants || [],
           validFrom: factDraft.validFrom, validTo: factDraft.validTo, note: factDraft.note,
         }
         const result = await runWrite('save-fact', withIdentity({ gameId, data }, factDraft), '事实已保存')
@@ -2130,7 +2155,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'sbs-text' }, row.data.text),
           relation
             ? h('div', { className: 'sbs-muted' }, `关系类型：${row.data.relationType || '—'} · 参与：${participantText(row.data.participants) || '—'} · 来源：人工录入／场外设定${row.data.note ? ` · 备注：${row.data.note}` : ''}`)
-            : h('div', { className: 'sbs-muted' }, `${Array.isArray(row.data.entityRefs) && row.data.entityRefs.length ? `关联实体：${row.data.entityRefs.map(entityName).join('、')}` : '未关联实体（只保存，不自动召回）'} · 来源：人工录入／场外设定${row.data.validFrom || row.data.validTo ? ` · 有效：${row.data.validFrom || '—'}～${row.data.validTo || '—'}` : ''}${row.data.note ? ` · 备注：${row.data.note}` : ''}`),
+            : h('div', { className: 'sbs-muted' }, `${Array.isArray(row.data.entityRefs) && row.data.entityRefs.length ? `关联实体：${row.data.entityRefs.map(entityName).join('、')}` : '未关联实体（只保存，不自动召回）'}${Array.isArray(row.data.participants) && row.data.participants.length ? ` · 参与：${participantText(row.data.participants)}` : ''} · 来源：人工录入／场外设定${row.data.validFrom || row.data.validTo ? ` · 有效：${row.data.validFrom || '—'}～${row.data.validTo || '—'}` : ''}${row.data.note ? ` · 备注：${row.data.note}` : ''}`),
           h('div', { className: 'sbs-actions' },
             h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => editFact(row) }, '编辑'),
             h('button', { type: 'button', className: 'sbs-btn sbs-btn-danger', disabled: busy, onClick: () => retire(row) }, '删除')))
@@ -2279,6 +2304,10 @@ window.__ModuleLoader__.load({
                       ? renderConditionGroupContent(item)
                       : h('div', { className: 'sbs-text' }, candidateSummary(group, item)),
                     h('div', { className: 'sbs-muted' }, `来源：${Array.isArray(item.sources) && item.sources.length ? item.sources.join('、') : '—'}${item.uncertain ? ' · 不确定' : ''}`),
+                    h('div', { className: 'sbs-muted' }, `证据状态：${WB_EVIDENCE_STATUS_LABEL[item.evidenceStatus] || (Array.isArray(item.evidence) && item.evidence.length ? '已提供引文' : '未提供引文')}`),
+                    Array.isArray(item.evidence) && item.evidence.length
+                      ? h('div', { className: 'sbs-muted' }, `引文：${item.evidence.map(entry => `${entry.source}「${entry.quote}」${entry.verified ? '已核验' : '未核验'}`).join('；')}`)
+                      : null,
                     h('div', { className: 'sbs-actions' },
                       h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => startEditCandidate(group, index) }, '编辑'),
                       h('button', { type: 'button', className: 'sbs-btn sbs-btn-danger', disabled: busy, onClick: () => deleteCandidate(group, index) }, '删除')))))
@@ -2400,7 +2429,7 @@ window.__ModuleLoader__.load({
             h('div', { className: 'sbs-text' }, item.text || ''),
             category === 'relation'
               ? h('div', { className: 'sbs-muted' }, `关系类型：${item.relationType || '—'} · 参与：${wbParticipantText(item.participants)}`)
-              : h('div', { className: 'sbs-muted' }, `关联实体：${wbListText(item.entityRefs)}`),
+              : h('div', { className: 'sbs-muted' }, `关联实体：${wbListText(item.entityRefs)}${Array.isArray(item.participants) && item.participants.length ? ` · 参与：${wbParticipantText(item.participants)}` : ''}`),
             h('div', { className: 'sbs-muted' }, wbSourceText(item, baseline))))
       }
       const renderWbEvent = ({ item, baseline }) => h('details', { className: 'sbs-entry', key: `${baseline.id}:${item.id}` },

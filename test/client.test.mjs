@@ -183,3 +183,11 @@ test('世界书基线：版本差异、来源条目索引与角色视角重链�
   assert.match(source, /wbSourceIndex/)
   assert.match(source, /roleViewLinks/)
 })
+
+test('世界书候选：显示证据核验状态与所有事实的参与者', () => {
+  const { source } = loadClient()
+  assert.match(source, /WB_EVIDENCE_STATUS_LABEL/)
+  assert.match(source, /证据状态：/)
+  assert.match(source, /引文未核验/)
+  assert.match(source, /参与：\$\{item\.participants\.map/)
+})
