@@ -1213,7 +1213,7 @@ window.__ModuleLoader__.load({
       const restoreWorldbookBaseline = async (baseline, rev) => {
         if (busyRef.current) return
         if (typeof window.confirm === 'function'
-          && !window.confirm(`把《${baseline.name}》回到第 ${rev} 版？各版本仍会保留，可再切回。`)) return
+          && !window.confirm(`把《${baseline.name}》的整本世界书基线切换到第 ${rev} 版？基线按来源跨对局共享，切换会影响所有使用该来源的对局；各基线版本仍会保留，可再切回。`)) return
         busyRef.current = true
         setBusy(true)
         setError('')
@@ -2043,7 +2043,7 @@ window.__ModuleLoader__.load({
         const modelPlanItems = Array.isArray(wbModelRepairPlan?.items) ? wbModelRepairPlan.items : []
         const modelSelectedCount = modelPlanItems.filter(item => wbModelRepairSelected[item.id]).length
         return h('div', { className: 'sbs-card' },
-          h('div', { className: 'sbs-card-title' }, `质量检查：${wbQuality.name} v${wbQuality.rev}`),
+          h('div', { className: 'sbs-card-title' }, `基线版本质量检查：${wbQuality.name} v${wbQuality.rev}`),
           h('div', { className: 'sbs-muted' }, `漏解析条目 ${missing.length} · 未解析 ${unresolved.length} · 待归入人物档案 ${profileCandidates.length} · 重复项 ${groups.length} 组 · 同名多类型 ${sameName.length} 组 · 共享别名 ${sharedAliases.length} 个`),
           h('div', { className: 'sbs-actions' },
             h('button', { type: 'button', className: 'sbs-btn', disabled: busyQuality, onClick: () => checkWorldbookQuality({ id: wbQuality.id }) }, wbQualityLoading ? '检查中…' : '程序检查'),
@@ -2250,6 +2250,7 @@ window.__ModuleLoader__.load({
               renderWorldbookSection('条件设定', wbActiveLatent, renderWbLatent, '世界书里没有条件设定。'),
               renderWorldbookSection('预设节点', wbActivePreset, renderWbPreset, '世界书里没有预设节点。')) : null,
             tab === 'history' ? h('div', { className: 'sbs-panel' },
+              h('div', { className: 'sbs-muted' }, '仅管理当前对局人工记录的单条版本，可逐条恢复；已导入世界书的整本基线版本在“世界书”页的“已导入的世界书基线版本”中管理。'),
               h('div', { className: 'sbs-muted' }, `记录 ${historyEntries.length} 条 · 操作 ${operations.length} 条`),
               historyList,
               h('details', { className: 'sbs-details' },
@@ -2291,7 +2292,7 @@ window.__ModuleLoader__.load({
                   : h('div', { className: 'sbs-empty' }, backupsLoading ? '读取中…' : '暂无自动备份。')),
               h('div', { className: 'sbs-muted' }, '导入、导出、恢复与自动备份的成功或失败都会记入日志页的操作事件。')) : null,
             tab === 'worldbook' ? h('div', { className: 'sbs-panel' },
-              h('div', { className: 'sbs-muted' }, '当前对局人物卡的内置与绑定世界书可便捷直读；其他世界书可从目录额外导入。读取后先解析成预览，确认后才写入世界书基线；基线按来源世界书跨对局共享并保留版本。'),
+              h('div', { className: 'sbs-muted' }, '当前对局人物卡的内置与绑定世界书可便捷直读；其他世界书可从目录额外导入。读取后先解析成预览，确认后才写入世界书基线。这里的“基线版本”按来源世界书跨对局共享，每次导入或修复生成整本基线新版本，切换版本会影响所有使用该来源的对局；当前对局人工记录的单条版本在“历史与回滚”页管理。'),
               h('div', { className: 'sbs-card' },
                 h('div', { className: 'sbs-card-title' }, '解析设置'),
                 h('div', { className: 'sbs-muted' }, '同时运行的模型请求数，默认 2。设为 1 时逐批解析；调高可能更快，也更容易触发限流。修改后下一次解析生效。'),
@@ -2418,7 +2419,8 @@ window.__ModuleLoader__.load({
                     ),
                   }))) : null,
               h('div', { className: 'sbs-card' },
-                h('div', { className: 'sbs-card-title' }, '已导入的世界书基线'),
+                h('div', { className: 'sbs-card-title' }, '已导入的世界书基线版本'),
+                h('div', { className: 'sbs-muted' }, '按来源世界书跨对局共享；每个版本为整本基线（原条目、解析结果、规则与报告）。这些是基线版本，不是当前对局人工记录的单条版本；切换基线版本会影响所有使用该来源的对局。'),
                 h('div', { className: 'sbs-actions' },
                   h('button', { type: 'button', className: 'sbs-btn', disabled: wbBaselinesLoading, onClick: loadWorldbookBaselines }, wbBaselinesLoading ? '读取中…' : '刷新基线')),
                 wbBaselines.length
@@ -2431,18 +2433,18 @@ window.__ModuleLoader__.load({
                         key: `${baseline.id}-${version.rev}-${baseline.activeRev}`,
                         open: isCurrent ? true : undefined,
                       },
-                      h('summary', { className: 'sbs-muted' }, `v${version.rev} · ${formatLocalDateTime(version.at)} · 原条目 ${version.entries} 条 · 规则/机制 ${version.rules ?? 0} 条 · 实体 ${version.counts?.entities ?? 0} · 事实 ${version.counts?.facts ?? 0} · 事件 ${version.counts?.events ?? 0}${isCurrent ? ' · 当前版本' : ''}`),
+                      h('summary', { className: 'sbs-muted' }, `v${version.rev} · ${formatLocalDateTime(version.at)} · 原条目 ${version.entries} 条 · 规则/机制 ${version.rules ?? 0} 条 · 实体 ${version.counts?.entities ?? 0} · 事实 ${version.counts?.facts ?? 0} · 事件 ${version.counts?.events ?? 0}${isCurrent ? ' · 当前基线版本' : ''}`),
                       h('div', { className: 'sbs-actions' },
                         h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => viewWorldbookBaseline(baseline, version.rev) }, '查看'),
                         isCurrent
                           ? h('button', { type: 'button', className: 'sbs-btn', disabled: busy || wbQualityLoading, onClick: () => checkWorldbookQuality({ id: baseline.id, name: baseline.name, rev: version.rev }) }, '程序检查')
-                          : h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => restoreWorldbookBaseline(baseline, version.rev) }, '回退到此版本')
+                          : h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => restoreWorldbookBaseline(baseline, version.rev) }, '回退到此基线版本')
                       ))
                     })))
                   : h('div', { className: 'sbs-empty' }, wbBaselinesLoading ? '读取中…' : '还没有导入过世界书。')),
               renderWorldbookQuality(),
               wbView ? h('div', { className: 'sbs-card' },
-                h('div', { className: 'sbs-card-title' }, `世界书基线内容：${wbView.name} v${wbView.version?.rev}`),
+                h('div', { className: 'sbs-card-title' }, `世界书基线版本内容：${wbView.name} v${wbView.version?.rev}`),
                 h('div', { className: 'sbs-muted' }, `当前使用 v${wbView.activeRev} · 原条目 ${wbView.version?.book?.entries?.length ?? 0} 条 · 规则/机制 ${wbViewRules.length} 条`),
                 h('pre', { className: 'sbs-pre' }, JSON.stringify(wbView.version?.parsed || null, null, 2)),
                 h('details', { className: 'sbs-details' },
