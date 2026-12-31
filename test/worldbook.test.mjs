@@ -1689,3 +1689,34 @@ test('服务：模型检查先筛全局目录再核对候选组，传输失败�
   assert.deepEqual(status.result.findings[0].relatedEntityKeys, ['place:甲宅', 'organization:甲宅'])
   assert.equal(JSON.parse(setup.pluginData.value).worldbooks.baselines[baselineId].versions.length, 1)
 })
+
+test('服务：程序检查后模型修复可直接生成预览，并识别常见修复字段别名', async () => {
+  const setup = createWorldbookHost()
+  const plugin = seededQualityPlugin()
+  const baselineId = sourceKeyOf(EXTRA_SOURCE)
+  setup.pluginData.value = JSON.stringify(plugin)
+  let repairPrompt = ''
+  setup.llm.stream = async function* (request) {
+    repairPrompt = request?.messages?.[0]?.content?.[0]?.text || ''
+    const body = {
+      repairs: [
+        { action: 'reclassify', changes: [{ factId: 'fact_1', to: 'profile' }] },
+        { action: 'merge_duplicates', recordKind: 'facts', recordIds: ['fact_2', 'fact_3'] },
+      ],
+    }
+    yield { type: 'text-delta', text: JSON.stringify(body) }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  }
+  const service = createMemoryService(setup.host, { getLlm: () => setup.llm })
+  const plan = await service.worldbookModelRepairPlan({ gameId: 'game-a', id: baselineId })
+  assert.equal(plan.items.length, 2)
+  assert.equal(plan.items[0].type, 'set_fact_categories')
+  assert.equal(plan.items[0].changes[0].id, 'fact_1')
+  assert.equal(plan.items[0].changes[0].category, 'profile')
+  assert.equal(plan.items[1].type, 'merge_duplicate_records')
+  assert.equal(plan.items[1].kind, 'fact')
+  assert.ok(plan.items[1].ids.includes('fact_2') && plan.items[1].ids.includes('fact_3'))
+  assert.match(repairPrompt, /program_check_only/)
+  assert.match(repairPrompt, /当前没有模型检查结果/)
+  assert.equal(JSON.parse(setup.pluginData.value).worldbooks.baselines[baselineId].versions.length, 1)
+})
