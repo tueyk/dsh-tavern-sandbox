@@ -535,6 +535,7 @@ window.__ModuleLoader__.load({
       const [logLevel, setLogLevel] = React.useState('all')
       const [wbDirect, setWbDirect] = React.useState(null)
       const [wbCatalog, setWbCatalog] = React.useState(null)
+      const [wbExtraOpen, setWbExtraOpen] = React.useState(false)
       const [wbBaselines, setWbBaselines] = React.useState([])
       const [wbBaselinesLoading, setWbBaselinesLoading] = React.useState(false)
       const [wbDraft, setWbDraft] = React.useState(null)
@@ -608,6 +609,7 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         setWbDirect(null)
         setWbCatalog(null)
+        setWbExtraOpen(false)
         setWbBaselines([])
         setWbDraft(null)
         setWbPreview(null)
@@ -2444,18 +2446,24 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'sbs-actions' },
                   h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: loadWorldbookSources }, '刷新可导入世界书'))),
               h('div', { className: 'sbs-card' },
-                h('div', { className: 'sbs-card-title' }, '额外导入其他世界书'),
-                h('div', { className: 'sbs-muted' }, '当前对局角色卡的内置与绑定世界书之外的世界书：独立世界书、其他人物卡的内置世界书。'),
-                wbCatalog?.error ? h('div', { className: 'sbs-warning' }, wbCatalog.error) : null,
-                wbCatalog === null
-                  ? h('div', { className: 'sbs-empty' }, '尚未读取世界书目录。')
-                  : (wbOtherBooks.length
-                    ? wbOtherBooks.map(row => h('div', { className: 'sbs-subitem', key: row.sourceKey },
-                      h('div', null, `${row.name} · ${row.kind === 'standalone' ? '独立世界书' : `人物卡内置（${row.cardName || '—'}）`} · ${row.entryCount} 条（启用 ${row.enabledCount}）`),
-                      h('div', { className: 'sbs-muted' }, `来源：${row.sourceKey}`),
-                      h('div', { className: 'sbs-actions' },
-                        h('button', { type: 'button', className: 'sbs-btn', disabled: busy || wbParsing, onClick: () => startWorldbookImport(row, false) }, '解析导入'))))
-                    : h('div', { className: 'sbs-empty' }, '没有其他可导入的世界书。'))),
+                h('div', { className: 'sbs-actions' },
+                  h('button', {
+                    type: 'button', className: 'sbs-btn',
+                    'aria-expanded': wbExtraOpen,
+                    onClick: () => setWbExtraOpen(open => !open),
+                  }, wbExtraOpen ? '收起其他世界书' : '额外导入其他世界书')),
+                wbExtraOpen ? h(React.Fragment, null,
+                  h('div', { className: 'sbs-muted' }, '当前对局角色卡的内置与绑定世界书之外的世界书：独立世界书、其他人物卡的内置世界书。'),
+                  wbCatalog?.error ? h('div', { className: 'sbs-warning' }, wbCatalog.error) : null,
+                  wbCatalog === null
+                    ? h('div', { className: 'sbs-empty' }, '尚未读取世界书目录。')
+                    : (wbOtherBooks.length
+                      ? wbOtherBooks.map(row => h('div', { className: 'sbs-subitem', key: row.sourceKey },
+                        h('div', null, `${row.name} · ${row.kind === 'standalone' ? '独立世界书' : `人物卡内置（${row.cardName || '—'}）`} · ${row.entryCount} 条（启用 ${row.enabledCount}）`),
+                        h('div', { className: 'sbs-muted' }, `来源：${row.sourceKey}`),
+                        h('div', { className: 'sbs-actions' },
+                          h('button', { type: 'button', className: 'sbs-btn', disabled: busy || wbParsing, onClick: () => startWorldbookImport(row, false) }, '解析导入'))))
+                      : h('div', { className: 'sbs-empty' }, '没有其他可导入的世界书。'))) : null),
               wbDraft ? h('div', { className: 'sbs-card' },
                 h('div', { className: 'sbs-card-title' }, `世界书草稿：${wbDraft.name || wbDraft.book?.name || '—'}（${wbDraft.sourceKey}）`),
                 h('div', { className: 'sbs-muted' }, `${wbDraft.book?.entries?.length ?? 0} 条原条目，启用 ${(wbDraft.book?.entries || []).filter(entry => entry.enabled !== false).length} 条${wbDraft.fromSnapshot ? ' · 取当前对局人物卡快照' : ''}`),
