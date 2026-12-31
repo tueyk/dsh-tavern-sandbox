@@ -52,7 +52,7 @@ test('浏览器入口加载并注册沙盒记忆面板，带兼容模式提示�
   for (const route of ['export-memory', 'import-memory', 'list-backups', 'restore-backup', 'read-logs', 'report-error']) {
     assert.match(source, new RegExp(route))
   }
-  for (const label of ['世界书', '读取并解析', '解析导入', '确认导入', '世界书基线', '原条目', '解析预览', '回退到此版本', '规则/机制', '规则与机制', '设定', '注入下一轮', '正在解析', '解析完成', '解析失败', '解析并发数', '第一页', '上一页', '下一页', '最后一页', '跳转', '质量检查', '检查问题', '补解析缺失条目', '人物信息归入人物档案', '合并同名重复项', '人物档案（', '人物经历（指向事实', '查看事实', '清除筛选', '同名多类型', '共享别名', '同名跨类型实体', '合并此组']) {
+  for (const label of ['世界书', '读取并解析', '解析导入', '确认导入', '世界书基线', '原条目', '解析预览', '回退到此版本', '规则/机制', '规则与机制', '设定', '注入下一轮', '正在解析', '解析完成', '解析失败', '解析并发数', '第一页', '上一页', '下一页', '最后一页', '跳转', '质量检查', '程序检查', '模型检查', '模型检查中', '模型修复', '模型检查结果', '模型修复预览', '确认应用所选修复', '取消预览', '补解析缺失条目', '人物信息归入人物档案', '合并同名重复项', '人物档案（', '人物经历（指向事实', '查看事实', '清除筛选', '同名多类型', '共享别名', '同名跨类型实体', '合并此组']) {
     assert.match(source, new RegExp(label))
   }
   assert.match(source, /SBS_LIST_PAGE_SIZE = 30/)
@@ -68,6 +68,7 @@ test('浏览器入口加载并注册沙盒记忆面板，带兼容模式提示�
     'worldbook-cancel', 'worldbook-list', 'worldbook-read', 'worldbook-restore', 'worldbook-inject-rule',
     'worldbook-settings', 'worldbook-save-settings', 'worldbook-active',
     'worldbook-quality', 'worldbook-prepare-missing', 'worldbook-repair-reclassify', 'worldbook-repair-dedupe', 'worldbook-repair-merge-entities',
+    'worldbook-model-check-start', 'worldbook-model-check-status', 'worldbook-model-repair-plan', 'worldbook-model-repair-apply',
   ]) {
     assert.match(source, new RegExp(route))
   }
@@ -91,6 +92,10 @@ test('浏览器入口加载并注册沙盒记忆面板，带兼容模式提示�
   assert.match(source, /formatLocalDateTime\(version\.at\)/)
   assert.match(source, /className: 'sbs-version sbs-details'/)
   assert.match(source, /open: isCurrent \? true : undefined/)
+  assert.match(source, /模型检查会调用当前对局的后台模型并消耗额度/)
+  assert.match(source, /模型修复会再次调用当前对局的后台模型并消耗额度/)
+  assert.match(source, /worldbook-model-check-status/)
+  assert.match(source, /确认应用所选修复/)
 })
 
 test('宿主接口版本不足时仍注册面板并显示阻塞', () => {

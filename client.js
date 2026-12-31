@@ -152,6 +152,42 @@ window.__ModuleLoader__.load({
       ['entities', '实体'], ['facts', '事实与关系'], ['events', '事件'],
       ['roleViews', '角色视角'], ['latentSettings', '条件设定'], ['presetNodes', '预设节点'],
     ]
+    const MODEL_FINDING_LABEL = {
+      contradiction: '事实矛盾',
+      duplicate_entity: '重复实体',
+      duplicate_record: '重复记录',
+      type_error: '类型／类别错误',
+      profile_misclassification: '人物档案误分',
+      relation_error: '关系／引用错误',
+      other: '其他问题',
+    }
+    const MODEL_JUDGMENT_LABEL = {
+      same_name_entity: '同名跨类型实体',
+      shared_alias: '共享别名',
+      profile_fact: '人物档案候选',
+      duplicate_record: '重复记录',
+      unresolved: '未解析报告',
+    }
+    const MODEL_DECISION_LABEL = {
+      merge: '建议合并',
+      keep: '建议保留',
+      uncertain: '证据不足',
+      reclassify: '建议归入人物档案',
+      manual: '需人工处理',
+    }
+    const MODEL_REPAIR_LABEL = {
+      merge_entities: '合并实体',
+      set_fact_categories: '调整事实类别',
+      update_fact: '订正事实',
+      merge_duplicate_records: '合并重复记录',
+    }
+    const MODEL_ACTION_LABEL = {
+      merge_entities: '合并实体',
+      set_fact_categories: '调整事实类别',
+      update_fact: '订正事实',
+      merge_duplicate_records: '合并重复记录',
+      manual_review: '人工核对',
+    }
     const downloadText = (filename, text) => {
       if (typeof window === 'undefined' || typeof window.document === 'undefined') return false
       if (typeof window.Blob !== 'function' || !window.URL || typeof window.URL.createObjectURL !== 'function') return false
@@ -502,6 +538,12 @@ window.__ModuleLoader__.load({
       const [wbQuality, setWbQuality] = React.useState(null)
       const [wbQualityLoading, setWbQualityLoading] = React.useState(false)
       const [wbQualityBusy, setWbQualityBusy] = React.useState(false)
+      const [wbModelCheck, setWbModelCheck] = React.useState(null)
+      const [wbModelCheckJob, setWbModelCheckJob] = React.useState(null)
+      const [wbModelCheckStarting, setWbModelCheckStarting] = React.useState(false)
+      const [wbModelRepairPlan, setWbModelRepairPlan] = React.useState(null)
+      const [wbModelRepairSelected, setWbModelRepairSelected] = React.useState({})
+      const [wbModelRepairBusy, setWbModelRepairBusy] = React.useState(false)
       const busyRef = React.useRef(false)
       const committedDraftRef = React.useRef(null)
 
@@ -559,6 +601,12 @@ window.__ModuleLoader__.load({
         setWbParse(null)
         setWbActive([])
         setWbQuality(null)
+        setWbModelCheck(null)
+        setWbModelCheckJob(null)
+        setWbModelCheckStarting(false)
+        setWbModelRepairPlan(null)
+        setWbModelRepairSelected({})
+        setWbModelRepairBusy(false)
       }, [gameId, ui])
 
       React.useEffect(() => {
@@ -865,7 +913,10 @@ window.__ModuleLoader__.load({
         try {
           const args = { gameId, id: target.id }
           if (target.rev !== undefined && target.rev !== null) args.rev = target.rev
-          setWbQuality(await callLarge(ui, 'worldbook-quality', args, gameId))
+          const next = await callLarge(ui, 'worldbook-quality', args, gameId)
+          setWbQuality(next)
+          setWbModelCheck(prev => prev && next && prev.id === next.id && prev.rev === next.rev ? prev : null)
+          setWbModelRepairPlan(prev => prev && next && prev.id === next.id && prev.rev === next.rev ? prev : null)
         } catch (failure) {
           setError(errorText(failure))
         } finally {
@@ -987,6 +1038,99 @@ window.__ModuleLoader__.load({
           busyRef.current = false
           setBusy(false)
           setWbQualityBusy(false)
+        }
+      }
+
+      const startWorldbookModelCheck = async target => {
+        if (!target?.id || wbModelCheckStarting || wbModelCheckJob?.status === 'running') return
+        if (typeof window.confirm === 'function'
+          && !window.confirm('模型检查会调用当前对局的后台模型并消耗额度；只生成检查报告，不修改世界书基线。继续？')) return
+        setWbModelCheckStarting(true)
+        setError('')
+        setNotice('')
+        setWbModelCheck(null)
+        setWbModelRepairPlan(null)
+        setWbModelRepairSelected({})
+        try {
+          const started = await call(ui, 'worldbook-model-check-start', {
+            gameId, id: target.id, rev: target.rev,
+          })
+          if (!started?.taskId) throw clientError('worldbook-model-check', '宿主未返回模型检查任务')
+          setWbModelCheckJob({ taskId: started.taskId, id: target.id, rev: target.rev, status: 'running' })
+          setNotice('模型检查进行中…')
+        } catch (failure) {
+          setWbModelCheckJob(null)
+          setError(errorText(failure))
+        } finally {
+          setWbModelCheckStarting(false)
+        }
+      }
+
+      const startWorldbookModelRepair = async () => {
+        if (!wbQuality || wbModelRepairBusy || wbModelCheckJob?.status === 'running') return
+        if (typeof window.confirm === 'function'
+          && !window.confirm('模型修复会再次调用当前对局的后台模型并消耗额度；先生成修复预览，不会直接修改基线。继续？')) return
+        setWbModelRepairBusy(true)
+        setError('')
+        setNotice('')
+        try {
+          const plan = await call(ui, 'worldbook-model-repair-plan', {
+            gameId, id: wbQuality.id, rev: wbQuality.rev,
+          })
+          if (!plan?.planId) throw clientError('worldbook-model-repair', '宿主未返回修复预览')
+          const selected = {}
+          for (const item of plan.items || []) selected[item.id] = true
+          setWbModelRepairPlan(plan)
+          setWbModelRepairSelected(selected)
+          setNotice(`修复预览已生成：${(plan.items || []).length} 项，可勾选后确认应用`)
+        } catch (failure) {
+          setError(errorText(failure))
+        } finally {
+          setWbModelRepairBusy(false)
+        }
+      }
+
+      const toggleWorldbookModelRepair = itemId => {
+        setWbModelRepairSelected(prev => ({ ...prev, [itemId]: !prev[itemId] }))
+      }
+
+      const cancelWorldbookModelRepair = () => {
+        setWbModelRepairPlan(null)
+        setWbModelRepairSelected({})
+      }
+
+      const applyWorldbookModelRepair = async () => {
+        if (!wbQuality || !wbModelRepairPlan || wbModelRepairBusy) return
+        const itemIds = (wbModelRepairPlan.items || [])
+          .filter(item => wbModelRepairSelected[item.id])
+          .map(item => item.id)
+        if (!itemIds.length) {
+          setError('请至少选择一项修复')
+          return
+        }
+        if (typeof window.confirm === 'function'
+          && !window.confirm(`应用所选 ${itemIds.length} 项修复并生成新版本？原版本会保留。`)) return
+        busyRef.current = true
+        setBusy(true)
+        setWbModelRepairBusy(true)
+        setError('')
+        setNotice('')
+        try {
+          const result = await callWrite(ui, 'worldbook-model-repair-apply', {
+            gameId, planId: wbModelRepairPlan.planId, itemIds,
+          })
+          setNotice(`已应用 ${result.applied} 项模型修复，生成 v${result.rev}`)
+          setWbModelRepairPlan(null)
+          setWbModelRepairSelected({})
+          await loadWorldbookBaselines()
+          setWbActiveRefresh(value => value + 1)
+          await checkWorldbookQuality({ id: wbQuality.id })
+        } catch (failure) {
+          setError(errorText(failure))
+        } finally {
+          busyRef.current = false
+          setBusy(false)
+          setWbModelRepairBusy(false)
         }
       }
 
@@ -1275,6 +1419,41 @@ window.__ModuleLoader__.load({
           if (timer) clearTimeout(timer)
         }
       }, [gameId, ui, wbDraft?.draftId, wbParse?.draftId, wbParse?.status])
+
+      React.useEffect(() => {
+        const job = wbModelCheckJob
+        if (!job?.taskId || job.status !== 'running') return undefined
+        let alive = true
+        let timer = null
+        const poll = async () => {
+          try {
+            const next = await callLarge(ui, 'worldbook-model-check-status', { gameId, taskId: job.taskId }, gameId)
+            if (!alive || !next || next.taskId !== job.taskId) return
+            if (next.status === 'running') {
+              timer = setTimeout(poll, 800)
+              return
+            }
+            if (next.status === 'succeeded' && next.result) {
+              setWbModelCheckJob(prev => prev && prev.taskId === job.taskId ? { ...prev, status: 'succeeded' } : prev)
+              setWbModelCheck(next.result)
+              setNotice(`模型检查完成：发现 ${(next.result.findings || []).length} 条问题，候选判断 ${(next.result.candidateJudgments || []).length} 条`)
+              return
+            }
+            const message = next.error || '模型检查未返回有效结果'
+            setWbModelCheckJob(prev => prev && prev.taskId === job.taskId ? { ...prev, status: 'failed', error: message } : prev)
+            setError(`模型检查失败：${message}`)
+          } catch (failure) {
+            if (!alive) return
+            setWbModelCheckJob(prev => prev && prev.taskId === job.taskId ? { ...prev, status: 'failed' } : prev)
+            setError(`模型检查失败：${errorText(failure)}`)
+          }
+        }
+        poll()
+        return () => {
+          alive = false
+          if (timer) clearTimeout(timer)
+        }
+      }, [wbModelCheckJob?.taskId, gameId, ui])
 
       const records = store?.manual?.records || {}
       const allVersions = record => Array.isArray(record?.versions)
@@ -1857,11 +2036,25 @@ window.__ModuleLoader__.load({
         ]
         const kindLabel = kind => kind === 'event' ? '事件' : kind === 'presetNode' ? '预设节点' : '事实'
         const busyQuality = wbQualityLoading || wbQualityBusy
+        const modelCheck = wbModelCheck && wbModelCheck.id === wbQuality.id && wbModelCheck.rev === wbQuality.rev ? wbModelCheck : null
+        const modelCheckRunning = wbModelCheckJob?.status === 'running'
+        const modelFindings = Array.isArray(modelCheck?.findings) ? modelCheck.findings : []
+        const modelJudgments = Array.isArray(modelCheck?.candidateJudgments) ? modelCheck.candidateJudgments : []
+        const modelPlanItems = Array.isArray(wbModelRepairPlan?.items) ? wbModelRepairPlan.items : []
+        const modelSelectedCount = modelPlanItems.filter(item => wbModelRepairSelected[item.id]).length
         return h('div', { className: 'sbs-card' },
           h('div', { className: 'sbs-card-title' }, `质量检查：${wbQuality.name} v${wbQuality.rev}`),
           h('div', { className: 'sbs-muted' }, `漏解析条目 ${missing.length} · 未解析 ${unresolved.length} · 待归入人物档案 ${profileCandidates.length} · 重复项 ${groups.length} 组 · 同名多类型 ${sameName.length} 组 · 共享别名 ${sharedAliases.length} 个`),
           h('div', { className: 'sbs-actions' },
-            h('button', { type: 'button', className: 'sbs-btn', disabled: busyQuality, onClick: () => checkWorldbookQuality({ id: wbQuality.id }) }, wbQualityLoading ? '检查中…' : '刷新检查'),
+            h('button', { type: 'button', className: 'sbs-btn', disabled: busyQuality, onClick: () => checkWorldbookQuality({ id: wbQuality.id }) }, wbQualityLoading ? '检查中…' : '程序检查'),
+            h('button', {
+              type: 'button', className: 'sbs-btn', disabled: busy || busyQuality || wbModelCheckStarting || modelCheckRunning,
+              onClick: () => startWorldbookModelCheck(wbQuality),
+            }, wbModelCheckStarting || modelCheckRunning ? '模型检查中…' : '模型检查'),
+            modelCheck ? h('button', {
+              type: 'button', className: 'sbs-btn', disabled: busy || busyQuality || wbModelRepairBusy || modelCheckRunning || Boolean(wbModelRepairPlan),
+              onClick: startWorldbookModelRepair,
+            }, wbModelRepairBusy ? '生成预览中…' : '模型修复') : null,
             missing.length ? h('button', { type: 'button', className: 'sbs-btn sbs-btn-primary', disabled: busy || wbQualityBusy, onClick: () => startWorldbookMissingRepair(wbQuality) }, '补解析缺失条目') : null,
             profileCandidates.length ? h('button', { type: 'button', className: 'sbs-btn', disabled: busy || wbQualityBusy, onClick: reclassifyWorldbookProfiles }, '人物信息归入人物档案') : null,
             groups.length ? h('button', { type: 'button', className: 'sbs-btn', disabled: busy || wbQualityBusy, onClick: mergeWorldbookDuplicates }, '合并同名重复项') : null),
@@ -1941,7 +2134,62 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'sbs-entry-body' },
                   (group.items || []).map((item, itemIndex) => h('div', { className: 'sbs-muted', key: `${item.id || 'item'}-${itemIndex}` },
                     `${item.id || '—'} · ${item.occurredAt || item.trigger || ''}${item.timeAnchor ? ` · 锚点：${item.timeAnchor}` : ''} · 来源：${Array.isArray(item.sources) && item.sources.length ? item.sources.join('、') : '—'}`)))),
-            })))
+            })),
+          modelCheckRunning ? h('div', { className: 'sbs-muted' }, '模型检查进行中…') : null,
+          modelCheck ? h('details', { className: 'sbs-details', open: true },
+            h('summary', null, `模型检查结果（问题 ${modelFindings.length} · 候选判断 ${modelJudgments.length}）`),
+            h('div', { className: 'sbs-muted' }, '模型检查只生成报告，不修改基线；如需修复，点“模型修复”生成预览并确认。'),
+            modelFindings.length
+              ? h(PagedList, {
+                items: modelFindings,
+                resetKey: `${wbQuality.id}:${wbQuality.rev}:model-findings`,
+                emptyText: '模型没有发现问题。',
+                renderItem: (item, index) => h('details', { className: 'sbs-entry', key: `${item.category || 'finding'}-${index}` },
+                  h('summary', null, `${MODEL_FINDING_LABEL[item.category] || item.category} · ${item.title || '问题'}`),
+                  h('div', { className: 'sbs-entry-body' },
+                    item.description ? h('div', { className: 'sbs-text' }, item.description) : null,
+                    item.evidence ? h('div', { className: 'sbs-muted' }, `依据：${item.evidence}`) : null,
+                    (item.relatedEntityKeys || []).length ? h('div', { className: 'sbs-muted' }, `实体：${item.relatedEntityKeys.join('、')}`) : null,
+                    (item.relatedFactIds || []).length ? h('div', { className: 'sbs-muted' }, `事实：${item.relatedFactIds.join('、')}`) : null,
+                    (item.relatedEventIds || []).length ? h('div', { className: 'sbs-muted' }, `事件：${item.relatedEventIds.join('、')}`) : null,
+                    item.suggestedAction ? h('div', { className: 'sbs-muted' }, `建议：${MODEL_ACTION_LABEL[item.suggestedAction] || item.suggestedAction}`) : null)),
+              })
+              : h('div', { className: 'sbs-empty' }, '模型没有发现额外问题。'),
+            modelJudgments.length ? h('div', { className: 'sbs-muted' }, `候选判断（${modelJudgments.length}）`) : null,
+            modelJudgments.length
+              ? h(PagedList, {
+                items: modelJudgments,
+                resetKey: `${wbQuality.id}:${wbQuality.rev}:model-judgments`,
+                emptyText: '没有候选判断。',
+                renderItem: (item, index) => h('div', { className: 'sbs-subitem', key: `${item.kind || 'judgment'}-${index}` },
+                  h('div', null, `${MODEL_JUDGMENT_LABEL[item.kind] || item.kind} · ${item.ref} · ${MODEL_DECISION_LABEL[item.decision] || item.decision}`),
+                  h('div', { className: 'sbs-muted' }, item.reason || '')),
+              }) : null,
+          ) : null,
+          wbModelRepairPlan ? h('details', { className: 'sbs-details', open: true },
+            h('summary', null, `模型修复预览（${modelPlanItems.length} 项，已选 ${modelSelectedCount} 项）`),
+            h('div', { className: 'sbs-muted' }, '模型只给出建议；勾选后点击“确认应用所选修复”，确认后生成新版本，原版本保留。'),
+            modelPlanItems.map(item => h('div', { className: 'sbs-subitem', key: item.id },
+              h('label', null,
+                h('input', {
+                  type: 'checkbox',
+                  checked: Boolean(wbModelRepairSelected[item.id]),
+                  onChange: () => toggleWorldbookModelRepair(item.id),
+                }),
+                ` ${item.title || MODEL_REPAIR_LABEL[item.type] || item.type}`),
+              h('div', { className: 'sbs-muted' }, item.reason || ''),
+              h('div', { className: 'sbs-muted' }, item.type === 'merge_entities'
+                ? `合并实体：${(item.keys || []).join(' ｜ ')}`
+                : item.type === 'merge_duplicate_records'
+                  ? `合并重复记录：${(item.ids || []).join('、')}`
+                  : (item.changes || []).map(change => `${change.id}${change.category ? ` → ${change.category}` : ''}`).join('、')))),
+            h('div', { className: 'sbs-actions' },
+              h('button', {
+                type: 'button', className: 'sbs-btn sbs-btn-primary', disabled: busy || wbModelRepairBusy || !modelSelectedCount,
+                onClick: applyWorldbookModelRepair,
+              }, wbModelRepairBusy ? '处理中…' : '确认应用所选修复'),
+              h('button', { type: 'button', className: 'sbs-btn', disabled: wbModelRepairBusy, onClick: cancelWorldbookModelRepair }, '取消预览'))
+          ) : null)
       }
       const wbParseState = wbDraft && wbParse && wbParse.draftId === wbDraft.draftId ? wbParse : null
       const wbParsing = wbParseState?.status === 'running'
@@ -2187,7 +2435,7 @@ window.__ModuleLoader__.load({
                       h('div', { className: 'sbs-actions' },
                         h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => viewWorldbookBaseline(baseline, version.rev) }, '查看'),
                         isCurrent
-                          ? h('button', { type: 'button', className: 'sbs-btn', disabled: busy || wbQualityLoading, onClick: () => checkWorldbookQuality({ id: baseline.id, name: baseline.name, rev: version.rev }) }, '检查问题')
+                          ? h('button', { type: 'button', className: 'sbs-btn', disabled: busy || wbQualityLoading, onClick: () => checkWorldbookQuality({ id: baseline.id, name: baseline.name, rev: version.rev }) }, '程序检查')
                           : h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => restoreWorldbookBaseline(baseline, version.rev) }, '回退到此版本')
                       ))
                     })))

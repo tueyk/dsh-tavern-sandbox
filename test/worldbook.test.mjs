@@ -1466,3 +1466,85 @@ test('服务：合并同名跨类型实体并改写证据引用', async () => {
   assert.equal(merged.key, 'place:甲宅')
   assert.deepEqual(saved.versions.at(-1).parsed.facts[0].entityRefs, ['person:甲', 'place:甲宅'])
 })
+
+test('服务：模型检查走后端模型且不改基线，模型修复先预览再确认应用', async () => {
+  const setup = createWorldbookHost()
+  const plugin = seededQualityPlugin()
+  const baselineId = sourceKeyOf(EXTRA_SOURCE)
+  const sourceVersion = plugin.worldbooks.baselines[baselineId].versions[0]
+  sourceVersion.parsed.entities.push(
+    { key: 'place:甲宅', entityType: 'place', types: ['place'], name: '甲宅', aliases: [], note: '甲的住处', sources: ['entry:0'], uncertain: false },
+    { key: 'organization:甲宅', entityType: 'organization', types: ['organization'], name: '甲宅', aliases: [], note: '甲宅也是组织', sources: ['entry:0'], uncertain: false },
+  )
+  setup.pluginData.value = JSON.stringify(plugin)
+  setup.llm.stream = async function* (request) {
+    const user = request?.messages?.[0]?.content?.[0]?.text || ''
+    let body = { judgments: [], findings: [] }
+    if (user.includes('模式：candidate')) {
+      body = {
+        judgments: [
+          { kind: 'same_name_entity', ref: '甲宅', decision: 'merge', reason: '同一处所兼具组织与地点', entityKeys: ['place:甲宅', 'organization:甲宅'] },
+          { kind: 'profile_fact', ref: 'fact_1', decision: 'reclassify', reason: '甲的基础信息', recordIds: ['fact_1'] },
+        ],
+        findings: [],
+      }
+    } else if (user.includes('模式：scan')) {
+      body = {
+        judgments: [],
+        findings: [{
+          category: 'contradiction', severity: 'medium', title: '重复事实', description: '甲的身份存在两条重复记录',
+          evidence: 'fact_2 与 fact_3 标题相同', relatedFactIds: ['fact_2', 'fact_3'], suggestedAction: 'merge_duplicate_records',
+        }],
+      }
+    } else if (String(request?.system || '').includes('修复助手')) {
+      body = {
+        items: [
+          { type: 'merge_entities', title: '合并甲宅', reason: '同一处所的两个类型', keys: ['place:甲宅', 'organization:甲宅'], primaryKey: 'place:甲宅' },
+          { type: 'set_fact_categories', title: '甲的基础信息归入档案', reason: '直接属性', changes: [{ id: 'fact_1', category: 'profile' }] },
+          { type: 'update_fact', title: '补充核对备注', reason: '检查发现', changes: [{ id: 'fact_1', fields: { note: '已按模型修复核对' } }] },
+          { type: 'merge_duplicate_records', title: '合并甲身份重复项', reason: '同名重复', kind: 'fact', ids: ['fact_2', 'fact_3'], primaryId: 'fact_2' },
+          { type: 'merge_entities', title: '无效实体项', reason: '应被过滤', keys: ['person:不存在', 'person:甲'] },
+        ],
+      }
+    }
+    yield { type: 'text-delta', text: JSON.stringify(body) }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  }
+  const service = createMemoryService(setup.host, { getLlm: () => setup.llm })
+  const started = await service.worldbookModelCheckStart({ gameId: 'game-a', id: baselineId })
+  assert.match(started.taskId, /^wbcheck_/)
+  let status = null
+  for (let index = 0; index < 200; index += 1) {
+    status = await service.worldbookModelCheckStatus({ gameId: 'game-a', taskId: started.taskId })
+    if (status.status !== 'running') break
+    await new Promise(resolve => setTimeout(resolve, 5))
+  }
+  assert.equal(status.status, 'succeeded')
+  assert.equal(status.result.findings.length, 1)
+  assert.equal(status.result.findings[0].relatedFactIds.length, 2)
+  assert.ok(status.result.candidateJudgments.some(item => item.kind === 'same_name_entity' && item.ref === '甲宅' && item.decision === 'merge'))
+  assert.equal(JSON.parse(setup.pluginData.value).worldbooks.baselines[baselineId].versions.length, 1)
+
+  const plan = await service.worldbookModelRepairPlan({ gameId: 'game-a', id: baselineId })
+  assert.equal(plan.items.length, 4)
+  assert.ok(plan.items.every(item => item.id))
+  assert.equal(JSON.parse(setup.pluginData.value).worldbooks.baselines[baselineId].versions.length, 1)
+  const applied = await service.worldbookModelRepairApply({
+    gameId: 'game-a', planId: plan.planId, itemIds: plan.items.map(item => item.id),
+  })
+  assert.equal(applied.applied, 4)
+  assert.equal(applied.rev, 2)
+  const saved = JSON.parse(setup.pluginData.value).worldbooks.baselines[baselineId]
+  assert.equal(saved.versions.length, 2)
+  assert.equal(saved.versions[0].parsed.facts.length, 3)
+  const latest = saved.versions[1].parsed
+  assert.equal(latest.facts.length, 2)
+  assert.equal(latest.facts.find(fact => fact.id === 'fact_1').category, 'profile')
+  assert.equal(latest.facts.find(fact => fact.id === 'fact_1').note, '已按模型修复核对')
+  assert.equal(latest.facts.find(fact => fact.id === 'fact_2').text, '更完整的描述')
+  const mergedEntity = latest.entities.filter(entity => entity.name === '甲宅')
+  assert.equal(mergedEntity.length, 1)
+  assert.equal(mergedEntity[0].key, 'place:甲宅')
+  assert.deepEqual(mergedEntity[0].types, ['place', 'organization'])
+  assert.equal(saved.versions[1].report.unresolved.length, 1)
+})
