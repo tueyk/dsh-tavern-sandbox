@@ -1970,3 +1970,41 @@ test('服务：可按对局查询运行中的模型检查，并记录开始日�
   assert.equal(restored.result.id, baselineId)
   assert.equal(restored.result.rev, 1)
 })
+
+test('服务：切换对局后可查询并恢复原对局的解析草稿、进度与结果', async () => {
+  const { host, llm } = createWorldbookHost()
+  let releaseGate
+  const gate = new Promise(resolve => { releaseGate = resolve })
+  let notifyEntered
+  const entered = new Promise(resolve => { notifyEntered = resolve })
+  let calls = 0
+  const service = createMemoryService(host, {
+    getLlm: () => llm,
+    generateWorldbookProposal: async () => {
+      calls += 1
+      notifyEntered()
+      await gate
+      return { entities: [], facts: [], events: [], roleViews: [], latentSettings: [], presetNodes: [], rules: [] }
+    },
+  })
+  const prepared = await service.worldbookPrepare({ gameId: 'game-a', source: EXTRA_SOURCE })
+  assert.equal((await service.worldbookDraftCurrent({ gameId: 'game-b' })).draft, null)
+  const started = await service.worldbookParseStart({ gameId: 'game-a', draftId: prepared.draftId })
+  assert.equal(started.draftId, prepared.draftId)
+  await entered
+  const running = await service.worldbookDraftCurrent({ gameId: 'game-a' })
+  assert.equal(running.draft.draftId, prepared.draftId)
+  assert.equal(running.draft.sourceKey, prepared.sourceKey)
+  assert.equal(running.draft.book.entries.length, 3)
+  assert.equal(running.parse.status, 'running')
+  assert.equal(running.parse.draftId, prepared.draftId)
+  assert.ok(running.parse.batchesTotal >= 1)
+  releaseGate()
+  await waitFor(async () => (await service.worldbookParseStatus({ gameId: 'game-a', draftId: prepared.draftId })).status === 'succeeded')
+  const done = await service.worldbookDraftCurrent({ gameId: 'game-a' })
+  assert.equal(done.parse.status, 'succeeded')
+  assert.equal(done.draft.draftId, prepared.draftId)
+  const result = await service.worldbookParseResult({ gameId: 'game-a', draftId: prepared.draftId })
+  assert.ok(Array.isArray(result.report.unresolved))
+  assert.equal(calls, 1)
+})

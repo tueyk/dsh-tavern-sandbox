@@ -1446,6 +1446,37 @@ window.__ModuleLoader__.load({
       }, [gameId, ui, status?.ok])
 
       React.useEffect(() => {
+        if (!status?.ok || !ui) return undefined
+        let alive = true
+        ;(async () => {
+          try {
+            const current = await callLarge(ui, 'worldbook-draft-current', { gameId }, gameId)
+            if (!alive || !current?.draft?.draftId) return
+            const draft = current.draft
+            const parse = current.parse || { draftId: draft.draftId, status: 'idle' }
+            if (parse.status === 'succeeded') {
+              const preview = await callLarge(ui, 'worldbook-parse-result', { gameId, draftId: draft.draftId }, gameId)
+              if (!alive) return
+              setWbDraft(draft)
+              setWbParse(parse)
+              setWbPreview(preview)
+              setNotice(`已恢复《${draft.name || '世界书'}》的解析结果，请检查预览后确认导入`)
+              setTab('worldbook')
+              return
+            }
+            setWbDraft(draft)
+            setWbParse(parse)
+            if (parse.status === 'running') {
+              setWbPreview(null)
+              setNotice(`正在解析《${draft.name || '世界书'}》…`)
+              setTab('worldbook')
+            }
+          } catch { /* 恢复世界书草稿不影响页面加载 */ }
+        })()
+        return () => { alive = false }
+      }, [gameId, ui, status?.ok])
+
+      React.useEffect(() => {
         if (!status?.ok) {
           setWbActive([])
           return undefined

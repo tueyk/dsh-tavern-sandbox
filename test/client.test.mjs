@@ -66,7 +66,7 @@ test('浏览器入口加载并注册沙盒记忆面板，带兼容模式提示�
     'worldbook-catalog', 'worldbook-direct', 'worldbook-prepare', 'worldbook-parse',
     'worldbook-parse-start', 'worldbook-parse-status', 'worldbook-parse-result', 'worldbook-commit',
     'worldbook-cancel', 'worldbook-list', 'worldbook-read', 'worldbook-restore', 'worldbook-inject-rule',
-    'worldbook-settings', 'worldbook-save-settings', 'worldbook-active',
+    'worldbook-settings', 'worldbook-save-settings', 'worldbook-active', 'worldbook-draft-current',
     'worldbook-quality', 'worldbook-prepare-missing', 'worldbook-repair-reclassify', 'worldbook-repair-dedupe', 'worldbook-repair-merge-entities',
     'worldbook-model-check-start', 'worldbook-model-check-status', 'worldbook-model-check-current', 'worldbook-model-repair-plan', 'worldbook-model-repair-apply',
   ]) {
@@ -118,6 +118,9 @@ test('浏览器入口加载并注册沙盒记忆面板，带兼容模式提示�
   assert.match(source, /'aria-expanded': wbExtraOpen/)
   assert.match(source, /wbExtraOpen \? h\(React\.Fragment/)
   assert.match(source, /worldbook-model-check-status/)
+  assert.match(source, /worldbook-draft-current/)
+  assert.match(source, /const current = await callLarge\(ui, 'worldbook-draft-current'/)
+  assert.match(source, /已恢复《\$\{draft\.name \|\| '世界书'\}》的解析结果/)
   assert.match(source, /const current = await call\(ui, 'worldbook-model-check-current'/)
   assert.match(source, /const job = current\?\.job/)
   assert.match(source, /const result = current\?\.result/)

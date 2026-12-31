@@ -136,6 +136,7 @@ export function apply(ctx) {
   registerHandle('worldbook-parse-start', async args => service.worldbookParseStart(args))
   registerHandle('worldbook-parse-status', async args => service.worldbookParseStatus(args))
   registerHandle('worldbook-parse-result', async args => service.worldbookParseResult(args))
+  registerHandle('worldbook-draft-current', async args => service.worldbookDraftCurrent(args))
   registerHandle('worldbook-commit', async args => service.worldbookCommit(args))
   registerHandle('worldbook-cancel', async args => service.worldbookCancel(args))
   registerHandle('worldbook-settings', async args => service.worldbookSettings(args))

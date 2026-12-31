@@ -108,6 +108,7 @@ test('宿主入口注册处理器与轮次注入，不注册 promptSection', () 
     'dsh-tavern-sandbox/worldbook-catalog',
     'dsh-tavern-sandbox/worldbook-commit',
     'dsh-tavern-sandbox/worldbook-direct',
+    'dsh-tavern-sandbox/worldbook-draft-current',
     'dsh-tavern-sandbox/worldbook-inject-rule',
     'dsh-tavern-sandbox/worldbook-list',
     'dsh-tavern-sandbox/worldbook-model-check-current',
