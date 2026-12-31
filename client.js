@@ -723,7 +723,7 @@ window.__ModuleLoader__.load({
 
       const downloadExport = () => {
         if (!exportText) return
-        const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+        const stamp = formatLocalDateTime(new Date()).replace(/:/g, '-').replace(' ', '_')
         const ok = downloadText(`sandbox-memory-${stamp}.json`, exportText)
         setNotice(ok ? '已开始下载导出文件' : '当前环境不能直接下载，请复制文本框内容')
       }
@@ -2350,7 +2350,7 @@ window.__ModuleLoader__.load({
                   exportText ? h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: downloadExport }, '下载文件') : null,
                   exportText ? h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: copyExport }, '复制文本') : null),
                 exportMeta
-                  ? h('div', { className: 'sbs-muted' }, `导出预览：${exportMeta.records} 条记录 · ${exportMeta.versions} 个版本 · ${exportMeta.operations} 条操作 · 世界书 ${exportMeta.worldbooks ?? 0} 本 / ${exportMeta.worldbookVersions ?? 0} 个版本 · ${exportMeta.bytes} 字节`)
+                  ? h('div', { className: 'sbs-muted' }, `导出预览：${exportMeta.records} 条记录 · ${exportMeta.versions} 个版本 · ${exportMeta.operations} 条操作 · 世界书 ${exportMeta.worldbooks ?? 0} 本 / ${exportMeta.worldbookVersions ?? 0} 个版本${exportMeta.characterCardName ? ` · 角色卡 ${exportMeta.characterCardName}` : ''} · ${exportMeta.bytes} 字节`)
                   : null,
                 exportText
                   ? h('textarea', { className: 'sbs-textarea', readOnly: true, value: exportText, rows: 8 })

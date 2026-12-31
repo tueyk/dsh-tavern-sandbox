@@ -112,6 +112,8 @@ test('浏览器入口加载并注册沙盒记忆面板，带兼容模式提示�
   assert.match(source, /JSON\.stringify\(formatRecallAuditForDisplay\(item\), null, 2\)/)
   assert.match(source, /formatLocalDateTime\(operation\.at\)/)
   assert.match(source, /formatLocalDateTime\(backup\.at\)/)
+  assert.match(source, /formatLocalDateTime\(new Date\(\)\)\.replace/)
+  assert.match(source, /exportMeta\.characterCardName/)
   assert.match(source, /worldbook-model-check-status/)
   assert.match(source, /确认应用所选修复/)
 })

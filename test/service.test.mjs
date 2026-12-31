@@ -485,7 +485,9 @@ test('大草稿分块提交可保存记录', async () => {
 })
 
 test('导出导入：推进代次、旧增量不生效、回退仍见导入记忆、新写入带新代次', async () => {
-  const { host, gameData, turns, setTurn, goTurn, pluginData } = createHost()
+  const { host, gameData, turns, setTurn, goTurn, pluginData } = createHost({
+    getCard: async ({ gameId }) => ({ name: gameId === 'game-a' ? '艾琳卡' : '别的卡' }),
+  })
   const service = createMemoryService(host)
   const aEntity = await service.saveEntity({ gameId: 'game-a', data: { entityType: 'person', name: '艾琳' } })
   await service.saveFact({ gameId: 'game-a', data: { category: 'fact', title: '北门', text: '戌时关闭', entityRefs: [aEntity.id] } })
@@ -497,6 +499,9 @@ test('导出导入：推进代次、旧增量不生效、回退仍见导入记�
   assert.equal(exportedDoc.dataSchema, 'dsh-tavern-sandbox/game@4')
   assert.equal(exportedDoc.stats.records, 2)
   assert.ok(exportedDoc.checksum.startsWith('sha256:'))
+  assert.equal(exportedDoc.characterCardName, '艾琳卡')
+  assert.equal(exported.meta.characterCardName, '艾琳卡')
+  assert.match(exportedDoc.exportedAt, /[+-]\d{2}:\d{2}$/)
   assert.equal(exportedDoc.logs, undefined)
   assert.equal(exportedDoc.backups, undefined)
 
