@@ -3,8 +3,10 @@ import assert from 'node:assert/strict'
 
 import {
   analyzeEjsEntry,
+  analyzeTemplateEntry,
   analyzeWorldbook,
   normalizeWorldbookEntries,
+  scanStMacros,
   tokenizeEjs,
 } from '../lib/ejs-static.mjs'
 
@@ -187,4 +189,154 @@ test('世界书条目归一与汇总：默认只算启用 EJS 条目', () => {
   const withDisabled = analyzeWorldbook(input, { includeDisabled: true })
   assert.equal(withDisabled.summary.ejsEntries, 3)
   assert.equal(withDisabled.summary.ejsDisabled, 1)
+})
+
+test('ST 宏扫描：变量、条件块、随机宏、简写与嵌套保留', () => {
+  const content = '你好{{user}}{{getvar::阶段}}{{setvar::x::1}}{{if .好感度 >= 50}}高{{else}}低{{/if}}{{random::甲::乙}}{{//注释}}{{.计数++}}{{setvar::y::{{getvar::z}}}}'
+  const tokens = scanStMacros(content)
+  const names = tokens.map(token => token.name)
+  assert.ok(names.includes('user'))
+  assert.ok(names.includes('getvar'))
+  assert.ok(names.includes('setvar'))
+  assert.ok(names.includes('if'))
+  assert.ok(names.includes('else'))
+  assert.ok(names.includes('/if'))
+  assert.ok(names.includes('random'))
+  assert.ok(names.includes('.计数'))
+  const getvar = tokens.find(token => token.name === 'getvar')
+  assert.equal(getvar.kind, 'var-read')
+  assert.deepEqual(getvar.args, ['阶段'])
+  const setvar = tokens.find(token => token.name === 'setvar')
+  assert.equal(setvar.kind, 'var-write')
+  assert.deepEqual(setvar.args, ['x', '1'])
+  const nested = tokens[tokens.length - 1]
+  assert.equal(nested.name, 'setvar')
+  assert.deepEqual(nested.args, ['y', '{{getvar::z}}'])
+  const conditional = tokens.find(token => token.name === 'if')
+  assert.equal(conditional.kind, 'condition')
+  assert.equal(conditional.rawArgs, '.好感度 >= 50')
+  const shorthand = tokens.find(token => token.name === '.计数')
+  assert.equal(shorthand.kind, 'var')
+  assert.equal(shorthand.scope, 'local')
+  assert.equal(shorthand.operator, '++')
+  const roll = scanStMacros('{{roll:1d100}}')[0]
+  assert.equal(roll.name, 'roll')
+  assert.equal(roll.kind, 'random')
+  assert.deepEqual(roll.args, ['1d100'])
+})
+
+test('ST 宏条目：if/else 静态文本带 guard，变量宏进入依赖', () => {
+  const entry = analyzeTemplateEntry({
+    ref: 'e1',
+    title: '宏条目',
+    enabled: true,
+    content: '前文{{if .阶段 >= 2}}后段{{else}}前段{{/if}}{{getvar::好感度}}{{setvar::标记::完成}}{{user}}',
+  })
+  assert.equal(entry.ok, true)
+  assert.deepEqual(entry.syntaxes, { ejs: false, stMacros: true })
+  assert.equal(entry.staticText.length, 3)
+  assert.equal(entry.staticText[0].text, '前文')
+  assert.deepEqual(entry.staticText[0].guard, [])
+  assert.equal(entry.staticText[1].text, '后段')
+  assert.deepEqual(entry.staticText[1].guard, [{ op: 'if', condition: '.阶段 >= 2' }])
+  assert.equal(entry.staticText[2].text, '前段')
+  assert.deepEqual(entry.staticText[2].guard, [{ op: 'not', condition: '.阶段 >= 2' }])
+  assert.deepEqual(entry.branches.map(branch => branch.type), ['if', 'else'])
+  const dep = key => entry.dependencies.find(item => item.kind === 'macro-var' && item.path === key)
+  assert.equal(dep('阶段').access, 'read')
+  assert.equal(dep('阶段').scope, 'local')
+  assert.equal(dep('好感度').via, 'getvar')
+  assert.equal(dep('标记').via, 'setvar')
+  assert.equal(dep('标记').access, 'write')
+  assert.equal(dep('标记').value, '完成')
+  assert.ok(entry.macros.some(item => item.name === 'if'))
+  assert.ok(entry.macros.some(item => item.name === 'user'))
+  assert.equal(entry.stats.macroCount, 6)
+  assert.equal(entry.stats.staticTextChars, 6)
+  assert.equal(entry.stats.guardedStaticTextChars, 4)
+})
+
+test('宏条目进入世界书汇总，激活字段一并抽出', () => {
+  const report = analyzeWorldbook({
+    name: '宏书',
+    entries: [
+      { comment: '宏条目', content: '{{if .a}}甲{{else}}乙{{/if}}', enabled: true, key: ['k1', 'k2'], probability: 50 },
+      { comment: '普通文本', content: '无模板', enabled: true },
+      { comment: '停用宏', content: '{{user}}', enabled: false },
+    ],
+  })
+  assert.equal(report.summary.totalEntries, 3)
+  assert.equal(report.summary.enabledEntries, 2)
+  assert.equal(report.summary.templatedEntries, 1)
+  assert.equal(report.summary.templatedEnabled, 1)
+  assert.equal(report.summary.ejsEntries, 0)
+  assert.equal(report.summary.macroEntries, 1)
+  assert.equal(report.summary.macroEnabled, 1)
+  assert.equal(report.summary.macroDisabled, 0)
+  assert.equal(report.summary.parseOk, 1)
+  assert.equal(report.entries[0].title, '宏条目')
+  assert.deepEqual(report.entries[0].activation.keys, ['k1', 'k2'])
+  assert.equal(report.entries[0].activation.probability, 50)
+  assert.equal(report.summary.activation.triggered, 2)
+  assert.equal(report.summary.activation.withKeys, 1)
+  assert.equal(report.summary.activation.withProbabilityBelow100, 1)
+  const withDisabled = analyzeWorldbook({
+    entries: [{ comment: '停用宏', content: '{{user}}', disable: true }],
+  }, { includeDisabled: true })
+  assert.equal(withDisabled.summary.macroEntries, 1)
+  assert.equal(withDisabled.summary.macroDisabled, 1)
+})
+
+test('EJS 局部变量定义表：分支条件带 definitions 且可追到状态读取', () => {
+  const content = '<% var _st = String(getvar("stat_data.世界与沙盒.世界阶段") || ""); var _isS1 = _st.includes("阶段一"); %><% if (_isS1) { %>一<% } %>'
+  const entry = analyzeEjsEntry({ title: '定义', content })
+  assert.equal(entry.ok, true)
+  assert.ok(entry.locals.some(item => item.name === '_isS1' && item.expr.includes('includes')))
+  assert.ok(entry.locals.every(item => typeof item.line === 'number' && item.line >= 1))
+  const branch = entry.branches.find(item => item.type === 'if')
+  assert.equal(branch.condition, '_isS1')
+  assert.ok(typeof branch.line === 'number' && branch.line >= 1)
+  assert.ok(branch.definitions._isS1.expr.includes('_st.includes'))
+  assert.ok(branch.definitions._st.expr.includes('getvar'))
+})
+
+test('世界书条目归一：数组、character_book、键字符串与激活字段', () => {
+  const input = {
+    name: '外层名',
+    character_book: {
+      name: '卡内名',
+      entries: [
+        {
+          id: 7, comment: '条目A', content: '<%= x %>', enabled: true,
+          key: '/a,b/,ttt', keysecondary: ['s1', 's2'], constant: true, probability: 40,
+          selective: true, selectiveLogic: 2, group: 'g1', order: 12, position: 4, cooldown: 3,
+        },
+        { id: 8, title: '停用', text: 'y', disable: true },
+      ],
+    },
+  }
+  const normalized = normalizeWorldbookEntries(input)
+  assert.equal(normalized.name, '外层名')
+  assert.equal(normalized.entries.length, 2)
+  const first = normalized.entries[0]
+  assert.equal(first.ref, 'entry:7')
+  assert.equal(first.title, '条目A')
+  assert.equal(first.content, '<%= x %>')
+  assert.equal(first.enabled, true)
+  assert.deepEqual(first.activation.keys, ['/a,b/', 'ttt'])
+  assert.deepEqual(first.activation.secondaryKeys, ['s1', 's2'])
+  assert.equal(first.activation.constant, true)
+  assert.equal(first.activation.probability, 40)
+  assert.equal(first.activation.selective, true)
+  assert.equal(first.activation.selectiveLogic, 2)
+  assert.equal(first.activation.group, 'g1')
+  assert.equal(first.activation.order, 12)
+  assert.equal(first.activation.position, 4)
+  assert.equal(first.activation.cooldown, 3)
+  const second = normalized.entries[1]
+  assert.equal(second.ref, 'entry:8')
+  assert.equal(second.enabled, false)
+  assert.equal(second.content, 'y')
+  const arrayInput = [{ comment: '数组条目', content: 'x', keys: 'a,b' }]
+  assert.deepEqual(normalizeWorldbookEntries(arrayInput).entries[0].activation.keys, ['a', 'b'])
 })
