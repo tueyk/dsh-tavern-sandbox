@@ -31,7 +31,7 @@ DSH Tavern 的酒馆记忆系统独立插件（人工入口、实体聚合、按
 - 当前对局直读的范围是人物卡内置世界书与当前库绑定的世界书；绑定独立世界书的开局快照宿主没有单独读取接口，按当前库绑定读取，内置世界书优先取人物卡开局快照。停用条目原样保留，不送模型解析；模型不可用时解析报错，草稿保留可重试或取消。
 - 首版不做后台自动抽取、自动常驻核心、冲突裁定与来源优先级、向量或 LLM 重排、离线回放。
 - 宿主按轮数据限制：每条记录 64 KB、每局 2000 条、合计 8 MB。初始世界不受整局 256 KB 旧文档口径限制（宿主代码不设该上限）；单轮增量超过 64 KB 会明确报错，不截断。
-- 数据格式 `dsh-tavern-sandbox/game@4`／`turn@2`；导出格式 `memory-export` 第 2 版（仍接受第 1 版）；插件跨局数据 `plugin@1`，其顶层另存世界书基线文档 `dsh-tavern-sandbox/worldbooks@1`。旧 `game@2`／`game@3` 根与 `turn@1` 增量仍可读入。
+- 数据格式 `dsh-tavern-sandbox/game@4`／`turn@2`；导出格式 `memory-export` 第 3 版（世界书基线为增量形态，仍接受第 1、2 版）；插件跨局数据 `plugin@1`，其顶层另存世界书基线文档 `dsh-tavern-sandbox/worldbooks@1`（版本可为完整首版加后续增量）。旧 `game@2`／`game@3` 根与 `turn@1` 增量仍可读入。
 - 需要宿主接口：`readGameData`、`saveGameData`、`saveTurnData`、`listTurnData`、`getTurnState`、`getHistory`、`turnSection`、`readPluginData`、`savePluginData`、`onGameRemoved` 及面板调用接口；宿主暴露能力清单时还要求 `capabilities.turnDataPage === 1`。世界书导入另用宿主只读接口 `listWorldbooks`、`readWorldbook`、`getGameCardId`、`getCard`、`worldbook.listEntries`（需 `capabilities.boundWorldbookEntries === 1`）、`backgroundModel`，以及 DSH 的 `llm` 服务；缺少这些接口时对应页签给出提示或解析报错，不影响已有记忆功能。
 - 最近楼层的玩家输入只有在宿主 `getHistory` 返回 `input` 时参与匹配；只返回正文时，最近楼层按正文匹配，当前输入仍始终参与。
 - 日志、自动备份与世界书基线存在插件跨局数据（`pluginData`，上限 256 MiB）：超限时先淘汰全局最旧备份、再淘汰最旧日志条目，不淘汰世界书基线；仍超限则该次写入失败。日志写失败不影响记忆操作，自动备份写失败会中止导入。删除对话时该对话的日志与备份一并清除，世界书基线保留。
