@@ -14,9 +14,11 @@ import {
   buildWorldbookParsePlan,
   buildWorldbookReconciliationChunks,
   buildWorldbookRules,
+  buildWorldbookSourceIndex,
   buildWorldbookUserPrompt,
   compactWorldbooks,
   createEmptyWorldbooks,
+  diffWorldbookVersions,
   entriesFromCardBook,
   estimateWorldbookTokens,
   isMixedEjsEntry,
@@ -42,7 +44,7 @@ import {
   fitPluginData,
   normalizePluginData,
 } from '../lib/logs.mjs'
-import { analyzeWorldbookQuality, buildReportFromParsed } from '../lib/worldbook-quality.mjs'
+import { analyzeWorldbookQuality, buildReportFromParsed, relinkRoleViews } from '../lib/worldbook-quality.mjs'
 
 const AT = '2026-12-30T04:00:00.000Z'
 const storedWorldbooksOf = pluginData => normalizeWorldbooks(JSON.parse(pluginData.value).worldbooks, { strict: true })
@@ -2693,4 +2695,145 @@ test('服务：批次解析与跨批核对遇到瞬时错误自动重试后成�
   assert.equal(batchCalls >= 3, true)
   assert.equal(reconcileCalls, 2)
   assert.equal(parsed.report.counts.entities > 0, true)
+})
+
+test('版本差异：识别新增、修改、删除，且不让重排后的同内容记录误报', () => {
+  const base = {
+    entities: [{ key: 'person:甲', entityType: 'person', types: ['person'], name: '甲', aliases: [], note: '旧备注', sources: ['entry:0'], uncertain: false }],
+    facts: [
+      { id: 'fact_1', category: 'fact', title: '旧城', text: '旧城在河边', entityRefs: [], participants: [], relationType: '', validFrom: '', validTo: '', note: '', sources: ['entry:0'], uncertain: false },
+      { id: 'fact_2', category: 'fact', title: '不变事实', text: '保持原样', entityRefs: [], participants: [], relationType: '', validFrom: '', validTo: '', note: '', sources: ['entry:1'], uncertain: false },
+    ],
+    events: [{ id: 'event_1', title: '旧事件', text: '曾发生', occurredAt: '', placeRef: '', participants: [], result: '', note: '', sources: ['entry:1'], uncertain: false }],
+    roleViews: [],
+    latentSettings: [],
+    presetNodes: [],
+    conditionGroups: [],
+  }
+  const previous = { rev: 1, parsed: base, rules: [{ id: 'rule:entry:entry:0', kind: 'entry', title: '旧规则', text: '规则正文', trigger: '', sources: ['entry:0'] }] }
+  const nextParsed = {
+    ...clone(base),
+    entities: [{ ...clone(base.entities[0]), note: '新备注' }],
+    facts: [
+      { ...clone(base.facts[0]), text: '旧城在河岸' },
+      { ...clone(base.facts[1]), id: 'fact_2' },
+    ],
+    events: [],
+    roleViews: [{ id: 'view_1', ownerRef: 'person:甲', about: '旧城', awareness: '知道', targetKind: 'fact', targetId: 'fact_1', sources: ['entry:0'], uncertain: false }],
+  }
+  const next = { rev: 2, parsed: nextParsed, rules: [] }
+  const diff = diffWorldbookVersions(previous, next)
+  assert.equal(diff.fromRev, 1)
+  assert.equal(diff.toRev, 2)
+  assert.equal(diff.counts.entities.modified, 1)
+  assert.equal(diff.counts.facts.modified, 1)
+  assert.equal(diff.counts.facts.unchanged, 1)
+  assert.equal(diff.counts.events.removed, 1)
+  assert.equal(diff.counts.roleViews.added, 1)
+  assert.equal(diff.counts.rules.removed, 1)
+  assert.equal(diff.counts.facts.added, 0)
+  const modifiedFact = diff.changes.find(change => change.kind === 'facts' && change.change === 'modified')
+  assert.equal(modifiedFact.title, '旧城')
+  assert.deepEqual(modifiedFact.fields, ['text'])
+  assert.match(diff.changes.find(change => change.kind === 'rules').title, /旧规则/)
+})
+
+test('来源条目索引：按启用条目统计候选、未解析与规则结构状态', () => {
+  const list = normalizeBookEntries([
+    entry(EXTRA_SOURCE, 'entry:0', '甲在河边。', { title: '甲' }),
+    entry(EXTRA_SOURCE, 'entry:1', '规则正文', { title: '[规则]' }),
+    entry(EXTRA_SOURCE, 'entry:2', '另一条设定', { title: '未覆盖' }),
+    entry(EXTRA_SOURCE, 'entry:3', '停用条目', { title: '停用', enabled: false }),
+  ])
+  const parsed = {
+    entryClassifications: [
+      { id: 'entry:0', ref: 'entry:0', kind: 'setting' },
+      { id: 'entry:1', ref: 'entry:1', kind: 'rule' },
+      { id: 'entry:2', ref: 'entry:2', kind: 'setting' },
+    ],
+    entities: [{ key: 'person:甲', name: '甲', sources: ['entry:0'] }],
+    facts: [{ id: 'fact_1', title: '甲在河边', text: '甲在河边。', sources: ['entry:0'] }],
+    events: [], roleViews: [], latentSettings: [], presetNodes: [], conditionGroups: [],
+  }
+  const report = {
+    unresolved: [{ text: '没抽出来', reason: '模型遗漏', sources: ['entry:2'] }],
+    uncertain: [{ text: '不确定', reason: '不确定', sources: ['entry:0'] }],
+  }
+  const rules = [{ id: 'rule:entry:entry:1', kind: 'entry', title: '[规则]', text: '规则正文', sources: ['entry:1'] }]
+  const index = buildWorldbookSourceIndex(list, parsed, report, rules)
+  assert.equal(index.totals.entries, 3)
+  assert.equal(index.totals.covered, 1)
+  assert.equal(index.totals.missing, 1)
+  assert.equal(index.totals.unresolved, 1)
+  assert.equal(index.totals.nonMemory, 1)
+  assert.equal(index.totals.withUnresolved, 1)
+  const covered = index.rows.find(row => row.ref === 'entry:0')
+  assert.equal(covered.status, 'covered')
+  assert.equal(covered.counts.entities, 1)
+  assert.equal(covered.counts.facts, 1)
+  assert.equal(covered.uncertain, 1)
+  assert.equal(index.rows.find(row => row.ref === 'entry:1').status, 'nonMemory')
+  assert.equal(index.rows.find(row => row.ref === 'entry:2').status, 'unresolved')
+  assert.equal(index.rows.find(row => row.ref === 'entry:2').unresolved, 1)
+  assert.equal(index.rows.some(row => row.ref === 'entry:3'), false)
+})
+
+test('角色视角：同名目标有歧义时不自动链接，服务可从歧义候选重链或取消链接', async () => {
+  const list = normalizeBookEntries([
+    entry(EXTRA_SOURCE, 'entry:0', '同一件事的两个版本。', { title: '书' }),
+  ])
+  const normalized = normalizeWorldbookProposal({
+    entryClassifications: [{ id: 'entry:0', kind: 'setting' }],
+    facts: [
+      { category: 'fact', title: '同一件事', text: '版本一', sources: ['entry:0'] },
+      { category: 'fact', title: '同一件事', text: '版本二', sources: ['entry:0'] },
+    ],
+    roleViews: [{ ownerRef: 'person:甲', about: '同一件事', awareness: '知道', sources: ['entry:0'] }],
+    entities: [{ entityType: 'person', name: '甲', sources: ['entry:0'] }],
+  }, list)
+  assert.equal(normalized.parsed.roleViews[0].targetId, '')
+  assert.ok(normalized.report.uncertain.some(item => item.kind === 'roleView' && /多个同名/.test(item.reason)))
+  const quality = analyzeWorldbookQuality({ entries: list, parsed: normalized.parsed, rules: [], report: normalized.report })
+  const link = quality.roleViewLinks[0]
+  assert.equal(link.issue, 'ambiguous')
+  assert.equal(link.candidates.length, 2)
+  const relinked = relinkRoleViews(normalized.parsed, [{ viewId: normalized.parsed.roleViews[0].id, targetKind: 'fact', targetId: normalized.parsed.facts[1].id }])
+  assert.equal(relinked.changed.length, 1)
+  assert.equal(relinked.parsed.roleViews[0].targetId, normalized.parsed.facts[1].id)
+  assert.throws(() => relinkRoleViews(normalized.parsed, [{ viewId: normalized.parsed.roleViews[0].id, targetKind: 'fact', targetId: 'fact_404' }]), /不存在/)
+})
+
+test('服务：版本差异与角色视角重链生成新的基线版本', async () => {
+  const setup = createWorldbookHost()
+  setup.pluginData.value = JSON.stringify(seededQualityPlugin())
+  const service = createMemoryService(setup.host, { getLlm: () => setup.llm })
+  const id = sourceKeyOf(EXTRA_SOURCE)
+  const reclassified = await service.worldbookRepairReclassify({ gameId: 'game-a', id })
+  assert.equal(reclassified.rev, 2)
+  const diff = await service.worldbookDiff({ gameId: 'game-a', id, toRev: 2 })
+  assert.equal(diff.fromRev, 1)
+  assert.equal(diff.toRev, 2)
+  assert.ok(diff.counts.facts.modified >= 1)
+  assert.ok(diff.changes.some(change => change.kind === 'facts' && change.fields.includes('category')))
+  await assert.rejects(() => service.worldbookDiff({ gameId: 'game-a', id, toRev: 1 }), error => error.code === 'INVALID_ARGUMENT')
+  const quality = await service.worldbookQuality({ gameId: 'game-a', id })
+  const link = quality.roleViewLinks.find(item => item.viewId)
+  assert.ok(link)
+  const unlinked = await service.worldbookRepairLinkRoleViews({
+    gameId: 'game-a', id, rev: quality.rev,
+    links: [{ viewId: link.viewId, targetKind: '', targetId: '' }],
+  })
+  assert.equal(unlinked.changed, 1)
+  assert.equal(unlinked.rev, 3)
+  const saved = storedWorldbooksOf(setup.pluginData).baselines[id]
+  assert.equal(saved.versions[2].parsed.roleViews.find(view => view.id === link.viewId).targetId, '')
+  const relinked = await service.worldbookRepairLinkRoleViews({
+    gameId: 'game-a', id, rev: 3,
+    links: [{ viewId: link.viewId, targetKind: 'fact', targetId: 'fact_1' }],
+  })
+  assert.equal(relinked.rev, 4)
+  const latest = storedWorldbooksOf(setup.pluginData).baselines[id].versions[3]
+  const view = latest.parsed.roleViews.find(item => item.id === link.viewId)
+  assert.equal(view.targetKind, 'fact')
+  assert.equal(view.targetId, 'fact_1')
 })

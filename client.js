@@ -158,6 +158,15 @@ window.__ModuleLoader__.load({
       ['latentSettings', '条件设定'], ['presetNodes', '预设节点'],
     ]
     const ENTRY_KIND_LABEL = { setting: '设定', rule: '规则/机制', structure: '结构标记', mixed: '混合' }
+    const WB_DIFF_KIND_LABEL = {
+      entities: '实体', facts: '事实', events: '事件', roleViews: '角色视角',
+      latentSettings: '条件设定', presetNodes: '预设节点', conditionGroups: '条件变体组', rules: '规则/机制',
+    }
+    const WB_DIFF_CHANGE_LABEL = { added: '新增', modified: '修改', removed: '删除' }
+    const WB_SOURCE_STATUS_LABEL = {
+      covered: '已产出', missing: '未覆盖', unresolved: '未解析', nonMemory: '规则/结构',
+    }
+    const WB_TARGET_KIND_LABEL = { fact: '事实', event: '事件', latentSetting: '条件设定', presetNode: '预设节点' }
     const MODEL_FINDING_LABEL = {
       contradiction: '事实矛盾',
       duplicate_entity: '重复实体',
@@ -549,6 +558,9 @@ window.__ModuleLoader__.load({
       const [wbEditing, setWbEditing] = React.useState(null)
       const [wbRuleEditing, setWbRuleEditing] = React.useState(null)
       const [wbView, setWbView] = React.useState(null)
+      const [wbDiff, setWbDiff] = React.useState(null)
+      const [wbDiffLoading, setWbDiffLoading] = React.useState(false)
+      const [wbRoleLinkDrafts, setWbRoleLinkDrafts] = React.useState({})
       const [wbParse, setWbParse] = React.useState(null)
       const [wbParseConcurrency, setWbParseConcurrency] = React.useState(DEFAULT_WORLDBOOK_PARSE_CONCURRENCY)
       const [wbParseConcurrencyMax, setWbParseConcurrencyMax] = React.useState(MAX_WORLDBOOK_PARSE_CONCURRENCY)
@@ -627,6 +639,9 @@ window.__ModuleLoader__.load({
         setWbPreview(null)
         setWbEditing(null)
         setWbView(null)
+        setWbDiff(null)
+        setWbDiffLoading(false)
+        setWbRoleLinkDrafts({})
         setWbParse(null)
         setWbActive([])
         setWbQuality(null)
@@ -1000,6 +1015,7 @@ window.__ModuleLoader__.load({
           if (target.rev !== undefined && target.rev !== null) args.rev = target.rev
           const next = await callLarge(ui, 'worldbook-quality', args, gameId)
           setWbQuality(next)
+          setWbRoleLinkDrafts({})
           setWbModelCheck(prev => prev && next && prev.id === next.id && prev.rev === next.rev ? prev : null)
           setWbModelRepairPlan(prev => prev && next && prev.id === next.id && prev.rev === next.rev ? prev : null)
         } catch (failure) {
@@ -1114,6 +1130,38 @@ window.__ModuleLoader__.load({
             gameId, id: wbQuality.id, rev: wbQuality.rev, name: group.name,
           })
           setNotice(`已合并同名实体「${group.name}」，生成 v${result.rev}`)
+          await loadWorldbookBaselines()
+          setWbActiveRefresh(value => value + 1)
+          await checkWorldbookQuality({ id: wbQuality.id })
+        } catch (failure) {
+          setError(errorText(failure))
+        } finally {
+          busyRef.current = false
+          setBusy(false)
+          setWbQualityBusy(false)
+        }
+      }
+
+      const applyWorldbookRoleLinks = async () => {
+        if (busyRef.current || wbQualityBusy || !wbQuality) return
+        const links = Object.entries(wbRoleLinkDrafts).map(([viewId, value]) => {
+          const [targetKind, ...rest] = String(value || '').split('|')
+          return { viewId, targetKind: targetKind || '', targetId: rest.join('|') }
+        }).filter(link => link.viewId)
+        if (!links.length) return
+        if (typeof window.confirm === 'function'
+          && !window.confirm(`调整 ${links.length} 条角色视角链接，生成新版本？原版本会保留。`)) return
+        busyRef.current = true
+        setBusy(true)
+        setWbQualityBusy(true)
+        setError('')
+        setNotice('')
+        try {
+          const result = await callWrite(ui, 'worldbook-repair-link-roleviews', {
+            gameId, id: wbQuality.id, rev: wbQuality.rev, links,
+          })
+          setNotice(`已调整角色视角链接 ${result.changed} 条，生成 v${result.rev}`)
+          setWbRoleLinkDrafts({})
           await loadWorldbookBaselines()
           setWbActiveRefresh(value => value + 1)
           await checkWorldbookQuality({ id: wbQuality.id })
@@ -1351,12 +1399,28 @@ window.__ModuleLoader__.load({
         setBusy(true)
         setError('')
         try {
+          setWbDiff(null)
           setWbView(await callLarge(ui, 'worldbook-read', { gameId, id: baseline.id, rev }, gameId))
         } catch (failure) {
           setError(errorText(failure))
         } finally {
           busyRef.current = false
           setBusy(false)
+        }
+      }
+
+      const viewWorldbookDiff = async (baseline, rev) => {
+        if (!baseline?.id || wbDiffLoading) return
+        const toRev = Number(rev ?? baseline.version?.rev ?? baseline.activeRev)
+        if (!Number.isSafeInteger(toRev) || toRev <= 1) return
+        setWbDiffLoading(true)
+        setError('')
+        try {
+          setWbDiff(await callLarge(ui, 'worldbook-diff', { gameId, id: baseline.id, toRev }, gameId))
+        } catch (failure) {
+          setError(errorText(failure))
+        } finally {
+          setWbDiffLoading(false)
         }
       }
 
@@ -2161,6 +2225,26 @@ window.__ModuleLoader__.load({
         : h('div', { className: 'sbs-empty' }, '没有历史记录。')
 
       const wbCounts = wbPreview?.report?.counts || {}
+      const wbSourceIndex = wbPreview?.sourceIndex || null
+      const wbSourceRows = Array.isArray(wbSourceIndex?.rows) ? wbSourceIndex.rows : []
+      const wbSourceTotals = wbSourceIndex?.totals || {}
+      const wbSourceItemsFor = ref => {
+        const parsed = wbPreview?.parsed || {}
+        const items = []
+        for (const [group, label] of WB_CANDIDATE_GROUPS) {
+          if (group === 'entryClassifications') continue
+          for (const item of Array.isArray(parsed[group]) ? parsed[group] : []) {
+            if (!Array.isArray(item.sources) || !item.sources.includes(ref)) continue
+            items.push(`${label} · ${candidateBrief(group, item)}`)
+          }
+        }
+        for (const rule of Array.isArray(wbPreview?.rules) ? wbPreview.rules : []) {
+          if (Array.isArray(rule.sources) && rule.sources.includes(ref)) {
+            items.push(`规则/机制 · ${rule.title || rule.id || '（无标题）'}`)
+          }
+        }
+        return items
+      }
       const wbDirectKeys = new Set((wbDirect?.books || []).map(book => book.sourceKey))
       const wbOtherBooks = (wbCatalog?.worldbooks || []).filter(row => !wbDirectKeys.has(row.sourceKey))
       const renderCandidateList = (group, label) => {
@@ -2210,6 +2294,13 @@ window.__ModuleLoader__.load({
       const logEntries = Array.isArray(logs?.logs) ? logs.logs : []
       const visibleLogs = logLevel === 'all' ? logEntries : logEntries.filter(item => item.level === logLevel)
       const wbViewRules = Array.isArray(wbView?.version?.rules) ? wbView.version.rules : []
+      const wbDiffTotals = wbDiff
+        ? Object.values(wbDiff.counts || {}).reduce((sum, item) => ({
+          added: sum.added + (item?.added || 0),
+          modified: sum.modified + (item?.modified || 0),
+          removed: sum.removed + (item?.removed || 0),
+        }), { added: 0, modified: 0, removed: 0 })
+        : { added: 0, modified: 0, removed: 0 }
       const wbActiveRoleViews = wbActive.flatMap(baseline => (Array.isArray(baseline.parsed?.roleViews) ? baseline.parsed.roleViews : []).map(item => ({ item, baseline })))
       const wbRoleViewsByOwner = new Map()
       for (const entry of wbActiveRoleViews) {
@@ -2362,6 +2453,8 @@ window.__ModuleLoader__.load({
         const sameName = Array.isArray(wbQuality.sameNameEntities) ? wbQuality.sameNameEntities : []
         const sharedAliases = Array.isArray(wbQuality.sharedAliases) ? wbQuality.sharedAliases : []
         const conditionIssues = Array.isArray(wbQuality.conditionGroupIssues) ? wbQuality.conditionGroupIssues : []
+        const roleViewLinks = Array.isArray(wbQuality.roleViewLinks) ? wbQuality.roleViewLinks : []
+        const roleViewIssueCount = roleViewLinks.filter(view => view.issue).length
         const groups = [
           ...(wbQuality.duplicateGroups?.facts || []).map(group => ({ ...group, kind: 'fact' })),
           ...(wbQuality.duplicateGroups?.events || []).map(group => ({ ...group, kind: 'event' })),
@@ -2382,7 +2475,7 @@ window.__ModuleLoader__.load({
         const qualityStale = Boolean(qualityBaseline && qualityBaseline.activeRev !== wbQuality.rev)
         return h('div', { className: 'sbs-card' },
           h('div', { className: 'sbs-card-title' }, `基线版本质量检查：${wbQuality.name} v${wbQuality.rev}`),
-          h('div', { className: 'sbs-muted' }, `漏解析条目 ${missing.length} · 未解析 ${unresolved.length} · 待归入人物档案 ${profileCandidates.length} · 重复项 ${groups.length} 组 · 同名多类型 ${sameName.length} 组 · 共享别名 ${sharedAliases.length} 个 · 条件组问题 ${conditionIssues.length} 处`),
+          h('div', { className: 'sbs-muted' }, `漏解析条目 ${missing.length} · 未解析 ${unresolved.length} · 待归入人物档案 ${profileCandidates.length} · 重复项 ${groups.length} 组 · 同名多类型 ${sameName.length} 组 · 共享别名 ${sharedAliases.length} 个 · 条件组问题 ${conditionIssues.length} 处 · 角色视角问题 ${roleViewIssueCount} 条`),
           qualityStale ? h('div', { className: 'sbs-warning' }, `当前使用的基线版本已是 v${qualityBaseline.activeRev}，这里显示的是 v${wbQuality.rev} 的检查结果；请对当前版本重新检查后再修复。`) : null,
           h('details', { className: 'sbs-details' },
             h('summary', null, `漏解析条目（${missing.length}）`),
@@ -2460,6 +2553,49 @@ window.__ModuleLoader__.load({
                 h('div', null, `${item.groupTitle || item.groupId || '条件变体组'}${item.caseId ? ` · 分支 ${item.caseId}` : ''}：${item.issue}`),
                 item.groupId ? h('div', { className: 'sbs-muted' }, `组标识：${item.groupId}${item.detail ? ` · ${item.detail}` : ''}`) : null),
             })),
+          h('details', { className: 'sbs-details' },
+            h('summary', null, `角色视角链接（待核对 ${roleViewIssueCount} 条 · 共 ${roleViewLinks.length} 条）`),
+            h('div', { className: 'sbs-muted' }, '自动匹配只在同名目标唯一时建立链接；同名目标不止一个时留空，请在这里选择要链接的事实、事件、条件设定或预设节点，也可取消链接。'),
+            h(PagedList, {
+              items: roleViewLinks,
+              resetKey: `${wbQuality.id}:${wbQuality.rev}:role-view-links`,
+              emptyText: '没有角色视角记录。',
+              renderItem: view => {
+                const currentValue = Object.hasOwn(wbRoleLinkDrafts, view.viewId)
+                  ? wbRoleLinkDrafts[view.viewId]
+                  : (view.targetKind && view.targetId ? `${view.targetKind}|${view.targetId}` : '')
+                const options = [...(Array.isArray(view.candidates) ? view.candidates : [])]
+                if (view.targetKind && view.targetId
+                  && !options.some(candidate => candidate.kind === view.targetKind && candidate.id === view.targetId)) {
+                  options.push({ kind: view.targetKind, id: view.targetId, title: view.targetTitle || view.targetId })
+                }
+                return h('div', { className: 'sbs-subitem', key: view.viewId || `${view.ownerRef}:${view.about}` },
+                  h('div', null, `${view.ownerName || view.ownerRef} 知道「${view.about}」${view.issue === 'ambiguous' ? ' · 存在歧义' : view.issue === 'unlinked' ? ' · 未链接' : ''}`),
+                  h('div', { className: 'sbs-muted' }, `当前：${view.targetKind
+                    ? `${WB_TARGET_KIND_LABEL[view.targetKind] || view.targetKind} · ${view.targetTitle || view.targetId}`
+                    : '未链接'} · 来源：${Array.isArray(view.sources) && view.sources.length ? view.sources.join('、') : '—'}`),
+                  h('div', { className: 'sbs-actions' },
+                    h('select', {
+                      className: 'sbs-input',
+                      'aria-label': `角色视角目标：${view.about}`,
+                      value: currentValue,
+                      disabled: busy || wbQualityBusy || qualityStale,
+                      onChange: event => setWbRoleLinkDrafts(prev => ({ ...prev, [view.viewId]: event.target.value })),
+                    },
+                      h('option', { value: '' }, '未链接（不指向共享命题）'),
+                      options.map(candidate => h('option', {
+                        key: `${candidate.kind}|${candidate.id}`,
+                        value: `${candidate.kind}|${candidate.id}`,
+                      }, `${WB_TARGET_KIND_LABEL[candidate.kind] || candidate.kind} · ${candidate.title || candidate.id}（${candidate.id}）`)))),
+                )
+              },
+            }),
+            h('div', { className: 'sbs-actions' },
+              h('button', {
+                type: 'button', className: 'sbs-btn sbs-btn-primary',
+                disabled: busy || wbQualityBusy || qualityStale || !Object.keys(wbRoleLinkDrafts).length,
+                onClick: applyWorldbookRoleLinks,
+              }, '应用链接修改'))),
           h('details', { className: 'sbs-details' },
             h('summary', null, `重复项（${groups.length} 组）`),
             h(PagedList, {
@@ -2791,6 +2927,24 @@ window.__ModuleLoader__.load({
                   h('div', { className: 'sbs-muted' }, worldbookCountsText(wbCounts)),
                   h('div', { className: 'sbs-muted' }, `报告：未解析 ${wbPreview.report?.unresolved?.length || 0} · 存疑 ${wbPreview.report?.uncertain?.length || 0} · 条件未触发 ${wbPreview.report?.conditionalUntriggered?.length || 0}`),
                   h('details', { className: 'sbs-details' },
+                    h('summary', null, `按来源条目查看（启用 ${wbSourceTotals.entries ?? wbSourceRows.length} 条 · 已产出 ${wbSourceTotals.covered ?? 0} · 未覆盖 ${wbSourceTotals.missing ?? 0} · 规则/结构 ${wbSourceTotals.nonMemory ?? 0} · 有未解析 ${wbSourceTotals.withUnresolved ?? 0}）`),
+                    h('div', { className: 'sbs-muted' }, '先看每条启用条目的产出概况，再展开查看它产出的候选。'),
+                    h(PagedList, {
+                      items: wbSourceRows,
+                      resetKey: `source-index:${wbDraft?.draftId || ''}`,
+                      emptyText: '没有可查看的来源条目。',
+                      renderItem: row => {
+                        const sourceItems = wbSourceItemsFor(row.ref)
+                        return h('details', { className: 'sbs-entry', key: row.ref },
+                          h('summary', null, `${row.title || row.ref} · ${WB_SOURCE_STATUS_LABEL[row.status] || row.status || '—'}${row.kind ? ` · ${ENTRY_KIND_LABEL[row.kind] || row.kind}` : ''} · 未解析 ${row.unresolved || 0} · 存疑 ${row.uncertain || 0}`),
+                          h('div', { className: 'sbs-entry-body' },
+                            h('div', { className: 'sbs-muted' }, `来源：${row.ref} · 实体 ${row.counts?.entities || 0} · 事实 ${row.counts?.facts || 0} · 事件 ${row.counts?.events || 0} · 角色视角 ${row.counts?.roleViews || 0} · 条件设定 ${row.counts?.latentSettings || 0} · 预设节点 ${row.counts?.presetNodes || 0} · 条件组 ${row.counts?.conditionGroups || 0} · 规则 ${row.counts?.rules || 0}`),
+                            sourceItems.length
+                              ? h('div', { className: 'sbs-text' }, sourceItems.map((text, index) => h('div', { key: `source-item-${index}` }, text)))
+                              : h('div', { className: 'sbs-muted' }, '这条没有产出候选（或只产出了分类）。')))
+                      },
+                    })),
+                  h('details', { className: 'sbs-details' },
                     h('summary', null, '查看报告'),
                     h('pre', { className: 'sbs-pre' }, JSON.stringify({
                       unresolved: wbPreview.report?.unresolved || [],
@@ -2878,6 +3032,30 @@ window.__ModuleLoader__.load({
               wbView ? h('div', { className: 'sbs-card' },
                 h('div', { className: 'sbs-card-title' }, `世界书基线版本内容：${wbView.name} v${wbView.version?.rev}`),
                 h('div', { className: 'sbs-muted' }, `当前使用 v${wbView.activeRev} · 原条目 ${wbView.version?.book?.entries?.length ?? 0} 条 · 规则/机制 ${wbViewRules.length} 条`),
+                h('div', { className: 'sbs-actions' },
+                  h('button', {
+                    type: 'button', className: 'sbs-btn',
+                    disabled: busy || wbDiffLoading || !(Number(wbView.version?.rev) > 1),
+                    onClick: () => viewWorldbookDiff(wbView),
+                  }, wbDiffLoading ? '比较中…' : '与上一版本比较')),
+                wbDiff && wbDiff.id === wbView.id && wbDiff.toRev === wbView.version?.rev
+                  ? h('details', { className: 'sbs-details', open: true },
+                    h('summary', null, `版本差异 v${wbDiff.fromRev} → v${wbDiff.toRev}（新增 ${wbDiffTotals.added} · 修改 ${wbDiffTotals.modified} · 删除 ${wbDiffTotals.removed}）`),
+                    h('div', { className: 'sbs-muted' }, Object.entries(wbDiff.counts || {})
+                      .filter(([, counts]) => (counts.added || 0) + (counts.modified || 0) + (counts.removed || 0) > 0)
+                      .map(([kind, counts]) => `${WB_DIFF_KIND_LABEL[kind] || kind} 新增 ${counts.added || 0}／修改 ${counts.modified || 0}／删除 ${counts.removed || 0}`)
+                      .join(' · ') || '两个版本没有字段差异。'),
+                    h(PagedList, {
+                      items: Array.isArray(wbDiff.changes) ? wbDiff.changes : [],
+                      resetKey: `diff:${wbView.id}:${wbDiff.fromRev}:${wbDiff.toRev}`,
+                      emptyText: '两个版本没有差异。',
+                      renderItem: (change, index) => h('details', { className: 'sbs-entry', key: `diff-${change.kind}-${change.change}-${change.id || index}-${index}` },
+                        h('summary', null, `${WB_DIFF_KIND_LABEL[change.kind] || change.kind} · ${WB_DIFF_CHANGE_LABEL[change.change] || change.change} · ${change.title || change.id || '—'}`),
+                        h('div', { className: 'sbs-entry-body' },
+                          change.fields?.length ? h('div', { className: 'sbs-muted' }, `变化字段：${change.fields.join('、')}`) : null,
+                          change.before ? h('div', { className: 'sbs-muted' }, '修改前／删除前：', h('pre', { className: 'sbs-pre' }, JSON.stringify(change.before, null, 2))) : null,
+                          change.after ? h('div', { className: 'sbs-muted' }, '修改后／新增：', h('pre', { className: 'sbs-pre' }, JSON.stringify(change.after, null, 2))) : null)),
+                    })) : null,
                 h('pre', { className: 'sbs-pre' }, JSON.stringify(wbView.version?.parsed || null, null, 2)),
                 h('details', { className: 'sbs-details' },
                   h('summary', null, '原条目与报告'),

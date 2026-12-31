@@ -171,3 +171,15 @@ test('世界书预览：条目分类可改、规则可编辑并随确认提交�
   assert.match(source, /条件变体组检查/)
   assert.match(source, /conditionGroupIssues/)
 })
+
+test('世界书基线：版本差异、来源条目索引与角色视角重链入口', () => {
+  const { source } = loadClient()
+  assert.match(source, /worldbook-diff/)
+  assert.match(source, /worldbook-repair-link-roleviews/)
+  assert.match(source, /与上一版本比较/)
+  assert.match(source, /按来源条目查看/)
+  assert.match(source, /角色视角链接/)
+  assert.match(source, /应用链接修改/)
+  assert.match(source, /wbSourceIndex/)
+  assert.match(source, /roleViewLinks/)
+})
