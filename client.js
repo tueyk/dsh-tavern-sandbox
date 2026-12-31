@@ -1194,6 +1194,7 @@ window.__ModuleLoader__.load({
       const parseWorldbookDraft = async () => {
         if (busyRef.current || !wbDraft) return
         if (wbParse?.status === 'running' && wbParse.draftId === wbDraft.draftId) return
+        const resuming = wbParse?.status === 'paused' && wbParse.draftId === wbDraft.draftId
         busyRef.current = true
         setBusy(true)
         setError('')
@@ -1201,7 +1202,7 @@ window.__ModuleLoader__.load({
         try {
           const started = await requestWorldbookParse(wbDraft)
           setWbParse(started)
-          setNotice(`正在解析《${wbDraft.name || '世界书'}》…`)
+          setNotice(resuming ? `正在继续解析《${wbDraft.name || '世界书'}》…` : `正在解析《${wbDraft.name || '世界书'}》…`)
         } catch (failure) {
           const message = errorText(failure)
           setWbParse({
@@ -1469,6 +1470,10 @@ window.__ModuleLoader__.load({
             if (parse.status === 'running') {
               setWbPreview(null)
               setNotice(`正在解析《${draft.name || '世界书'}》…`)
+              setTab('worldbook')
+            } else if (parse.status === 'paused') {
+              setWbPreview(null)
+              setNotice(`上次解析已中断，已完成 ${parse.batchesDone}/${parse.batchesTotal} 批，点击“继续解析”继续`)
               setTab('worldbook')
             }
           } catch { /* 恢复世界书草稿不影响页面加载 */ }
@@ -2337,6 +2342,7 @@ window.__ModuleLoader__.load({
       }
       const wbParseState = wbDraft && wbParse && wbParse.draftId === wbDraft.draftId ? wbParse : null
       const wbParsing = wbParseState?.status === 'running'
+      const wbPaused = wbParseState?.status === 'paused'
       const wbParsePercent = wbParseState && wbParseState.batchesTotal > 0
         ? Math.min(100, Math.max(0, Math.round((wbParseState.batchesDone / wbParseState.batchesTotal) * 100)))
         : (wbParseState?.status === 'succeeded' ? 100 : 0)
@@ -2498,20 +2504,24 @@ window.__ModuleLoader__.load({
               wbDraft ? h('div', { className: 'sbs-card' },
                 h('div', { className: 'sbs-card-title' }, `世界书草稿：${wbDraft.name || wbDraft.book?.name || '—'}（${wbDraft.sourceKey}）`),
                 h('div', { className: 'sbs-muted' }, `${wbDraft.book?.entries?.length ?? 0} 条原条目，启用 ${(wbDraft.book?.entries || []).filter(entry => entry.enabled !== false).length} 条${wbDraft.fromSnapshot ? ' · 取当前对局人物卡快照' : ''}`),
-                wbParseState && (wbParsing || wbParseState.status === 'succeeded')
+                wbParseState && (wbParsing || wbPaused || wbParseState.status === 'succeeded')
                   ? h('div', null,
                     h('div', { className: 'sbs-muted' }, wbParsing
                       ? `正在解析… 已完成 ${wbParseState.batchesDone}/${wbParseState.batchesTotal} 批 · 已处理 ${wbParseState.entriesDone}/${wbParseState.entriesTotal} 条（${wbParsePercent}%）${wbParseState.concurrency ? ` · 最多同时 ${wbParseState.concurrency} 批` : ''}`
-                      : `解析完成：${wbParseState.batchesDone}/${wbParseState.batchesTotal} 批 · ${wbParseState.entriesDone}/${wbParseState.entriesTotal} 条`),
+                      : wbPaused
+                        ? `解析已中断：已完成 ${wbParseState.batchesDone}/${wbParseState.batchesTotal} 批 · 已处理 ${wbParseState.entriesDone}/${wbParseState.entriesTotal} 条（${wbParsePercent}%）`
+                        : `解析完成：${wbParseState.batchesDone}/${wbParseState.batchesTotal} 批 · ${wbParseState.entriesDone}/${wbParseState.entriesTotal} 条`),
                     h('div', { className: 'sbs-progress', role: 'progressbar', 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': wbParsePercent },
                       h('div', { className: 'sbs-progress-fill', style: { width: `${wbParsePercent}%` } })))
                   : null,
                 wbPreview || wbParsing ? null
-                  : wbParseState?.status === 'failed'
-                    ? h('div', { className: 'sbs-warning' }, `解析失败：${wbParseState.error || '未知错误'}。未改动已保存基线；可点“重新解析”重试。`)
-                    : h('div', { className: 'sbs-warning' }, '尚无解析结果。可重试解析；解析失败不改任何已保存基线。'),
+                  : wbPaused
+                    ? h('div', { className: 'sbs-warning' }, '上次解析已中断，已完成进度已保留；点击“继续解析”继续，不会自动请求模型。')
+                    : wbParseState?.status === 'failed'
+                      ? h('div', { className: 'sbs-warning' }, `解析失败：${wbParseState.error || '未知错误'}。未改动已保存基线；可点“重新解析”重试。`)
+                      : h('div', { className: 'sbs-warning' }, '尚无解析结果。可重试解析；解析失败不改任何已保存基线。'),
                 h('div', { className: 'sbs-actions' },
-                  wbPreview ? null : h('button', { type: 'button', className: 'sbs-btn', disabled: busy || wbParsing, onClick: parseWorldbookDraft }, wbParsing ? '解析中…' : '重新解析'),
+                  wbPreview ? null : h('button', { type: 'button', className: 'sbs-btn', disabled: busy || wbParsing, onClick: parseWorldbookDraft }, wbParsing ? '解析中…' : wbPaused ? '继续解析' : '重新解析'),
                   wbPreview ? h('button', { type: 'button', className: 'sbs-btn sbs-btn-primary', disabled: busy || wbParsing, onClick: commitWorldbook }, '确认导入') : null,
                   h('button', { type: 'button', className: 'sbs-btn sbs-btn-danger', disabled: busy, onClick: cancelWorldbookDraft }, '取消导入')),
                 h('details', { className: 'sbs-details' },

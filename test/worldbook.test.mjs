@@ -3,7 +3,10 @@ import assert from 'node:assert/strict'
 import {
   WORLDBOOK_MODEL_SESSION_PREFIX,
   addWorldbookVersion,
+  applyWorldbookReconciliation,
   batchEnabledEntries,
+  buildWorldbookParsePlan,
+  buildWorldbookReconciliationChunks,
   buildWorldbookRules,
   buildWorldbookUserPrompt,
   compactWorldbooks,
@@ -378,6 +381,70 @@ test('超长模板条目不经拆分而整条单独成批', () => {
   assert.deepEqual(batches[1].map(item => item.id), ['entry:1'])
 })
 
+test('分批：共享关键词或标题词的条目相邻成组，提示附全书启用目录', () => {
+  const entries = normalizeBookEntries([
+    entry(EXTRA_SOURCE, 'entry:0', '张三正文', { title: '张三·人物', keys: ['张三'] }),
+    entry(EXTRA_SOURCE, 'entry:1', '天气正文', { title: '天气系统', keys: ['天气'] }),
+    entry(EXTRA_SOURCE, 'entry:2', '张三羁绊', { title: '张三·羁绊', keys: ['张三'] }),
+    entry(EXTRA_SOURCE, 'entry:3', '停用张三', { title: '张三·停用', keys: ['张三'], enabled: false }),
+  ])
+  const batches = batchEnabledEntries(entries, { maxEntries: 2 })
+  assert.deepEqual(batches.map(batch => batch.map(item => item.id)), [['entry:0', 'entry:2'], ['entry:1']])
+  const plan = buildWorldbookParsePlan(entries, { maxEntries: 2 })
+  assert.equal(plan.version, 2)
+  assert.deepEqual(plan.directory.map(row => row.id), ['entry:0', 'entry:1', 'entry:2'])
+  const prompt = buildWorldbookUserPrompt(plan.batches[0], { directory: plan.directory })
+  assert.match(prompt, /"directory"/)
+  assert.match(prompt, /"title":\s*"天气系统"/)
+  assert.doesNotMatch(prompt, /停用张三/)
+})
+
+test('跨批核对：同类型实体与确定重复记录自动合并，跨类型和矛盾只记未解析', () => {
+  const entries = normalizeBookEntries([
+    entry(EXTRA_SOURCE, 'entry:0', '张三在甲地。', { title: '甲' }),
+    entry(EXTRA_SOURCE, 'entry:1', '老张也在甲地。', { title: '乙' }),
+  ])
+  const normalized = normalizeWorldbookProposal({
+    entities: [
+      { entityType: 'person', name: '张三', sources: ['entry:0'] },
+      { entityType: 'person', name: '老张', sources: ['entry:1'] },
+      { entityType: 'organization', name: '张三', sources: ['entry:0'] },
+    ],
+    facts: [
+      { category: 'fact', title: '地点', text: '张三在甲地。', entityRefs: ['person:张三', 'organization:张三'], sources: ['entry:0'] },
+      { category: 'fact', title: '地点', text: '张三在甲地', entityRefs: ['person:张三', 'organization:张三'], sources: ['entry:1'] },
+      { category: 'fact', title: '旧称', text: '老张在甲地。', entityRefs: ['person:老张'], sources: ['entry:1'] },
+    ],
+  }, entries)
+  const chunks = buildWorldbookReconciliationChunks(normalized.parsed)
+  assert.equal(chunks.length, 1)
+  assert.match(chunks[0].prompt, /跨批汇总核对/)
+  assert.match(chunks[0].prompt, /"kind":\s*"entity"/)
+  const applied = applyWorldbookReconciliation(normalized.parsed, normalized.report, [{
+    entityMerges: [
+      { from: 'person:老张', into: 'person:张三', confidence: 'high', reason: '同一个人' },
+      { from: 'person:张三', into: 'organization:张三', confidence: 'high', reason: '同名' },
+    ],
+    recordMerges: [
+      { kind: 'fact', from: 'fact_2', into: 'fact_1', confidence: 'high', reason: '重复事实' },
+    ],
+    conflicts: [
+      { title: '时间冲突', text: '甲地与乙地时间矛盾', reason: '时间线冲突', sources: ['entry:1'] },
+    ],
+  }], entries)
+  const person = applied.parsed.entities.find(entity => entity.key === 'person:张三')
+  assert.ok(person)
+  assert.ok(person.aliases.includes('老张'))
+  assert.equal(applied.parsed.entities.length, 2)
+  assert.equal(applied.parsed.facts.length, 2)
+  const mergedFact = applied.parsed.facts.find(fact => fact.id === 'fact_1')
+  assert.deepEqual(mergedFact.sources.sort(), ['entry:0', 'entry:1'])
+  const oldNameFact = applied.parsed.facts.find(fact => fact.title === '旧称')
+  assert.deepEqual(oldNameFact.entityRefs, ['person:张三'])
+  assert.ok(applied.report.unresolved.some(item => item.reason.includes('跨批核对') && item.text.includes('时间冲突')))
+  assert.ok(applied.report.unresolved.some(item => item.reason.includes('不同实体类型')))
+})
+
 test('混合条目的运行规则与整条规则分开归一化，非混合来源的运行规则被隔离', () => {
   const entries = normalizeBookEntries([
     entry(EXTRA_SOURCE, 'entry:0', '世界设定正文', { title: '世界' }),
@@ -627,7 +694,7 @@ test('服务：准备不落库、解析不改基线，确认后才追加版本�
   assert.equal(prepared.book.entries[2].enabled, false)
   assert.equal(pluginData.value, null)
   const parsed = await service.worldbookParse({ gameId: 'game-a', draftId: prepared.draftId })
-  assert.equal(pluginData.value, null)
+  assert.deepEqual(Object.keys(JSON.parse(pluginData.value).worldbooks.baselines), [])
   assert.equal(requests.length, 1)
   const promptText = requests[0].messages[0].content[0].text
   assert.match(promptText, /旧城在河边/)
@@ -811,7 +878,7 @@ test('服务：后台解析返回进度，按批推进并可由只读状态查�
   assert.equal(done.batchesDone, 2)
   assert.equal(done.entriesDone, 21)
   assert.equal(done.hasResult, true)
-  assert.equal(setup.pluginData.value, null)
+  assert.deepEqual(Object.keys(JSON.parse(setup.pluginData.value).worldbooks.baselines), [])
   const result = await service.worldbookParseResult({ gameId: 'game-a', draftId: prepared.draftId })
   assert.ok(Array.isArray(result.parsed.entities))
 })
@@ -850,6 +917,11 @@ test('服务：解析按并发数限流请求，每批独立会话，结果仍�
   let active = 0
   let maxActive = 0
   setup.llm.stream = async function* (request) {
+    if (String(request.system || '').includes('跨批汇总核对')) {
+      yield { type: 'text-delta', text: JSON.stringify({ entityMerges: [], recordMerges: [], conflicts: [] }) }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+      return
+    }
     const prompt = request.messages?.[0]?.content?.[0]?.text || ''
     const match = prompt.match(/entry:(\d+)/)
     const firstIndex = match ? Number(match[1]) : -1
@@ -967,7 +1039,8 @@ test('服务：解析中取消会停止后续批次且不写基线', async () =>
     () => service.worldbookParseStatus({ gameId: 'game-a', draftId: prepared.draftId }),
     error => error.code === 'NOT_FOUND',
   )
-  assert.equal(setup.pluginData.value, null)
+  assert.deepEqual(Object.keys(JSON.parse(setup.pluginData.value).worldbooks.baselines), [])
+  assert.equal(Object.keys(JSON.parse(setup.pluginData.value).worldbookParseJobs).length, 0)
 })
 
 test('服务：额外导入拒绝当前对局的内置与绑定世界书，其他来源仍可导入', async () => {
@@ -1026,7 +1099,7 @@ test('服务：直读内置书取快照原文、额外导入其他卡书、缺�
     () => noModelService.worldbookParse({ gameId: 'game-a', draftId: noModelPrepared.draftId }),
     error => error.code === 'MODEL_UNAVAILABLE',
   )
-  assert.equal(noModelHost.pluginData.value, null)
+  assert.deepEqual(Object.keys(JSON.parse(noModelHost.pluginData.value).worldbooks.baselines), [])
 })
 
 test('服务：流式解析只收正文 text-delta、忽略 reasoning-delta，失败 finish 透传提供方原因', async () => {
@@ -2007,4 +2080,150 @@ test('服务：切换对局后可查询并恢复原对局的解析草稿、进�
   const result = await service.worldbookParseResult({ gameId: 'game-a', draftId: prepared.draftId })
   assert.ok(Array.isArray(result.report.unresolved))
   assert.equal(calls, 1)
+})
+
+test('服务：解析中断后保留已完成批次，重启需手动继续，完成后预览仍可恢复', async () => {
+  const batchEntries = Array.from({ length: 21 }, (_, index) =>
+    entry(EXTRA_SOURCE, `entry:${index}`, `第 ${index} 条重启原文。`, { title: `第 ${index} 条` }))
+  const setup1 = createWorldbookHost()
+  const originalRead1 = setup1.host.readWorldbook
+  setup1.host.readWorldbook = async query => query.path === EXTRA_SOURCE.path
+    ? { source: EXTRA_SOURCE, name: '重启书', revision: 'r1', globalEnabled: true, entries: batchEntries }
+    : originalRead1(query)
+  let batchCalls = 0
+  let notifySecondEntered
+  let releaseSecond
+  const secondEntered = new Promise(resolve => { notifySecondEntered = resolve })
+  setup1.llm.stream = async function* (request) {
+    if (String(request.system || '').includes('跨批汇总核对')) {
+      yield { type: 'text-delta', text: JSON.stringify({ entityMerges: [], recordMerges: [], conflicts: [] }) }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+      return
+    }
+    batchCalls += 1
+    if (batchCalls === 1) {
+      yield {
+        type: 'text-delta',
+        text: JSON.stringify({
+          facts: [{ category: 'fact', title: '第一批事实', text: '第一批内容', sources: ['entry:0'] }],
+        }),
+      }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+      return
+    }
+    if (batchCalls === 2) {
+      notifySecondEntered()
+      await new Promise(resolve => { releaseSecond = resolve })
+      yield {
+        type: 'text-delta',
+        text: JSON.stringify({
+          facts: [{ category: 'fact', title: '第二批事实', text: '第二批内容', sources: ['entry:20'] }],
+        }),
+      }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+      return
+    }
+    throw new Error('旧服务不应发起额外请求')
+  }
+  const service1 = createMemoryService(setup1.host, { getLlm: () => setup1.llm })
+  await service1.worldbookSaveSettings({ gameId: 'game-a', parseConcurrency: 1 })
+  const prepared = await service1.worldbookPrepare({ gameId: 'game-a', source: EXTRA_SOURCE })
+  const started1 = await service1.worldbookParseStart({ gameId: 'game-a', draftId: prepared.draftId })
+  assert.equal(started1.batchesTotal, 2)
+  await secondEntered
+  const snapshot1 = await waitFor(() => {
+    const raw = setup1.pluginData.value
+    if (!raw) return null
+    try {
+      const job = JSON.parse(raw).worldbookParseJobs?.[prepared.draftId]
+      return job && Object.keys(job.batchResults || {}).length === 1 ? raw : null
+    } catch { return null }
+  })
+  assert.ok(snapshot1)
+  const storedJob1 = JSON.parse(snapshot1).worldbookParseJobs[prepared.draftId]
+  assert.equal(storedJob1.batchResults['0'].facts[0].title, '第一批事实')
+  assert.deepEqual(Object.keys(JSON.parse(snapshot1).worldbooks.baselines), [])
+  assert.equal(storedJob1.parseState.batchesDone, 1)
+
+  const setup2 = createWorldbookHost()
+  setup2.pluginData.value = snapshot1
+  const calls2 = []
+  let llmCalls2 = 0
+  setup2.llm.stream = async function* (request) {
+    llmCalls2 += 1
+    const system = String(request.system || '')
+    const prompt = request.messages?.[0]?.content?.[0]?.text || ''
+    calls2.push({ system, prompt })
+    if (system.includes('跨批汇总核对')) {
+      yield { type: 'text-delta', text: JSON.stringify({ entityMerges: [], recordMerges: [], conflicts: [] }) }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+      return
+    }
+    yield {
+      type: 'text-delta',
+      text: JSON.stringify({
+        facts: [{ category: 'fact', title: '第二批事实', text: '第二批内容', sources: ['entry:20'] }],
+      }),
+    }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  }
+  const service2 = createMemoryService(setup2.host, { getLlm: () => setup2.llm })
+  const restored2 = await service2.worldbookDraftCurrent({ gameId: 'game-a' })
+  assert.equal(restored2.draft.draftId, prepared.draftId)
+  assert.equal(restored2.draft.book.entries.length, 21)
+  assert.equal(restored2.parse.status, 'paused')
+  assert.equal(restored2.parse.batchesDone, 1)
+  assert.equal(restored2.parse.batchesTotal, 2)
+  assert.equal(restored2.parse.hasResult, false)
+  assert.equal(llmCalls2, 0)
+  assert.equal((await service2.worldbookDraftCurrent({ gameId: 'game-b' })).draft, null)
+  const started2 = await service2.worldbookParseStart({ gameId: 'game-a', draftId: prepared.draftId })
+  assert.equal(started2.started, true)
+  assert.equal(started2.reused, false)
+  const done2 = await waitFor(async () => {
+    const status = await service2.worldbookParseStatus({ gameId: 'game-a', draftId: prepared.draftId })
+    return status.status === 'succeeded' ? status : null
+  })
+  assert.equal(done2.batchesDone, 2)
+  assert.equal(done2.entriesDone, 21)
+  assert.equal(done2.concurrency, 1)
+  assert.equal(calls2.length, 2)
+  assert.equal(calls2[0].system.includes('跨批汇总核对'), false)
+  const batchPayload = JSON.parse(calls2[0].prompt.slice(calls2[0].prompt.indexOf('{')))
+  assert.equal(batchPayload.entries.length, 1)
+  assert.equal(batchPayload.entries[0].id, 'entry:20')
+  assert.equal(batchPayload.directory.length, 21)
+  assert.equal(calls2[1].system.includes('跨批汇总核对'), true)
+  const reconcilePayload = JSON.parse(calls2[1].prompt.slice(calls2[1].prompt.indexOf('{')))
+  assert.ok(reconcilePayload.candidates.some(item => item.kind === 'fact' && item.title === '第一批事实'))
+  assert.ok(reconcilePayload.candidates.some(item => item.kind === 'fact' && item.title === '第二批事实'))
+  const result2 = await service2.worldbookParseResult({ gameId: 'game-a', draftId: prepared.draftId })
+  assert.deepEqual(result2.parsed.facts.map(fact => fact.title).sort(), ['第一批事实', '第二批事实'])
+  const snapshot2 = setup2.pluginData.value
+  const storedJob2 = JSON.parse(snapshot2).worldbookParseJobs[prepared.draftId]
+  assert.equal(storedJob2.phase, 'succeeded')
+  assert.ok(storedJob2.result?.parsed)
+  assert.equal(Object.keys(storedJob2.batchResults).length, 2)
+
+  const setup3 = createWorldbookHost()
+  setup3.pluginData.value = snapshot2
+  let llmCalls3 = 0
+  setup3.llm.stream = async function* () {
+    llmCalls3 += 1
+    throw new Error('已完成预览恢复不应调用模型')
+  }
+  const service3 = createMemoryService(setup3.host, { getLlm: () => setup3.llm })
+  const restored3 = await service3.worldbookDraftCurrent({ gameId: 'game-a' })
+  assert.equal(restored3.draft.draftId, prepared.draftId)
+  assert.equal(restored3.parse.status, 'succeeded')
+  assert.equal(restored3.parse.hasResult, true)
+  assert.equal(restored3.parse.batchesDone, 2)
+  const result3 = await service3.worldbookParseResult({ gameId: 'game-a', draftId: prepared.draftId })
+  assert.deepEqual(result3.parsed.facts.map(fact => fact.title).sort(), ['第一批事实', '第二批事实'])
+  assert.equal(llmCalls3, 0)
+  assert.equal((await service3.worldbookCancel({ gameId: 'game-a', draftId: prepared.draftId })).cancelled, true)
+  assert.equal(JSON.parse(setup3.pluginData.value).worldbookParseJobs?.[prepared.draftId], undefined)
+  assert.equal((await service3.worldbookDraftCurrent({ gameId: 'game-a' })).draft, null)
+  if (releaseSecond) releaseSecond()
+  await new Promise(resolve => setTimeout(resolve, 20))
 })
