@@ -9,6 +9,7 @@ import {
   mergeParsedForMissing,
   mergeSameNameEntityTypes,
   reclassifyCharacterProfileFacts,
+  updateConditionGroupFields,
 } from '../lib/worldbook-quality.mjs'
 
 const entries = [
@@ -181,10 +182,10 @@ test('条件变体组程序校验：空分支、缺条件、坏依赖、坏实�
     conditionGroups: [
       {
         id: 'condition_1', title: '问题组', sources: ['entry:1'],
-        variables: [{ kind: 'state' }],
+        variables: [{ kind: 'state', path: '同伴' }, { kind: 'state' }],
         cases: [
           { id: 'case_1', conditions: [], text: '', entityRefs: ['person:不存在'] },
-          { id: 'case_1', conditions: [{ op: 'if', condition: '' }, { op: 'loop' }], text: '有正文' },
+          { id: 'case_1', conditions: [{ op: 'if', condition: '' }, { op: 'loop' }, { op: 'if', condition: "getvar('stat_data.同伴')" }, { op: 'if', condition: "getvar('stat_data.未登记')" }], text: '有正文' },
         ],
         tables: [{ name: '空表', rows: [] }],
       },
@@ -207,7 +208,28 @@ test('条件变体组程序校验：空分支、缺条件、坏依赖、坏实�
   assert.match(text, /条件分支标识重复/)
   assert.match(text, /条件变体组的来源条目不存在/)
   assert.match(text, /条件变体组缺少标题/)
+  assert.match(text, /条件引用了未登记的变量：未登记/)
+  assert.equal(text.includes('未登记的变量：同伴'), false)
   assert.equal(badParsed.conditionGroups.length, 2)
+  const quality = analyzeWorldbookQuality({ entries: testEntries, parsed: badParsed, rules: [], report: {} })
+  assert.ok(quality.variableDependencies.some(item => item.kind === 'state' && item.path === '同伴' && item.groupCount === 1))
+})
+
+test('条件变体组修复：只允许改标题和存疑标记，不改分支与变量', () => {
+  const source = {
+    conditionGroups: [{
+      id: 'condition_1', title: '旧标题', sources: ['entry:1'], uncertain: false,
+      variables: [{ kind: 'state', path: '同伴' }],
+      cases: [{ id: 'case_1', conditions: [{ op: 'if', condition: "getvar('stat_data.同伴')" }], text: '分支正文' }],
+    }],
+  }
+  const result = updateConditionGroupFields(source, [{ id: 'condition_1', fields: { title: '新标题', uncertain: true } }])
+  assert.equal(result.changed.length, 1)
+  assert.equal(result.parsed.conditionGroups[0].title, '新标题')
+  assert.equal(result.parsed.conditionGroups[0].uncertain, true)
+  assert.deepEqual(result.parsed.conditionGroups[0].cases, source.conditionGroups[0].cases)
+  assert.deepEqual(result.parsed.conditionGroups[0].variables, source.conditionGroups[0].variables)
+  assert.throws(() => updateConditionGroupFields(source, [{ id: 'condition_1', fields: { cases: [] } }]), /不允许修改/)
 })
 
 test('手动合并重复记录：核心字段不一致时拒绝合并', () => {

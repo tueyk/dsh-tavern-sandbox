@@ -175,6 +175,7 @@ window.__ModuleLoader__.load({
       type_error: '类型／类别错误',
       profile_misclassification: '人物档案误分',
       relation_error: '关系／引用错误',
+      condition_error: '条件变体组问题',
       other: '其他问题',
     }
     const MODEL_JUDGMENT_LABEL = {
@@ -196,12 +197,14 @@ window.__ModuleLoader__.load({
       set_fact_categories: '调整事实类别',
       update_fact: '订正事实',
       merge_duplicate_records: '合并重复记录',
+      update_condition_group: '订正条件变体组',
     }
     const MODEL_ACTION_LABEL = {
       merge_entities: '合并实体',
       set_fact_categories: '调整事实类别',
       update_fact: '订正事实',
       merge_duplicate_records: '合并重复记录',
+      update_condition_group: '订正条件变体组',
       manual_review: '人工核对',
     }
     const MODEL_PHASE_LABEL = {
@@ -2484,6 +2487,7 @@ window.__ModuleLoader__.load({
         const conditionIssues = Array.isArray(wbQuality.conditionGroupIssues) ? wbQuality.conditionGroupIssues : []
         const roleViewLinks = Array.isArray(wbQuality.roleViewLinks) ? wbQuality.roleViewLinks : []
         const roleViewIssueCount = roleViewLinks.filter(view => view.issue).length
+        const variableDependencies = Array.isArray(wbQuality.variableDependencies) ? wbQuality.variableDependencies : []
         const groups = [
           ...(wbQuality.duplicateGroups?.facts || []).map(group => ({ ...group, kind: 'fact' })),
           ...(wbQuality.duplicateGroups?.events || []).map(group => ({ ...group, kind: 'event' })),
@@ -2583,6 +2587,17 @@ window.__ModuleLoader__.load({
                 item.groupId ? h('div', { className: 'sbs-muted' }, `组标识：${item.groupId}${item.detail ? ` · ${item.detail}` : ''}`) : null),
             })),
           h('details', { className: 'sbs-details' },
+            h('summary', null, `条件变量依赖（${variableDependencies.length} 条）`),
+            h('div', { className: 'sbs-muted' }, '按变量路径汇总条件变体组的依赖，供后续条件运行时求值参考；动态和回退标记来自模板静态解析。'),
+            h(PagedList, {
+              items: variableDependencies,
+              resetKey: `${wbQuality.id}:${wbQuality.rev}:variable-dependencies`,
+              emptyText: '没有条件变量依赖记录。',
+              renderItem: (item, index) => h('div', { className: 'sbs-subitem', key: `variable-dependency-${index}` },
+                h('div', null, `${item.path || '—'}${item.kind ? ` · ${item.kind}` : ''}${item.dynamic ? ' · 动态' : ''}${item.fallback ? ' · 回退' : ''}${item.via?.length ? ` · 读取：${item.via.join('、')}` : ''}`),
+                h('div', { className: 'sbs-muted' }, `所属条件组 ${item.groupCount ?? item.groups?.length ?? 0} 个${Array.isArray(item.groups) && item.groups.length ? `：${item.groups.map(group => group.title || group.id).join('、')}` : ''}`)),
+            })),
+          h('details', { className: 'sbs-details' },
             h('summary', null, `角色视角链接（待核对 ${roleViewIssueCount} 条 · 共 ${roleViewLinks.length} 条）`),
             h('div', { className: 'sbs-muted' }, '自动匹配只在同名目标唯一时建立链接；同名目标不止一个时留空，请在这里选择要链接的事实、事件、条件设定或预设节点，也可取消链接。'),
             h(PagedList, {
@@ -2653,6 +2668,7 @@ window.__ModuleLoader__.load({
                     (item.relatedEntityKeys || []).length ? h('div', { className: 'sbs-muted' }, `实体：${item.relatedEntityKeys.join('、')}`) : null,
                     (item.relatedFactIds || []).length ? h('div', { className: 'sbs-muted' }, `事实：${item.relatedFactIds.join('、')}`) : null,
                     (item.relatedEventIds || []).length ? h('div', { className: 'sbs-muted' }, `事件：${item.relatedEventIds.join('、')}`) : null,
+                    (item.relatedConditionGroupIds || []).length ? h('div', { className: 'sbs-muted' }, `条件变体组：${item.relatedConditionGroupIds.join('、')}`) : null,
                     item.suggestedAction ? h('div', { className: 'sbs-muted' }, `建议：${MODEL_ACTION_LABEL[item.suggestedAction] || item.suggestedAction}`) : null)),
               })
               : h('div', { className: 'sbs-empty' }, '模型没有发现额外问题。'),
@@ -2686,20 +2702,25 @@ window.__ModuleLoader__.load({
             wbModelRepairPlan ? h('details', { className: 'sbs-details', open: true },
               h('summary', null, `模型修复预览（${modelPlanItems.length} 项，已选 ${modelSelectedCount} 项）`),
               h('div', { className: 'sbs-muted' }, '模型只给出建议；勾选后点击“确认应用所选修复”，确认后生成新版本，原版本保留。'),
-              modelPlanItems.map(item => h('div', { className: 'sbs-subitem', key: item.id },
-                h('label', null,
-                  h('input', {
-                    type: 'checkbox',
-                    checked: Boolean(wbModelRepairSelected[item.id]),
-                    onChange: () => toggleWorldbookModelRepair(item.id),
-                  }),
-                  ` ${item.title || MODEL_REPAIR_LABEL[item.type] || item.type}`),
-                h('div', { className: 'sbs-muted' }, item.reason || ''),
-                h('div', { className: 'sbs-muted' }, item.type === 'merge_entities'
+              modelPlanItems.map(item => {
+                const changeText = item.type === 'merge_entities'
                   ? `合并实体：${(item.keys || []).join(' ｜ ')}`
                   : item.type === 'merge_duplicate_records'
                     ? `合并重复记录：${(item.ids || []).join('、')}`
-                    : (item.changes || []).map(change => `${change.id}${change.category ? ` → ${change.category}` : ''}`).join('、')))),
+                    : item.type === 'update_condition_group'
+                      ? (item.changes || []).map(change => `${change.id}（${Object.entries(change.fields || {}).map(([key, value]) => `${key}=${value === true ? '是' : value === false ? '否' : String(value).slice(0, 60)}`).join('、')}）`).join('；')
+                      : (item.changes || []).map(change => `${change.id}${change.category ? ` → ${change.category}` : ''}`).join('、')
+                return h('div', { className: 'sbs-subitem', key: item.id },
+                  h('label', null,
+                    h('input', {
+                      type: 'checkbox',
+                      checked: Boolean(wbModelRepairSelected[item.id]),
+                      onChange: () => toggleWorldbookModelRepair(item.id),
+                    }),
+                    ` ${item.title || MODEL_REPAIR_LABEL[item.type] || item.type}`),
+                  h('div', { className: 'sbs-muted' }, item.reason || ''),
+                  h('div', { className: 'sbs-muted' }, changeText))
+              }),
               h('div', { className: 'sbs-actions' },
                 h('button', {
                   type: 'button', className: 'sbs-btn sbs-btn-primary', disabled: busy || wbModelRepairBusy || modelCheckRunning || qualityStale || !modelSelectedCount,

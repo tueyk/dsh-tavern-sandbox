@@ -191,3 +191,13 @@ test('世界书候选：显示证据核验状态与所有事实的参与者', ()
   assert.match(source, /引文未核验/)
   assert.match(source, /参与：\$\{item\.participants\.map/)
 })
+
+test('世界书条件组：显示变量依赖汇总与模型检查/修复的条件组关联', () => {
+  const { source } = loadClient()
+  assert.match(source, /variableDependencies/)
+  assert.match(source, /条件变量依赖/)
+  assert.match(source, /condition_error/)
+  assert.match(source, /update_condition_group/)
+  assert.match(source, /relatedConditionGroupIds/)
+  assert.match(source, /订正条件变体组/)
+})

@@ -2905,3 +2905,70 @@ test('角色化事实：普通事实也可带 participants，实体引用取并�
   ])
   assert.equal(fact.evidenceStatus, 'verified')
 })
+
+test('服务：模型检查与模型修复覆盖条件变体组，修复只改标题和存疑标记', async () => {
+  const setup = createWorldbookHost()
+  const plugin = seededQualityPlugin()
+  const baselineId = sourceKeyOf(EXTRA_SOURCE)
+  plugin.worldbooks.baselines[baselineId].versions[0].parsed.conditionGroups = [{
+    id: 'condition_1', title: '条件组', sources: ['entry:0'],
+    variables: [{ kind: 'state', path: '同伴', via: 'getvar', raw: "getvar('stat_data.同伴')" }],
+    activation: {},
+    cases: [{ id: 'case_1', conditions: [{ op: 'if', condition: "getvar('stat_data.同伴')" }], text: '分支正文', entityRefs: [] }],
+    tables: [], dynamic: [], uncertain: false,
+  }]
+  setup.pluginData.value = JSON.stringify(plugin)
+  setup.llm.stream = async function* (request) {
+    const system = String(request?.system || '')
+    const user = request?.messages?.[0]?.content?.[0]?.text || ''
+    let body = { judgments: [], findings: [] }
+    if (user.includes('模式：scan')) {
+      assert.match(user, /conditionGroup/)
+      assert.match(user, /条件组/)
+      body = {
+        judgments: [],
+        findings: [{
+          category: 'condition_error', severity: 'medium', title: '条件组可疑',
+          description: '条件分支依赖未说明的变量', evidence: '条件组记录',
+          relatedConditionGroupIds: ['condition_1'], suggestedAction: 'update_condition_group',
+        }],
+      }
+    } else if (system.includes('修复助手')) {
+      assert.match(user, /conditionGroups/)
+      body = {
+        items: [{
+          type: 'update_condition_group', title: '核对条件组', reason: '模型检查发现可疑',
+          changes: [{ id: 'condition_1', fields: { title: '已核对组', uncertain: true } }],
+        }],
+      }
+    }
+    yield { type: 'text-delta', text: JSON.stringify(body) }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  }
+  const service = createMemoryService(setup.host, { getLlm: () => setup.llm })
+  const started = await service.worldbookModelCheckStart({ gameId: 'game-a', id: baselineId })
+  let status = null
+  for (let index = 0; index < 200; index += 1) {
+    status = await service.worldbookModelCheckStatus({ gameId: 'game-a', taskId: started.taskId })
+    if (status.status !== 'running') break
+    await new Promise(resolve => setTimeout(resolve, 5))
+  }
+  assert.equal(status.status, 'succeeded')
+  const finding = status.result.findings.find(item => item.category === 'condition_error')
+  assert.ok(finding)
+  assert.deepEqual(finding.relatedConditionGroupIds, ['condition_1'])
+  assert.equal(finding.suggestedAction, 'update_condition_group')
+  const plan = await service.worldbookModelRepairPlan({ gameId: 'game-a', id: baselineId })
+  const item = plan.items.find(entry => entry.type === 'update_condition_group')
+  assert.ok(item)
+  assert.equal(item.changes[0].fields.title, '已核对组')
+  const applied = await service.worldbookModelRepairApply({
+    gameId: 'game-a', planId: plan.planId, itemIds: [item.id],
+  })
+  assert.equal(applied.applied, 1)
+  const saved = storedWorldbooksOf(setup.pluginData).baselines[baselineId]
+  const group = saved.versions[saved.versions.length - 1].parsed.conditionGroups[0]
+  assert.equal(group.title, '已核对组')
+  assert.equal(group.uncertain, true)
+  assert.equal(group.cases[0].text, '分支正文')
+})
