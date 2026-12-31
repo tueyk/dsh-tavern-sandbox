@@ -2446,3 +2446,77 @@ test('服务：解析中断后保留已完成批次，重启需手动继续，�
   if (releaseSecond) releaseSecond()
   await new Promise(resolve => setTimeout(resolve, 20))
 })
+
+test('条件变体组是程序字段，不再作为模型未知顶层字段写入未解析报告', () => {
+  const entries = normalizeBookEntries([{
+    title: '测试', content: '<% if (getvar("stat_data.甲")) { %>甲正文<% } else { %>乙正文<% } %>', enabled: true,
+  }])
+  const raw = { conditionGroups: buildWorldbookConditionGroups(entries) }
+  const out = normalizeWorldbookProposal(raw, entries)
+  assert.equal(out.parsed.conditionGroups.length, 1)
+  assert.equal(out.report.unresolved.some(item => /未识别字段：conditionGroups/.test(item.reason)), false)
+})
+
+test('同名重叠类型实体反复合并到底，类型化引用不再指向残留实体', () => {
+  const entries = normalizeBookEntries([{ title: 'x', content: 'x', enabled: true }])
+  const out = normalizeWorldbookProposal({
+    entities: [
+      { name: '荣国府', entityType: 'place', types: ['place'], sources: ['entry:0'] },
+      { name: '荣国府', entityType: 'organization', types: ['organization'], sources: ['entry:0'] },
+      { name: '荣国府', entityType: 'place', types: ['place', 'organization'], sources: ['entry:0'] },
+    ],
+    facts: [{ category: 'fact', title: '归属', text: '归属', entityRefs: ['organization:荣国府'], sources: ['entry:0'] }],
+  }, entries)
+  assert.equal(out.parsed.entities.filter(entity => entity.name === '荣国府').length, 1)
+  assert.deepEqual(out.parsed.entities[0].types.sort(), ['organization', 'place'])
+  assert.deepEqual(out.parsed.facts[0].entityRefs, [out.parsed.entities[0].key])
+})
+
+test('世界书关键词字符串按正则规则切分，含逗号的正则键不被拆开', () => {
+  const entries = normalizeBookEntries([{ title: '键', content: 'x', keys: '/a,b/,ttt' }])
+  assert.deepEqual(entries[0].primaryKeys, ['/a,b/', 'ttt'])
+})
+
+test('模板：受条件保护的数据表不进入无条件内容，组内保留所属分支条件', () => {
+  const entries = normalizeBookEntries([{
+    title: '分支表', content: '<% if (a) { %>A<% var _T=[{x:1}]; } else { %>B<% } %>', enabled: true,
+  }])
+  const plan = buildWorldbookParsePlan(entries, { inputBudgetK: 20 })
+  const item = plan.batches.flat().find(entry => entry.id === 'entry:0')
+  assert.equal(item.content.includes('数据表'), false)
+  const groups = buildWorldbookConditionGroups(entries)
+  assert.deepEqual(groups[0].tables[0].guard, [{ op: 'if', condition: 'a' }])
+})
+
+test('服务：模型返回的未知顶层字段经正常解析路径进入未解析报告', async () => {
+  const setup = createWorldbookHost()
+  const llm = {
+    async* stream() {
+      yield { type: 'text-delta', text: JSON.stringify({ entities: [], outline: [{ title: '第一幕', text: '开头', sources: ['entry:0'] }] }) }
+    },
+  }
+  const service = createMemoryService(setup.host, { getLlm: () => llm })
+  const prepared = await service.worldbookPrepare({ gameId: 'game-a', source: EXTRA_SOURCE })
+  const parsed = await service.worldbookParse({ gameId: 'game-a', draftId: prepared.draftId })
+  assert.ok(parsed.report.unresolved.some(item => /outline/.test(item.reason) && item.text === '开头'))
+})
+
+test('服务：预览编辑导致的校验失败并入确认后的未解析报告', async () => {
+  const setup = createWorldbookHost()
+  const service = createMemoryService(setup.host, {
+    getLlm: () => setup.llm,
+    generateWorldbookProposal: async () => ({
+      entities: [{ entityType: 'person', name: '甲', sources: ['entry:0'] }],
+      facts: [{ category: 'fact', title: '甲的事', text: '甲在河边。', entityRefs: ['person:甲'], sources: ['entry:0'] }],
+    }),
+  })
+  const prepared = await service.worldbookPrepare({ gameId: 'game-a', source: EXTRA_SOURCE })
+  const parsed = await service.worldbookParse({ gameId: 'game-a', draftId: prepared.draftId })
+  assert.equal(parsed.report.unresolved.length, 0)
+  const edited = clone(parsed.parsed)
+  edited.entities = []
+  const committed = await service.worldbookCommit({ gameId: 'game-a', draftId: prepared.draftId, preview: { parsed: edited } })
+  assert.equal(committed.unresolved, 1)
+  const saved = storedWorldbooksOf(setup.pluginData).baselines[sourceKeyOf(EXTRA_SOURCE)]
+  assert.match(saved.versions[0].report.unresolved[0].reason, /事实引用的实体无法解析/)
+})

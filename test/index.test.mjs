@@ -316,4 +316,13 @@ test('llm 只通过动态 inject 获取；opencode 会话头只补世界书自�
   const existingHeaders = new Headers({ 'x-opencode-session': 'existing' })
   requestListener.listener(request, existingHeaders, () => existingHeaders)
   assert.equal(existingHeaders.get('x-opencode-session'), 'existing')
+  for (const prefix of [
+    'tavern-sandbox-worldbook-check:game-a:run-1',
+    'tavern-sandbox-worldbook-repair:game-a:run-1',
+    'tavern-sandbox-worldbook-reconcile:game-a:run-1',
+  ]) {
+    const headers = new Headers()
+    requestListener.listener({ ...request, sessionId: prefix }, headers, () => headers)
+    assert.equal(headers.get('x-opencode-session'), prefix)
+  }
 })

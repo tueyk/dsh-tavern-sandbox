@@ -119,3 +119,33 @@ test('多类型实体：同名跨类型合并类型与来源并改写引用，�
   assert.equal(result.parsed.roleViews[0].ownerRef, 'place:荣国府')
   assert.equal(result.parsed.entities.filter(entity => ['甲商会', '乙商会'].includes(entity.name)).length, 2)
 })
+
+test('补解析合并：同名实体并入新解析出的类型', () => {
+  const target = {
+    entities: [{ key: 'person:甲', entityType: 'person', types: ['person'], name: '甲', aliases: [], note: '', sources: ['entry:1'] }],
+    facts: [], events: [], roleViews: [], latentSettings: [], presetNodes: [], conditionGroups: [],
+  }
+  const incoming = {
+    entities: [{ key: 'person:甲', entityType: 'person', types: ['person', 'organization'], name: '甲', aliases: [], note: '', sources: ['entry:2'] }],
+    facts: [], events: [], roleViews: [], latentSettings: [], presetNodes: [], conditionGroups: [],
+  }
+  const result = mergeParsedForMissing(target, incoming)
+  assert.deepEqual(result.parsed.entities[0].types, ['person', 'organization'])
+  assert.equal(result.parsed.entities[0].entityType, 'person')
+  assert.deepEqual(result.parsed.entities[0].sources, ['entry:1', 'entry:2'])
+})
+
+test('质量检查：已记入未解析报告的条目不再列入漏解析', () => {
+  const entries = [
+    { ref: 'entry:1', title: '已解析', enabled: true, content: 'a' },
+    { ref: 'entry:2', title: '模板失败', enabled: true, content: '<% broken' },
+  ]
+  const parsed = {
+    entities: [{ key: 'person:甲', name: '甲', sources: ['entry:1'] }],
+    facts: [], events: [], roleViews: [], latentSettings: [], presetNodes: [], conditionGroups: [],
+  }
+  const report = { unresolved: [{ text: '模板静态解析失败', reason: '模板静态解析失败', sources: ['entry:2'] }] }
+  const quality = analyzeWorldbookQuality({ entries, parsed, rules: [], report })
+  assert.deepEqual(quality.missingEntries, [])
+  assert.equal(quality.unresolved.length, 1)
+})

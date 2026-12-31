@@ -340,3 +340,25 @@ test('世界书条目归一：数组、character_book、键字符串与激活字
   const arrayInput = [{ comment: '数组条目', content: 'x', keys: 'a,b' }]
   assert.deepEqual(normalizeWorldbookEntries(arrayInput).entries[0].activation.keys, ['a', 'b'])
 })
+
+test('EJS 与 ST 宏混用：宏条件块进入静态分支，原始宏文本不留在正文里', () => {
+  const entry = analyzeTemplateEntry({
+    ref: 'entry:0', title: '混合', enabled: true,
+    content: '<% if (a) { %>甲<% } %>{{if .b}}乙{{/if}}',
+  })
+  assert.equal(entry.staticText.some(item => item.text.includes('{{')), false)
+  const beta = entry.staticText.find(item => item.text === '乙')
+  assert.ok(beta)
+  assert.deepEqual(beta.guard, [{ op: 'if', condition: '.b' }])
+  const alpha = entry.staticText.find(item => item.text === '甲')
+  assert.deepEqual(alpha.guard, [{ op: 'if', condition: 'a' }])
+})
+
+test('字面量输出保留为静态正文，随机宏记入 dynamic 不静默丢失', () => {
+  const entry = analyzeTemplateEntry({
+    ref: 'entry:0', title: '字面量与随机', enabled: true,
+    content: '前<%= "字面量正文" %>后{{random::甲::乙}}',
+  })
+  assert.equal(entry.staticText.map(item => item.text).join(''), '前字面量正文后')
+  assert.ok(entry.dynamic.some(item => item.reason === 'dynamic-random-macro'))
+})

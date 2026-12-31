@@ -2,7 +2,12 @@
 // 初始世界根 + 按轮增量（带代次）；人工入口、实体召回、导出导入与日志、世界书导入。
 
 import { HANDLER_PREFIX, RULE_INJECTION_SECTIONS, createMemoryService } from './lib/service.mjs'
-import { WORLDBOOK_MODEL_SESSION_PREFIX } from './lib/worldbook.mjs'
+import {
+  WORLDBOOK_MODEL_SESSION_PREFIX,
+  WORLDBOOK_CHECK_MODEL_SESSION_PREFIX,
+  WORLDBOOK_REPAIR_MODEL_SESSION_PREFIX,
+  WORLDBOOK_RECONCILE_MODEL_SESSION_PREFIX,
+} from './lib/worldbook.mjs'
 
 export const name = 'dsh-tavern-sandbox'
 export const inject = ['tavern']
@@ -12,6 +17,12 @@ function warn(...args) {
 }
 
 const OPENCODE_SESSION_HEADER = 'x-opencode-session'
+const WORLDBOOK_SESSION_PREFIXES = [
+  WORLDBOOK_MODEL_SESSION_PREFIX,
+  WORLDBOOK_CHECK_MODEL_SESSION_PREFIX,
+  WORLDBOOK_REPAIR_MODEL_SESSION_PREFIX,
+  WORLDBOOK_RECONCILE_MODEL_SESSION_PREFIX,
+]
 
 function isOpencodeEndpoint(baseURL) {
   const raw = baseURL instanceof URL ? baseURL.href : String(baseURL ?? '').trim()
@@ -77,7 +88,7 @@ export function apply(ctx) {
         const current = next()
         try {
           const sessionId = String(request?.sessionId ?? '')
-          if (!sessionId.startsWith(WORLDBOOK_MODEL_SESSION_PREFIX)) return current
+          if (!WORLDBOOK_SESSION_PREFIXES.some(prefix => sessionId.startsWith(prefix))) return current
           if (!isOpencodeRequest(request)) return current
           injectOpencodeSessionHeader(current, sessionId)
         } catch (error) {
