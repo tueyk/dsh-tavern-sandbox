@@ -138,7 +138,7 @@ test('导出快照结构、校验和与导入校验：正常通过，坏包整�
   const fact = addRecord(store, 'fact', { category: 'fact', title: '北门', text: '戌时关闭', entityRefs: [ent.id] }, AT, 'fact_a')
   const doc = buildExportDocument(store)
   assert.equal(doc.format, 'dsh-tavern-sandbox/memory-export')
-  assert.equal(doc.formatVersion, 2)
+  assert.equal(doc.formatVersion, 3)
   assert.equal(doc.dataSchema, SCHEMA)
   assert.equal(doc.stats.records, 2)
   assert.equal(doc.stats.versions, 2)

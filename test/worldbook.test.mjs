@@ -6,6 +6,7 @@ import {
   batchEnabledEntries,
   buildWorldbookRules,
   buildWorldbookUserPrompt,
+  compactWorldbooks,
   createEmptyWorldbooks,
   entriesFromCardBook,
   isMixedEjsEntry,
@@ -33,6 +34,7 @@ import {
 import { buildReportFromParsed } from '../lib/worldbook-quality.mjs'
 
 const AT = '2026-12-30T04:00:00.000Z'
+const storedWorldbooksOf = pluginData => normalizeWorldbooks(JSON.parse(pluginData.value).worldbooks, { strict: true })
 const clone = value => value == null ? value : JSON.parse(JSON.stringify(value))
 const waitFor = async (check, timeout = 5000) => {
   const deadline = Date.now() + timeout
@@ -422,13 +424,13 @@ test('旧 v2 导出缺少 rules 时校验通过并按条目补齐规则库', () 
   assert.equal(valid.worldbooks.baselines[key].versions[0].rules[0].id, 'rule:entry:entry:0')
 })
 
-test('导出 v2 携带世界书基线且校验和覆盖基线；v1 导出仍可验证', () => {
+test('导出 v3 以增量格式携带世界书基线且校验和覆盖基线；v1 导出仍可验证', () => {
   const worldbooks = createEmptyWorldbooks()
   const book = { name: '书', source: EXTRA_SOURCE, revision: 'r1', globalEnabled: false, entries: normalizeBookEntries([entry(EXTRA_SOURCE, 'entry:0', '原文')]) }
   const { parsed, report } = normalizeWorldbookProposal(fakeProposal, book.entries)
   addWorldbookVersion(worldbooks, { source: EXTRA_SOURCE, name: '书', book, parsed, report, at: AT })
   const doc = buildExportDocument(createEmptyStore(), new Date(AT), worldbooks)
-  assert.equal(doc.formatVersion, 2)
+  assert.equal(doc.formatVersion, 3)
   assert.equal(doc.stats.worldbooks, 1)
   assert.equal(doc.stats.worldbookVersions, 1)
   const valid = validateExportDocument(clone(doc))
@@ -602,7 +604,7 @@ test('服务：准备不落库、解析不改基线，确认后才追加版本�
   const plugin = JSON.parse(pluginData.value)
   assert.ok(plugin.games['game-a'].logs.some(item => item.level === 'debug' && item.category === 'worldbook-model'))
   assert.ok(plugin.games['game-a'].logs.some(item => item.level === 'info' && /确认导入/.test(item.message)))
-  const baseline = plugin.worldbooks.baselines['standalone:worldbooks/extra.json']
+  const baseline = storedWorldbooksOf(pluginData).baselines['standalone:worldbooks/extra.json']
   assert.equal(baseline.versions.length, 1)
   assert.equal(baseline.versions[0].book.entries.length, 3)
   assert.equal(baseline.versions[0].book.entries[2].content, '停用条目的内容。')
@@ -617,8 +619,7 @@ test('服务：准备不落库、解析不改基线，确认后才追加版本�
   previewTwo.entities.find(item => item.key === 'person:张三').note = '第二版修改'
   const second = await service.worldbookCommit({ gameId: 'game-a', draftId: again.draftId, preview: { parsed: previewTwo } })
   assert.equal(second.rev, 2)
-  const pluginTwo = JSON.parse(pluginData.value)
-  const baselineTwo = pluginTwo.worldbooks.baselines['standalone:worldbooks/extra.json']
+  const baselineTwo = storedWorldbooksOf(pluginData).baselines['standalone:worldbooks/extra.json']
   assert.equal(baselineTwo.versions.length, 2)
   assert.equal(baselineTwo.versions[0].parsed.entities.find(item => item.key === 'person:张三').note, '用户在预览里改过')
   assert.equal(baselineTwo.versions[1].parsed.entities.find(item => item.key === 'person:张三').note, '第二版修改')
@@ -1232,10 +1233,14 @@ test('服务：质量检查可把人物信息归入人物档案、合并重复�
   assert.equal(afterDedupe.duplicateGroups.facts.length, 0)
   assert.equal(afterDedupe.duplicateGroups.events.length, 0)
   assert.equal(afterDedupe.unresolved.length, 1)
-  const saved = JSON.parse(setup.pluginData.value).worldbooks.baselines[baselineId]
+  const saved = storedWorldbooksOf(setup.pluginData).baselines[baselineId]
   assert.equal(saved.activeRev, 3)
   assert.equal(saved.versions.length, 3)
   assert.equal(saved.versions[2].parsed.roleViews[0].targetId, 'event_1')
+  const rawBaseline = JSON.parse(setup.pluginData.value).worldbooks.baselines[baselineId]
+  assert.equal(rawBaseline.versions[2].parentRev, 2)
+  assert.equal(rawBaseline.versions[2].book, undefined)
+  assert.ok(rawBaseline.versions[2].parsedDelta || rawBaseline.versions[2].parsed)
 })
 
 test('服务：补解析缺失条目在确认时合并进新版本并保留两边未解析报告', async () => {
@@ -1270,9 +1275,9 @@ test('服务：补解析缺失条目在确认时合并进新版本并保留两�
   })
   assert.equal(retried.rev, committed.rev)
   assert.equal(retried.id, committed.id)
-  const savedAfterRetry = JSON.parse(setup.pluginData.value).worldbooks.baselines[baselineId]
+  const savedAfterRetry = storedWorldbooksOf(setup.pluginData).baselines[baselineId]
   assert.equal(savedAfterRetry.versions.length, 2)
-  const saved = JSON.parse(setup.pluginData.value).worldbooks.baselines[baselineId]
+  const saved = storedWorldbooksOf(setup.pluginData).baselines[baselineId]
   assert.equal(saved.versions.length, 2)
   assert.equal(saved.versions[1].report.unresolved.length, 1)
   const facts = saved.versions[1].parsed.facts
@@ -1300,7 +1305,7 @@ test('服务：确认导入保留解析阶段的未解析清单', async () => {
     preview: { parsed: parsed.parsed },
   })
   assert.equal(committed.unresolved, 1)
-  const saved = JSON.parse(setup.pluginData.value).worldbooks.baselines[sourceKeyOf(EXTRA_SOURCE)]
+  const saved = storedWorldbooksOf(setup.pluginData).baselines[sourceKeyOf(EXTRA_SOURCE)]
   assert.equal(saved.versions[0].report.unresolved.length, 1)
   assert.match(saved.versions[0].report.unresolved[0].reason, /来源/)
 })
@@ -1315,7 +1320,7 @@ test('服务：导出包含世界书基线，覆盖导入 v2 替换基线并先�
 
   const exported = await service.exportMemory({ gameId: 'game-a' })
   const exportedDoc = JSON.parse(exported.text)
-  assert.equal(exportedDoc.formatVersion, 2)
+  assert.equal(exportedDoc.formatVersion, 3)
   assert.equal(exportedDoc.stats.worldbooks, 1)
   assert.equal(exportedDoc.worldbooks.baselines['standalone:worldbooks/extra.json'].versions[0].book.entries[0].content, '旧书原文')
   assert.equal(exported.meta.worldbooks, 1)
@@ -1459,7 +1464,7 @@ test('服务：合并同名跨类型实体并改写证据引用', async () => {
   assert.equal(quality.sameNameEntities.length, 1)
   const result = await service.worldbookRepairMergeEntities({ gameId: 'game-a', id: baselineId, name: '甲宅' })
   assert.equal(result.merged, 1)
-  const saved = JSON.parse(setup.pluginData.value).worldbooks.baselines[baselineId]
+  const saved = storedWorldbooksOf(setup.pluginData).baselines[baselineId]
   const merged = saved.versions.at(-1).parsed.entities.find(entity => entity.name === '甲宅')
   assert.equal(saved.versions.length, 2)
   assert.deepEqual(merged.types, ['place', 'organization'])
@@ -1534,7 +1539,7 @@ test('服务：模型检查走后端模型且不改基线，模型修复先预�
   })
   assert.equal(applied.applied, 4)
   assert.equal(applied.rev, 2)
-  const saved = JSON.parse(setup.pluginData.value).worldbooks.baselines[baselineId]
+  const saved = storedWorldbooksOf(setup.pluginData).baselines[baselineId]
   assert.equal(saved.versions.length, 2)
   assert.equal(saved.versions[0].parsed.facts.length, 3)
   const latest = saved.versions[1].parsed
@@ -1547,4 +1552,82 @@ test('服务：模型检查走后端模型且不改基线，模型修复先预�
   assert.equal(mergedEntity[0].key, 'place:甲宅')
   assert.deepEqual(mergedEntity[0].types, ['place', 'organization'])
   assert.equal(saved.versions[1].report.unresolved.length, 1)
+})
+
+test('增量存储与导出：首版完整快照，后续版本按父版本差异重建并可导出压缩', () => {
+  const worldbooks = createEmptyWorldbooks()
+  const makeBook = suffix => ({
+    name: '增量书',
+    source: EXTRA_SOURCE,
+    revision: 'r1',
+    globalEnabled: false,
+    entries: normalizeBookEntries(Array.from({ length: 10 }, (_, index) =>
+      entry(EXTRA_SOURCE, `entry:${index}`, `${suffix} 条目正文 `.repeat(120), { title: `条目${index}` }))),
+  })
+  const makeParsed = note => ({
+    entities: Array.from({ length: 40 }, (_, index) => ({
+      key: `person:人物${index}`, entityType: 'person', types: ['person'], name: `人物${index}`,
+      aliases: [], note: index === 0 ? note : '设定'.repeat(100), sources: ['entry:0'], uncertain: false,
+    })),
+    facts: Array.from({ length: 30 }, (_, index) => ({
+      id: `fact_${index + 1}`, category: 'fact', title: `事实${index + 1}`, text: '内容'.repeat(150),
+      entityRefs: ['person:人物0'], participants: [], sources: ['entry:0'], uncertain: false,
+    })),
+    events: [{ id: 'event_1', title: '事件', text: '正文', occurredAt: '', participants: [], sources: ['entry:0'], uncertain: false }],
+    roleViews: [{ id: 'view_1', ownerRef: 'person:人物0', about: '事件', awareness: '知道', targetKind: 'event', targetId: 'event_1', sources: ['entry:0'], uncertain: false }],
+    latentSettings: [],
+    presetNodes: [],
+  })
+  const bookOne = makeBook('初版')
+  const bookTwo = makeBook('改版')
+  const parsedOne = makeParsed('第一版')
+  const parsedTwo = makeParsed('第二版')
+  parsedTwo.facts.push({
+    id: 'fact_31', category: 'fact', title: '新增事实', text: '新增内容', entityRefs: ['person:人物0'],
+    participants: [], sources: ['entry:0'], uncertain: false,
+  })
+  const parsedThree = makeParsed('第三版')
+  addWorldbookVersion(worldbooks, { source: EXTRA_SOURCE, name: '增量书', book: bookOne, parsed: parsedOne, report: buildReportFromParsed(parsedOne), at: AT })
+  addWorldbookVersion(worldbooks, { source: EXTRA_SOURCE, name: '增量书', book: bookOne, parsed: parsedTwo, report: buildReportFromParsed(parsedTwo), at: '2026-12-31T01:00:00.000Z' })
+  addWorldbookVersion(worldbooks, { source: EXTRA_SOURCE, name: '增量书', book: bookTwo, parsed: parsedThree, report: buildReportFromParsed(parsedThree), at: '2026-12-31T02:00:00.000Z' })
+  const key = 'standalone:worldbooks/extra.json'
+  const compact = compactWorldbooks(worldbooks)
+  const stored = compact.baselines[key].versions
+  assert.equal(stored.length, 3)
+  assert.ok(stored[0].book && stored[0].parsed && stored[0].rules)
+  assert.equal(stored[1].parentRev, 1)
+  assert.equal(stored[1].book, undefined)
+  assert.equal(stored[1].rules, undefined)
+  assert.equal(stored[1].parsed, undefined)
+  assert.ok(stored[1].parsedDelta)
+  assert.equal(stored[2].parentRev, 2)
+  assert.ok(stored[2].book)
+  assert.ok(JSON.stringify(compact).length < JSON.stringify(worldbooks).length * 0.7)
+
+  const hydrated = normalizeWorldbooks(JSON.parse(JSON.stringify(compact)), { strict: true })
+  const versions = hydrated.baselines[key].versions
+  assert.equal(versions.length, 3)
+  assert.equal(versions[1].book.entries.length, 10)
+  assert.equal(versions[1].parsed.entities[0].note, '第二版')
+  assert.equal(versions[1].parsed.facts.length, 31)
+  assert.equal(versions[1].parsed.events[0].id, 'event_1')
+  assert.equal(versions[2].book.entries[0].content.includes('改版'), true)
+  assert.equal(versions[2].parsed.entities[0].note, '第三版')
+
+  const exported = buildExportDocument(createEmptyStore(), new Date(AT), worldbooks)
+  assert.equal(exported.formatVersion, 3)
+  const storedExport = exported.worldbooks.baselines[key].versions
+  assert.equal(storedExport[1].book, undefined)
+  assert.ok(storedExport[1].parsedDelta)
+  const validated = validateExportDocument(JSON.parse(JSON.stringify(exported)))
+  assert.equal(validated.formatVersion, 3)
+  assert.equal(validated.worldbooks.baselines[key].versions[1].parsed.entities[0].note, '第二版')
+  assert.equal(validated.worldbooks.baselines[key].versions[1].book.entries.length, 10)
+
+  const broken = JSON.parse(JSON.stringify(compact))
+  delete broken.baselines[key].versions[1].parsedDelta.order.facts
+  assert.throws(
+    () => normalizeWorldbooks(broken, { strict: true }),
+    error => error.code === 'INVALID_IMPORT',
+  )
 })
