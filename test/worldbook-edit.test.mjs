@@ -11,6 +11,7 @@ import {
   sourceKeyOf,
 } from '../lib/worldbook.mjs'
 import { buildReportFromParsed } from '../lib/worldbook-quality.mjs'
+import { buildWorldbookAgentBatchPayload, chunkWorldbookAgentIssues } from '../lib/worldbook-agent.mjs'
 
 const clone = value => JSON.parse(JSON.stringify(value))
 
@@ -186,4 +187,28 @@ test('世界书存储保留问题处置元数据与规则备注，紧凑和恢�
   assert.equal(version.reviews['program:profile:fact_1'].note, '不是人物档案')
   assert.equal(version.rules[0].note, '人工备注')
   assert.equal(version.rules[0].manual, true)
+})
+
+test('检查并修复 Agent：按来源聚合批次并带来源原文、目标记录与引用实体', () => {
+  const parsed = baseParsed()
+  const entries = [
+    { ref: 'entry:0', title: '条目', content: '旧内容，人物甲在城边。' },
+    { ref: 'entry:9', title: '第二条', content: '另一段来源原文。' },
+  ]
+  const issues = [
+    { id: 'issue:1', source: 'program', category: 'unresolved', title: '未解析一', description: '', evidence: 'entry:0', targets: [], actions: [], disposition: { status: 'open' } },
+    { id: 'issue:2', source: 'program', category: 'profile_candidate', title: '档案候选', description: '', evidence: 'entry:0', targets: [{ kind: 'fact', id: 'fact_1', label: '旧事实' }], actions: ['edit'], disposition: { status: 'open' } },
+    { id: 'issue:3', source: 'program', category: 'unresolved', title: '未解析二', description: '', evidence: 'entry:9', targets: [], actions: [], disposition: { status: 'open' } },
+  ]
+  const batches = chunkWorldbookAgentIssues(issues, parsed, entries, { maxIssues: 2, maxEntryChars: 4000 })
+  assert.deepEqual(batches.map(batch => batch.map(issue => issue.id)), [['issue:1', 'issue:2'], ['issue:3']])
+  const payload = buildWorldbookAgentBatchPayload({
+    parsed, rules: baseRules(), issues: batches[0], entries, batchIndex: 0, batchCount: batches.length,
+  })
+  assert.equal(payload.issues.length, 2)
+  assert.ok(payload.issues.some(issue => issue.id === 'issue:1' && issue.sources.includes('entry:0')))
+  assert.ok(payload.context.entries.some(entry => entry.ref === 'entry:0' && entry.content.includes('旧内容')))
+  assert.ok(payload.context.facts.some(fact => fact.id === 'fact_1'))
+  assert.ok([...(payload.context.entities || []), ...(payload.context.referencedEntities || [])]
+    .some(entity => entity.key === 'person:甲'))
 })

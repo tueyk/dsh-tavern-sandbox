@@ -3155,3 +3155,159 @@ test('服务：通用记录编辑支持多修改草稿、生成新版本，问�
     error => error.code === 'REVISION_CONFLICT',
   )
 })
+
+function agentPromptPayload(request) {
+  const user = String(request?.messages?.[0]?.content?.[0]?.text || '')
+  const start = user.indexOf('{')
+  return JSON.parse(user.slice(start))
+}
+
+async function waitWorldbookAgent(service, taskId) {
+  return waitFor(async () => {
+    const status = await service.worldbookAgentStatus({ gameId: 'game-a', taskId })
+    return status.status !== 'running' ? status : null
+  })
+}
+
+test('服务：检查并修复 Agent 只生成草稿，确认后一次生成新版本并带入处置', async () => {
+  const setup = createWorldbookHost()
+  setup.pluginData.value = JSON.stringify(seededQualityPlugin())
+  const baselineId = sourceKeyOf(EXTRA_SOURCE)
+  const payloads = []
+  setup.llm.stream = async function* (request) {
+    const system = String(request?.system || '')
+    if (system.includes('检查并修复 Agent')) {
+      const payload = agentPromptPayload(request)
+      payloads.push(payload)
+      const issues = payload.issues || []
+      const profileIssues = issues.filter(issue => issue.category === 'profile_candidate')
+      const profileFactIds = [...new Set(profileIssues.flatMap(issue => (issue.targets || [])
+        .filter(target => target.kind === 'fact').map(target => target.id)))]
+      const factDuplicate = issues.find(issue => issue.category === 'duplicate_record' && String(issue.title).includes('事实'))
+      const eventDuplicate = issues.find(issue => issue.category === 'duplicate_record' && String(issue.title).includes('事件'))
+      const decisions = issues.map(issue => {
+        if (issue.category === 'unresolved') return { issueId: issue.id, status: 'ignored', note: 'EJS 数据表，不是世界事实' }
+        if (issue.category === 'missing_entry') return { issueId: issue.id, status: 'deferred', note: '保留人工补解析' }
+        return { issueId: issue.id, status: 'fixed', note: '已在草稿中处理' }
+      })
+      const actions = []
+      const fact1Issue = profileIssues.find(issue => (issue.targets || []).some(target => target.id === 'fact_1'))
+      if (fact1Issue) {
+        actions.push({
+          type: 'edit', issueIds: [fact1Issue.id], reason: '补充核对备注',
+          operations: [{ op: 'update', kind: 'fact', id: 'fact_1', data: { note: 'Agent已核对' } }],
+        })
+      }
+      if (profileIssues.length) {
+        actions.push({
+          type: 'reclassify_profiles', issueIds: profileIssues.map(issue => issue.id),
+          reason: '人物直接属性归入档案', factIds: profileFactIds,
+        })
+      }
+      if (factDuplicate) {
+        actions.push({
+          type: 'merge_duplicate_records', issueIds: [factDuplicate.id], reason: '事实重复',
+          kind: 'fact', ids: (factDuplicate.targets || []).filter(target => target.kind === 'fact').map(target => target.id),
+          primaryId: 'fact_2',
+        })
+      }
+      if (eventDuplicate) {
+        actions.push({
+          type: 'merge_duplicate_records', issueIds: [eventDuplicate.id], reason: '事件重复',
+          kind: 'event', ids: (eventDuplicate.targets || []).filter(target => target.kind === 'event').map(target => target.id),
+          primaryId: 'event_1',
+        })
+      }
+      yield { type: 'text-delta', text: JSON.stringify({ decisions, actions, findings: [], summary: '测试 Agent 批次' }) }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+      return
+    }
+    yield { type: 'text-delta', text: JSON.stringify({ judgments: [], findings: [], clusters: [] }) }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  }
+  const service = createMemoryService(setup.host, { getLlm: () => setup.llm })
+  const started = await service.worldbookAgentStart({ gameId: 'game-a', id: baselineId })
+  assert.match(started.taskId, /^wbagent_/)
+  const status = await waitWorldbookAgent(service, started.taskId)
+  assert.equal(status.status, 'succeeded')
+  assert.ok(status.result.draftId)
+  assert.equal(payloads.length >= 1, true)
+  assert.ok(payloads.some(payload => (payload.context?.entries || []).some(entry => entry.ref === 'entry:0' && entry.content.includes('人物甲'))))
+  assert.equal(JSON.parse(setup.pluginData.value).worldbooks.baselines[baselineId].versions.length, 1)
+  const draft = await service.worldbookAgentDraft({ gameId: 'game-a', draftId: status.result.draftId })
+  assert.ok(draft.changed > 0)
+  assert.ok(draft.actions.some(action => action.type === 'reclassify_profiles' && action.ok))
+  assert.ok(draft.actions.some(action => action.type === 'merge_duplicate_records' && action.ok))
+  assert.ok(draft.actions.some(action => action.type === 'edit' && action.ok))
+  assert.ok(draft.conclusions.some(conclusion => conclusion.status === 'fixed'))
+  assert.ok(draft.conclusions.some(conclusion => conclusion.status === 'ignored' && /EJS/.test(conclusion.note)))
+  assert.ok(draft.conclusions.some(conclusion => conclusion.status === 'deferred'))
+  const applied = await service.worldbookAgentApply({ gameId: 'game-a', draftId: status.result.draftId })
+  assert.equal(applied.versionCreated, true)
+  assert.equal(applied.rev, 2)
+  const saved = storedWorldbooksOf(setup.pluginData).baselines[baselineId]
+  assert.equal(saved.versions.length, 2)
+  assert.equal(saved.versions[0].parsed.facts.length, 3)
+  const latest = saved.versions[1].parsed
+  assert.equal(latest.facts.find(fact => fact.id === 'fact_1').category, 'profile')
+  assert.equal(latest.facts.find(fact => fact.id === 'fact_1').note, 'Agent已核对')
+  assert.equal(latest.facts.filter(fact => fact.title === '甲的身份').length, 1)
+  assert.equal(latest.events.length, 1)
+  assert.equal(saved.versions[1].report.unresolved.length, 1)
+  const reviews = Object.values(saved.versions[1].reviews || {})
+  assert.ok(reviews.some(item => item.status === 'ignored'))
+  assert.ok(reviews.some(item => item.status === 'deferred'))
+  await assert.rejects(
+    () => service.worldbookAgentDraft({ gameId: 'game-a', draftId: status.result.draftId }),
+    error => error.code === 'NOT_FOUND',
+  )
+})
+
+test('服务：检查并修复 Agent 只给结论时不生成新版本，草稿可放弃并在确认后保存处置', async () => {
+  const setup = createWorldbookHost()
+  setup.pluginData.value = JSON.stringify(seededQualityPlugin())
+  const baselineId = sourceKeyOf(EXTRA_SOURCE)
+  setup.llm.stream = async function* (request) {
+    const system = String(request?.system || '')
+    if (system.includes('检查并修复 Agent')) {
+      const payload = agentPromptPayload(request)
+      const decisions = (payload.issues || []).map(issue => ({
+        issueId: issue.id, status: 'ignored', note: 'Agent 判断暂不需要改动数据',
+      }))
+      yield { type: 'text-delta', text: JSON.stringify({ decisions, actions: [], findings: [], summary: '只给结论' }) }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+      return
+    }
+    yield { type: 'text-delta', text: JSON.stringify({ judgments: [], findings: [], clusters: [] }) }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  }
+  const service = createMemoryService(setup.host, { getLlm: () => setup.llm })
+  const first = await service.worldbookAgentStart({ gameId: 'game-a', id: baselineId })
+  const firstStatus = await waitWorldbookAgent(service, first.taskId)
+  assert.equal(firstStatus.status, 'succeeded')
+  const firstDraft = await service.worldbookAgentDraft({ gameId: 'game-a', draftId: firstStatus.result.draftId })
+  assert.equal(firstDraft.changed, 0)
+  assert.ok(firstDraft.conclusions.length > 0)
+  assert.equal(firstDraft.conclusions.every(item => item.status === 'ignored'), true)
+  const currentDraft = await service.worldbookAgentCurrent({ gameId: 'game-a' })
+  assert.equal(currentDraft.job, null)
+  assert.equal(currentDraft.draft?.draftId, firstStatus.result.draftId)
+  assert.equal(storedWorldbooksOf(setup.pluginData).baselines[baselineId].versions.length, 1)
+  assert.equal(storedWorldbooksOf(setup.pluginData).baselines[baselineId].versions[0].reviews, undefined)
+  const discarded = await service.worldbookAgentDiscard({ gameId: 'game-a', draftId: firstStatus.result.draftId })
+  assert.equal(discarded.discarded, true)
+  assert.equal((await service.worldbookAgentCurrent({ gameId: 'game-a' })).draft, null)
+  assert.equal(storedWorldbooksOf(setup.pluginData).baselines[baselineId].versions[0].reviews, undefined)
+  const second = await service.worldbookAgentStart({ gameId: 'game-a', id: baselineId })
+  const secondStatus = await waitWorldbookAgent(service, second.taskId)
+  assert.equal(secondStatus.status, 'succeeded')
+  const applied = await service.worldbookAgentApply({ gameId: 'game-a', draftId: secondStatus.result.draftId })
+  assert.equal(applied.versionCreated, false)
+  assert.equal(applied.rev, 1)
+  const saved = storedWorldbooksOf(setup.pluginData).baselines[baselineId]
+  assert.equal(saved.versions.length, 1)
+  assert.ok(Object.keys(saved.versions[0].reviews || {}).length > 0)
+  const quality = await service.worldbookQuality({ gameId: 'game-a', id: baselineId })
+  assert.ok(quality.issues.length > 0)
+  assert.equal(quality.issues.every(issue => issue.disposition.status === 'ignored'), true)
+})

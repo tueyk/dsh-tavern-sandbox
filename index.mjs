@@ -8,6 +8,7 @@ import {
   WORLDBOOK_REPAIR_MODEL_SESSION_PREFIX,
   WORLDBOOK_RECONCILE_MODEL_SESSION_PREFIX,
 } from './lib/worldbook.mjs'
+import { WORLDBOOK_AGENT_MODEL_SESSION_PREFIX } from './lib/worldbook-agent.mjs'
 
 export const name = 'dsh-tavern-sandbox'
 export const inject = ['tavern']
@@ -22,6 +23,7 @@ const WORLDBOOK_SESSION_PREFIXES = [
   WORLDBOOK_CHECK_MODEL_SESSION_PREFIX,
   WORLDBOOK_REPAIR_MODEL_SESSION_PREFIX,
   WORLDBOOK_RECONCILE_MODEL_SESSION_PREFIX,
+  WORLDBOOK_AGENT_MODEL_SESSION_PREFIX,
 ]
 
 function isOpencodeEndpoint(baseURL) {
@@ -168,6 +170,13 @@ export function apply(ctx) {
   registerHandle('worldbook-model-check-current', async args => service.worldbookModelCheckCurrent(args))
   registerHandle('worldbook-model-repair-plan', async args => service.worldbookModelRepairPlan(args))
   registerHandle('worldbook-model-repair-apply', async args => service.worldbookModelRepairApply(args))
+  registerHandle('worldbook-agent-start', async args => service.worldbookAgentStart(args))
+  registerHandle('worldbook-agent-status', async args => service.worldbookAgentStatus(args))
+  registerHandle('worldbook-agent-current', async args => service.worldbookAgentCurrent(args))
+  registerHandle('worldbook-agent-draft', async args => service.worldbookAgentDraft(args))
+  registerHandle('worldbook-agent-cancel', async args => service.worldbookAgentCancel(args))
+  registerHandle('worldbook-agent-discard', async args => service.worldbookAgentDiscard(args))
+  registerHandle('worldbook-agent-apply', async args => service.worldbookAgentApply(args))
   registerHandle('worldbook-read', async args => service.worldbookRead(args))
   registerHandle('worldbook-diff', async args => service.worldbookDiff(args))
   registerHandle('worldbook-restore', async args => service.worldbookRestore(args))
