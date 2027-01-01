@@ -1,4 +1,4 @@
-// dsh-tavern-sandbox 浏览器侧：实体聚合页、事实与连接、事件、历史回滚与召回调试。
+// dsh-tavern-sandbox 浏览器侧：实体聚合页、事实、历史回滚与召回调试。
 // 数据读写都通过宿主处理器，不直接访问宿主数据文件。
 
 window.__ModuleLoader__.load({
@@ -18,9 +18,10 @@ window.__ModuleLoader__.load({
       return types
     }
     const entityTypeLabel = data => entityTypesOf(data).map(type => TYPE_LABEL[type] || type).join('、') || '实体'
-    const FACT_CATEGORIES = [['base', '世界基础设定'], ['fact', '世界事实／设定'], ['relation', '关系与连接']]
+    const FACT_CATEGORIES = [['fact', '世界事实'], ['relation', '关系']]
     const FACT_LABEL = { ...Object.fromEntries(FACT_CATEGORIES), profile: '人物档案' }
-    const factCategoryOf = value => value === 'relation' ? 'relation' : value === 'base' ? 'base' : value === 'profile' ? 'profile' : 'fact'
+    const FACT_KIND_FILTERS = [['all', '全部'], ['fact', '世界事实'], ['relation', '关系'], ['event', '事件']]
+    const factCategoryOf = value => value === 'relation' ? 'relation' : value === 'profile' ? 'profile' : 'fact'
     const EMPTY_ENTITY = { id: '', baseRev: null, entityType: 'person', types: ['person'], name: '', aliases: '', note: '' }
     const EMPTY_FACT = { id: '', baseRev: null, category: 'fact', title: '', text: '', entityRefs: [], relationType: '', participants: [], validFrom: '', validTo: '', note: '', uncertain: false }
     const EMPTY_EVENT = { id: '', baseRev: null, title: '', text: '', occurredAt: '', placeId: '', participants: [], result: '', note: '' }
@@ -384,6 +385,17 @@ window.__ModuleLoader__.load({
       const pad = number => String(number).padStart(2, '0')
       return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
     }
+    const formatElapsedText = (startedAt, finishedAt = '') => {
+      const start = Date.parse(startedAt || '')
+      if (!Number.isFinite(start)) return ''
+      const end = finishedAt ? Date.parse(finishedAt) : Date.now()
+      if (!Number.isFinite(end)) return ''
+      const seconds = Math.max(0, Math.floor((end - start) / 1000))
+      if (seconds < 60) return `${seconds} 秒`
+      const minutes = Math.floor(seconds / 60)
+      if (minutes < 60) return `${minutes} 分 ${seconds % 60} 秒`
+      return `${Math.floor(minutes / 60)} 时 ${minutes % 60} 分`
+    }
     const formatRecallAuditForDisplay = item => {
       if (!item || typeof item !== 'object' || Array.isArray(item)) return item
       return item.at ? { ...item, at: formatLocalDateTime(item.at) } : item
@@ -425,6 +437,11 @@ window.__ModuleLoader__.load({
 .sbs-progress { height: 8px; border-radius: 999px; overflow: hidden; background: color-mix(in srgb, currentColor 12%, transparent); }
 .sbs-progress-fill { height: 100%; border-radius: 999px; background: var(--dsw-alias-state-business-primary, #2f6fed); transition: width .2s ease; }
 .sbs-model-progress { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.sbs-progress-detail { display: flex; flex-direction: column; gap: 4px; }
+.sbs-progress-steps { display: flex; flex-wrap: wrap; gap: 6px; }
+.sbs-progress-step { padding: 2px 8px; border: 1px solid color-mix(in srgb, currentColor 18%, transparent); border-radius: 999px; font-size: 12px; opacity: .68; }
+.sbs-progress-step-active { opacity: 1; border-color: var(--dsw-alias-state-business-primary, #2f6fed); font-weight: 600; }
+.sbs-progress-step-done { opacity: .85; }
 .sbs-progress-indeterminate-fill { width: 35%; animation: sbs-progress-indeterminate 1.2s ease-in-out infinite; }
 @keyframes sbs-progress-indeterminate { from { transform: translateX(-120%); } to { transform: translateX(320%); } }
 .sbs-pre { white-space: pre-wrap; word-break: break-word; background: color-mix(in srgb, currentColor 5%, transparent); border-radius: 6px; padding: 8px; max-height: 360px; overflow: auto; }
@@ -570,7 +587,7 @@ window.__ModuleLoader__.load({
         }))
       }
       return h('form', { className: 'sbs-form', onSubmit: event => { event.preventDefault(); onSubmit() } },
-        h('div', { className: 'sbs-card-title' }, draft.id ? '编辑事实／连接' : '新增事实／连接'),
+        h('div', { className: 'sbs-card-title' }, `${draft.id ? '编辑' : '新增'}${category === 'relation' ? '关系' : '世界事实'}`),
         h(Field, { label: '类别' }, h('select', { className: 'sbs-select', value: category, onChange: event => set('category', event.target.value) },
           FACT_CATEGORIES.map(([value, label]) => h('option', { key: value, value }, label)))),
         h(Field, { label: '标题' }, h('input', { className: 'sbs-input', value: draft.title, required: true, onChange: event => set('title', event.target.value) })),
@@ -793,8 +810,8 @@ window.__ModuleLoader__.load({
       } else if (kind === 'fact') {
         body = [
           h(Field, { key: 'category', label: '类别' }, h('select', { className: 'sbs-select', value: draft.category, onChange: event => set('category', event.target.value) },
-            h('option', { value: 'base' }, '世界基础设定'), h('option', { value: 'fact' }, '世界事实／设定'),
-            h('option', { value: 'profile' }, '人物档案'), h('option', { value: 'relation' }, '关系与连接'))),
+            h('option', { value: 'fact' }, '世界事实'),
+            h('option', { value: 'profile' }, '人物档案'), h('option', { value: 'relation' }, '关系'))),
           h(Field, { key: 'title', label: '标题' }, h('input', { className: 'sbs-input', value: draft.title, required: true, onChange: event => set('title', event.target.value) })),
           h(Field, { key: 'text', label: '内容' }, h('textarea', { className: 'sbs-textarea', value: draft.text, required: true, onChange: event => set('text', event.target.value) })),
           draft.category === 'relation'
@@ -909,6 +926,7 @@ window.__ModuleLoader__.load({
       const [refreshToken, setRefreshToken] = React.useState(0)
       const [tab, setTab] = React.useState('entities')
       const [factFilter, setFactFilter] = React.useState('')
+      const [factKindFilter, setFactKindFilter] = React.useState('all')
       const [expandedId, setExpandedId] = React.useState(null)
       const [entityDraft, setEntityDraft] = React.useState(null)
       const [factDraft, setFactDraft] = React.useState(null)
@@ -986,6 +1004,7 @@ window.__ModuleLoader__.load({
         setMeta(null)
         setExpandedId(null)
         setFactFilter('')
+        setFactKindFilter('all')
         setEntityDraft(null)
         setFactDraft(null)
         setEventDraft(null)
@@ -1727,6 +1746,7 @@ window.__ModuleLoader__.load({
             name: target.name || '',
             rev,
             status: 'running',
+            startedAt: started.startedAt || new Date().toISOString(),
             progress: started.progress || { phase: 'check', percent: 0, message: '检查：准备数据' },
           })
           setNotice('检查并修复 Agent 运行中…')
@@ -1815,14 +1835,14 @@ window.__ModuleLoader__.load({
             const next = await call(ui, 'worldbook-agent-status', { gameId, taskId: job.taskId })
             if (!alive) return
             if (next.status === 'running') {
-              setWbAgentJob(prev => prev && prev.taskId === job.taskId
-                ? { ...prev, status: 'running', progress: next.progress || prev.progress }
-                : prev)
+            setWbAgentJob(prev => prev && prev.taskId === job.taskId
+              ? { ...prev, status: 'running', startedAt: next.startedAt || prev.startedAt, progress: next.progress || prev.progress }
+              : prev)
               timer = window.setTimeout(poll, 1000)
               return
             }
             setWbAgentJob(prev => prev && prev.taskId === job.taskId
-              ? { ...prev, status: next.status, error: next.error || '', progress: next.progress || prev.progress, result: next.result || prev.result }
+              ? { ...prev, status: next.status, startedAt: next.startedAt || prev.startedAt, finishedAt: next.finishedAt || prev.finishedAt, error: next.error || '', progress: next.progress || prev.progress, result: next.result || prev.result }
               : prev)
             if (next.status === 'succeeded') {
               setNotice('检查并修复 Agent 已完成，请查看草稿与结论')
@@ -2077,7 +2097,7 @@ window.__ModuleLoader__.load({
         )
       }
 
-      const openNewActiveBaselineRecord = async kind => {
+      const openNewActiveBaselineRecord = async (kind, prefill = {}) => {
         if (busyRef.current) return
         const active = wbActive.filter(baseline => baseline?.activeRev)
         if (!active.length) return
@@ -2085,7 +2105,7 @@ window.__ModuleLoader__.load({
         const baseline = currentView
           ? { id: currentView.id, name: currentView.name, activeRev: currentView.activeRev }
           : active[0]
-        await openNewBaselineRecordEditor(baseline, kind, {})
+        await openNewBaselineRecordEditor(baseline, kind, prefill)
       }
 
       const isEditingWorldbookRecord = (kind, record, baseline) => {
@@ -2555,6 +2575,7 @@ window.__ModuleLoader__.load({
                 name: job.name || '',
                 rev: job.rev,
                 status: 'running',
+                startedAt: job.startedAt || '',
                 progress: job.progress || { phase: 'check', percent: 0, message: '检查：准备数据' },
               })
               setNotice('检查并修复 Agent 运行中…')
@@ -2806,7 +2827,7 @@ window.__ModuleLoader__.load({
         })
       }
       const editEvent = row => {
-        setTab('events')
+        setTab('facts')
         setEventDraft({
           id: row.id, baseRev: row.activeRev, title: row.data.title, text: row.data.text,
           occurredAt: row.data.occurredAt || '', placeId: row.data.placeId || '',
@@ -3061,54 +3082,75 @@ window.__ModuleLoader__.load({
             h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => editFact(row) }, '编辑'),
             h('button', { type: 'button', className: 'sbs-btn sbs-btn-danger', disabled: busy, onClick: () => retire(row) }, '删除')))
       }
-      const factSection = category => {
-        const query = factFilter.trim().toLowerCase()
-        const matchesTitle = title => !query || String(title || '').toLowerCase().includes(query)
-        const manualRows = facts.filter(fact => {
-          const actual = factCategoryOf(fact.data?.category)
-          return actual === category && matchesTitle(fact.data?.title)
-        })
-        const worldbookRows = wbActiveFacts.filter(({ item }) => {
-          const actual = factCategoryOf(item.category)
-          return actual === category && matchesTitle(item.title)
-        })
-        const rows = [
-          ...manualRows.map(row => ({ kind: 'manual', row })),
-          ...worldbookRows.map(entry => ({ kind: 'worldbook', ...entry })),
-        ]
-        return h('div', { className: 'sbs-section', key: category },
-          h('div', { className: 'sbs-section-title' }, `${FACT_LABEL[category]}（${rows.length}）`),
-          h(PagedList, {
-            items: rows,
-            renderItem: entry => entry.kind === 'manual' ? renderFact(entry.row) : renderWbFact(entry),
-            resetKey: `${gameId}:${category}:${wbActiveKey}`,
-            emptyText: wbActiveLoading ? '读取世界书内容中…' : '暂无',
-          }))
-      }
-
-      const visibleEvents = events
       const renderEvent = row => {
         if (eventDraft?.id === row.id) {
           return h('div', { className: 'sbs-card', key: row.id },
             h(EventForm, { draft: eventDraft, setDraft: setEventDraft, entities: activeEntities, places, onSubmit: saveEvent, onCancel: () => setEventDraft(null), busy }))
         }
         return h('div', { className: 'sbs-card', key: row.id },
-          h('div', { className: 'sbs-card-title' }, row.data.title),
+          h('div', { className: 'sbs-card-title' }, `事件 · ${row.data.title}`),
           h('div', { className: 'sbs-text' }, row.data.text),
           h('div', { className: 'sbs-muted' }, `${row.data.occurredAt ? `时间：${row.data.occurredAt} · ` : ''}${row.data.placeId ? `地点：${entityName(row.data.placeId)} · ` : ''}参与：${participantText(row.data.participants) || '无'}${row.data.result ? ` · 结果：${row.data.result}` : ''}${row.data.note ? ` · 备注：${row.data.note}` : ''} · 来源：人工录入／场外设定`),
           h('div', { className: 'sbs-actions' },
             h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => editEvent(row) }, '编辑'),
             h('button', { type: 'button', className: 'sbs-btn sbs-btn-danger', disabled: busy, onClick: () => retire(row) }, '删除')))
       }
-      const eventList = h(PagedList, {
-        items: [
-          ...visibleEvents.map(row => ({ kind: 'manual', row })),
-          ...wbActiveEvents.map(entry => ({ kind: 'worldbook', ...entry })),
-        ],
-        renderItem: entry => entry.kind === 'manual' ? renderEvent(entry.row) : renderWbEvent(entry),
-        resetKey: `${gameId}:${wbActiveKey}`,
-        emptyText: wbActiveLoading ? '读取世界书内容中…' : (events.length ? '正在编辑事件，其他事件暂无。' : '还没有事件。'),
-      })
+      const buildFactList = () => {
+        const query = factFilter.trim().toLowerCase()
+        const matches = values => !query || values.some(value => String(value ?? '').toLowerCase().includes(query))
+        const factKind = category => factCategoryOf(category) === 'relation' ? 'relation' : 'fact'
+        const entries = []
+        for (const row of facts) {
+          const category = factCategoryOf(row.data?.category)
+          if (category === 'profile') continue
+          if (!matches([
+            row.data?.title, row.data?.text, row.data?.note, row.data?.relationType,
+            participantText(row.data?.participants),
+            ...(Array.isArray(row.data?.entityRefs) ? row.data.entityRefs.map(entityName) : []),
+            joinList(row.sources),
+          ])) continue
+          entries.push({ kind: factKind(category), type: 'manual-fact', row })
+        }
+        for (const entry of wbActiveFacts) {
+          const category = factCategoryOf(entry.item?.category)
+          if (category === 'profile') continue
+          const item = entry.item || {}
+          if (!matches([
+            item.title, item.text, item.note, item.relationType,
+            wbParticipantText(item.participants), wbListText(item.entityRefs), wbListText(item.sources),
+            item.uncertain ? '存疑' : '',
+          ])) continue
+          entries.push({ kind: factKind(category), type: 'wb-fact', ...entry })
+        }
+        for (const row of events) {
+          if (!matches([
+            row.data?.title, row.data?.text, row.data?.occurredAt, row.data?.placeId ? entityName(row.data.placeId) : '',
+            participantText(row.data?.participants), row.data?.result, row.data?.note,
+          ])) continue
+          entries.push({ kind: 'event', type: 'manual-event', row })
+        }
+        for (const entry of wbActiveEvents) {
+          const item = entry.item || {}
+          if (!matches([
+            item.title, item.text, item.occurredAt, item.placeRef, wbParticipantText(item.participants),
+            item.result, item.note, wbListText(item.sources), item.uncertain ? '存疑' : '',
+          ])) continue
+          entries.push({ kind: 'event', type: 'wb-event', ...entry })
+        }
+        const ordered = [
+          ...entries.filter(entry => entry.kind === 'fact'),
+          ...entries.filter(entry => entry.kind === 'relation'),
+          ...entries.filter(entry => entry.kind === 'event'),
+        ]
+        const counts = {
+          all: ordered.length,
+          fact: ordered.filter(entry => entry.kind === 'fact').length,
+          relation: ordered.filter(entry => entry.kind === 'relation').length,
+          event: ordered.filter(entry => entry.kind === 'event').length,
+        }
+        const visible = factKindFilter === 'all' ? ordered : ordered.filter(entry => entry.kind === factKindFilter)
+        return { visible, counts }
+      }
 
       const historyEntries = Object.entries(records)
         .filter(([, record]) => record && typeof record === 'object')
@@ -3223,7 +3265,7 @@ window.__ModuleLoader__.load({
       }
 
       const tabs = [
-        ['entities', '实体'], ['facts', '事实与连接'], ['events', '事件'],
+        ['entities', '实体'], ['facts', '事实'],
         ['worldbookRules', '规则与机制'], ['worldbookSettings', '条件与分支'], ['history', '历史与回滚'],
         ['transfer', '导入与备份'], ['worldbook', '世界书'], ['logs', '日志'], ['debug', '召回调试'],
       ]
@@ -3276,6 +3318,7 @@ window.__ModuleLoader__.load({
       const jumpToFact = title => {
         if (!title) return
         setFactFilter(String(title))
+        setFactKindFilter('all')
         setTab('facts')
       }
       const renderWbEntity = ({ item, baseline }) => {
@@ -3541,6 +3584,29 @@ window.__ModuleLoader__.load({
         const job = wbAgentJob
         const draft = wbAgentDraft
         const jobRunning = job?.status === 'running'
+        const progress = job?.progress || {}
+        const percent = Math.max(0, Math.min(100, Math.round(Number(progress.percent) || 0)))
+        const stageOrder = ['check', 'repair', 'verify', 'done']
+        const stage = stageOrder.includes(progress.stage)
+          ? progress.stage
+          : stageOrder.includes(progress.phase) ? progress.phase : 'check'
+        const stageIndex = stage === 'done' ? 2 : Math.max(0, stageOrder.indexOf(stage))
+        const stageLabel = { check: '检查', repair: '修复', verify: '复核', done: '完成' }[stage] || '运行中'
+        const checkPhaseLabels = { preparing: '准备数据', candidate: '候选检查', directory: '目录扫描', verify: '聚类核验', scan: '语义扫描', done: '检查完成' }
+        const elapsed = formatElapsedText(job?.startedAt, jobRunning ? '' : job?.finishedAt)
+        const progressDetail = (() => {
+          if (stage === 'check') {
+            const checkPhase = progress.checkPhase || progress.phase || 'preparing'
+            return `检查阶段：${checkPhaseLabels[checkPhase] || checkPhase}${progress.total ? ` · ${progress.done ?? 0}/${progress.total}` : ''}`
+          }
+          if (stage === 'repair') {
+            return `问题批次 ${progress.batch ?? 0}/${progress.batchesEstimated ?? '?'} · 已处理 ${progress.issuesProcessed ?? 0}/${progress.issuesTotal ?? '?'} 条 · 待处理约 ${progress.issuesRemaining ?? '?'} 条 · 动作 ${progress.actions ?? 0}（失败 ${progress.failedActions ?? 0}）${progress.lastBatchFailed ? ' · 上一批失败，继续处理剩余问题' : ''}`
+          }
+          if (stage === 'verify') {
+            return `复核草稿 · 已处理 ${progress.issuesProcessed ?? 0}/${progress.issuesTotal ?? '?'} 条 · 动作 ${progress.actions ?? 0}（失败 ${progress.failedActions ?? 0}）`
+          }
+          return ''
+        })()
         const qualityBaseline = wbQuality ? wbBaselines.find(baseline => baseline.id === wbQuality.id) : null
         const qualityStale = Boolean(qualityBaseline && qualityBaseline.activeRev !== wbQuality.rev)
         if (!draft && !jobRunning && job?.status !== 'failed') {
@@ -3559,11 +3625,18 @@ window.__ModuleLoader__.load({
           h('div', { className: 'sbs-card-title' }, '检查并修复 Agent'),
           jobRunning
             ? h(React.Fragment, null,
-              h('div', { className: 'sbs-muted' }, `${job.name || ''} v${job.rev ?? '—'} · ${Math.max(0, Math.min(100, Math.round(Number(job.progress?.percent) || 0)))}% · ${job.progress?.message || '运行中…'}`),
+              h('div', { className: 'sbs-muted' }, `${job.name || ''} v${job.rev ?? '—'} · 第 ${stage === 'done' ? 3 : stageIndex + 1}/3 步 ${stageLabel} · ${percent}%${elapsed ? ` · 已用时 ${elapsed}` : ''}`),
+              h('div', { className: 'sbs-progress-steps' },
+                ['检查', '修复', '复核'].map((label, index) => h('span', {
+                  key: label,
+                  className: `sbs-progress-step${stage === ['check', 'repair', 'verify'][index] ? ' sbs-progress-step-active' : (stage === 'done' || index < stageIndex ? ' sbs-progress-step-done' : '')}`,
+                }, `${index + 1}. ${label}${stage === ['check', 'repair', 'verify'][index] ? '（当前）' : ''}`))),
+              h('div', { className: 'sbs-muted' }, progress.message || '运行中…'),
+              progressDetail ? h('div', { className: 'sbs-muted sbs-progress-detail' }, progressDetail) : null,
               h('div', {
                 className: 'sbs-progress', role: 'progressbar', 'aria-label': '检查并修复 Agent 进度',
-                'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': Math.max(0, Math.min(100, Math.round(Number(job.progress?.percent) || 0))),
-              }, h('div', { className: 'sbs-progress-fill', style: { width: `${Math.max(0, Math.min(100, Math.round(Number(job.progress?.percent) || 0)))}%` } })),
+                'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': percent,
+              }, h('div', { className: 'sbs-progress-fill', style: { width: `${percent}%` } })),
               h('div', { className: 'sbs-muted' }, '只生成草稿与逐条结论，运行中不会修改基线。'),
               h('div', { className: 'sbs-actions' },
                 h('button', { type: 'button', className: 'sbs-btn', onClick: cancelWorldbookAgent }, '取消运行')))
@@ -3789,7 +3862,7 @@ window.__ModuleLoader__.load({
                   inline || h(React.Fragment, null,
                     h('div', null, `${item.title} · ${item.id}`),
                     h('div', { className: 'sbs-text' }, item.text || ''),
-                    h('div', { className: 'sbs-muted' }, `原类别：${item.currentCategory === 'base' ? '世界基础设定' : '世界事实／设定'} · 关联：${Array.isArray(item.entityRefs) && item.entityRefs.length ? item.entityRefs.join('、') : '—'} · 来源：${Array.isArray(item.sources) && item.sources.length ? item.sources.join('、') : '—'}`),
+                    h('div', { className: 'sbs-muted' }, `原类别：世界事实 · 关联：${Array.isArray(item.entityRefs) && item.entityRefs.length ? item.entityRefs.join('、') : '—'} · 来源：${Array.isArray(item.sources) && item.sources.length ? item.sources.join('、') : '—'}`),
                     h('div', { className: 'sbs-actions' },
                       h('button', {
                         type: 'button', className: 'sbs-btn', disabled: busy || wbQualityBusy || qualityStale,
@@ -3979,7 +4052,7 @@ window.__ModuleLoader__.load({
                           ...current,
                           changes: (current.changes || []).map((entry, index) => index === changeIndex ? { ...entry, category: event.target.value } : entry),
                         })),
-                      }, ['base', 'fact', 'profile', 'relation'].map(value => h('option', { key: value, value }, FACT_LABEL[value] || value))))
+                      }, ['fact', 'profile', 'relation'].map(value => h('option', { key: value, value }, FACT_LABEL[value] || value))))
                   }))
                 } else if (item.type === 'update_fact') {
                   editor = h('div', null, (item.changes || []).map((change, changeIndex) => {
@@ -4058,6 +4131,19 @@ window.__ModuleLoader__.load({
         : wbParsePhase === 'finalize'
           ? `解析已中断：正在整理解析结果（${wbParsePercent}%）`
           : `解析已中断：批次已完成 ${wbParseState?.batchesDone || 0}/${wbParseState?.batchesTotal || 0} · 已处理 ${wbParseState?.entriesDone || 0}/${wbParseState?.entriesTotal || 0} 条（${wbParsePercent}%）`
+      const wbParseStageIndex = wbParsePhase === 'reconcile'
+        ? 1
+        : (wbParsePhase === 'finalize' || wbParsePhase === 'succeeded' || wbParseState?.status === 'succeeded' ? 2 : 0)
+      const wbParseElapsed = wbParsing || wbParseState?.status === 'succeeded'
+        ? formatElapsedText(wbParseState?.startedAt, wbParseState?.finishedAt)
+        : ''
+      const wbParseBatchPercent = (() => {
+        const total = Number(wbParseState?.batchesTotal) || 0
+        const done = Number(wbParseState?.batchesDone) || 0
+        return total > 0 ? Math.min(100, Math.round(done / total * 100)) : 0
+      })()
+      const wbParseReconcilePercent = wbReconcileTotal > 0 ? Math.min(100, Math.round(wbReconcileDone / wbReconcileTotal * 100)) : 0
+      const wbParseStageLabel = ['批次解析', '跨批核对', '整理结果'][wbParseStageIndex]
       const wbDraftEntries = Array.isArray(wbDraft?.book?.entries) ? wbDraft.book.entries : []
       const wbEntryPageCount = Math.max(1, Math.ceil(wbDraftEntries.length / SBS_LIST_PAGE_SIZE))
       const wbEntryPageSafe = Math.min(Math.max(1, wbEntryPage), wbEntryPageCount)
@@ -4103,20 +4189,48 @@ window.__ModuleLoader__.load({
             tab === 'facts' ? h('div', { className: 'sbs-panel' },
               renderWorldbookPendingBar(),
               h('div', { className: 'sbs-toolbar' },
-                h('button', { type: 'button', className: 'sbs-btn sbs-btn-primary', disabled: busy, onClick: () => setFactDraft({ ...EMPTY_FACT }) }, '新增事实／连接'),
-                wbActive.length ? h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => openNewActiveBaselineRecord('fact') }, '新增世界书事实') : null),
-              factFilter ? h('div', { className: 'sbs-toolbar' },
-                h('span', { className: 'sbs-muted' }, `筛选：${factFilter}`),
-                h('button', { type: 'button', className: 'sbs-btn', onClick: () => setFactFilter('') }, '清除筛选')) : null,
-              factDraft && !factDraft.id ? h(FactForm, { draft: factDraft, setDraft: setFactDraft, entities: activeEntities, onSubmit: saveFact, onCancel: () => setFactDraft(null), busy }) : null,
-              factSection('base'), factSection('fact'), factSection('relation')) : null,
-            tab === 'events' ? h('div', { className: 'sbs-panel' },
-              renderWorldbookPendingBar(),
-              h('div', { className: 'sbs-toolbar' },
-                h('button', { type: 'button', className: 'sbs-btn sbs-btn-primary', disabled: busy, onClick: () => setEventDraft({ ...EMPTY_EVENT }) }, '新增事件'),
+                h('button', { type: 'button', className: 'sbs-btn sbs-btn-primary', disabled: busy, onClick: () => setFactDraft({ ...EMPTY_FACT }) }, '新增事实'),
+                h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => setFactDraft({ ...EMPTY_FACT, category: 'relation' }) }, '新增关系'),
+                h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => setEventDraft({ ...EMPTY_EVENT }) }, '新增事件'),
+                wbActive.length ? h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => openNewActiveBaselineRecord('fact') }, '新增世界书事实') : null,
+                wbActive.length ? h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => openNewActiveBaselineRecord('fact', { category: 'relation' }) }, '新增世界书关系') : null,
                 wbActive.length ? h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => openNewActiveBaselineRecord('event') }, '新增世界书事件') : null),
-              eventDraft && !eventDraft.id ? h(EventForm, { draft: eventDraft, setDraft: setEventDraft, entities: activeEntities, places, onSubmit: saveEvent, onCancel: () => setEventDraft(null), busy }) : null,
-              eventList) : null,
+              h('div', { className: 'sbs-toolbar' },
+                h('input', {
+                  className: 'sbs-input',
+                  type: 'search',
+                  placeholder: '搜索事实、关系、事件（标题、正文、参与者）',
+                  value: factFilter,
+                  onChange: event => setFactFilter(event.target.value),
+                }),
+                factFilter ? h('button', { type: 'button', className: 'sbs-btn', onClick: () => setFactFilter('') }, '清除搜索') : null),
+              (() => {
+                const { visible, counts } = buildFactList()
+                return h(React.Fragment, null,
+                  h('div', { className: 'sbs-toolbar' },
+                    FACT_KIND_FILTERS.map(([value, label]) => h('button', {
+                      key: value,
+                      type: 'button',
+                      className: `sbs-btn${factKindFilter === value ? ' sbs-btn-primary' : ''}`,
+                      onClick: () => setFactKindFilter(value),
+                    }, `${label}（${counts[value] ?? 0}）`))),
+                  factDraft && !factDraft.id ? h(FactForm, { draft: factDraft, setDraft: setFactDraft, entities: activeEntities, onSubmit: saveFact, onCancel: () => setFactDraft(null), busy }) : null,
+                  eventDraft && !eventDraft.id ? h(EventForm, { draft: eventDraft, setDraft: setEventDraft, entities: activeEntities, places, onSubmit: saveEvent, onCancel: () => setEventDraft(null), busy }) : null,
+                  visible.length
+                    ? h(PagedList, {
+                      items: visible,
+                      renderItem: entry => entry.type === 'manual-fact'
+                        ? renderFact(entry.row)
+                        : entry.type === 'wb-fact'
+                          ? renderWbFact({ item: entry.item, baseline: entry.baseline })
+                          : entry.type === 'manual-event'
+                            ? renderEvent(entry.row)
+                            : renderWbEvent({ item: entry.item, baseline: entry.baseline }),
+                      resetKey: `${gameId}:${wbActiveKey}:${factKindFilter}:${factFilter}`,
+                      emptyText: '没有匹配的事实、关系或事件。',
+                    })
+                    : h('div', { className: 'sbs-empty' }, factFilter ? '没有匹配的事实、关系或事件。' : '还没有事实、关系或事件。'))
+              })()) : null,
             tab === 'worldbookRules' ? h('div', { className: 'sbs-panel' },
               renderWorldbookPendingBar(),
               wbActive.length ? h('div', { className: 'sbs-toolbar' },
@@ -4267,6 +4381,13 @@ window.__ModuleLoader__.load({
                       : wbPaused
                         ? wbParsePausedText
                         : `解析完成：${wbParseState.batchesDone}/${wbParseState.batchesTotal} 批 · ${wbParseState.entriesDone}/${wbParseState.entriesTotal} 条`),
+                    h('div', { className: 'sbs-progress-steps' },
+                      ['批次解析', '跨批核对', '整理结果'].map((label, index) => h('span', {
+                        key: label,
+                        className: `sbs-progress-step${index === wbParseStageIndex ? ' sbs-progress-step-active' : (index < wbParseStageIndex ? ' sbs-progress-step-done' : '')}`,
+                      }, `${index + 1}. ${label}${index === wbParseStageIndex ? '（当前）' : ''}`))),
+                    h('div', { className: 'sbs-muted sbs-progress-detail' },
+                      `当前阶段：${wbParseStageLabel} · 批次进度 ${wbParseState.batchesDone || 0}/${wbParseState.batchesTotal || 0}（${wbParseBatchPercent}%） · 条目进度 ${wbParseState.entriesDone || 0}/${wbParseState.entriesTotal || 0}${wbReconcileTotal ? ` · 跨批核对 ${wbReconcileDone || 0}/${wbReconcileTotal}（${wbParseReconcilePercent}%）` : ''}${wbParseState.concurrency ? ` · 同时 ${wbParseState.concurrency} 批` : ''}${wbParseElapsed ? ` · 已用时 ${wbParseElapsed}` : ''}`),
                     h('div', { className: 'sbs-progress', role: 'progressbar', 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': wbParsePercent },
                       h('div', { className: 'sbs-progress-fill', style: { width: `${wbParsePercent}%` } })))
                   : null,

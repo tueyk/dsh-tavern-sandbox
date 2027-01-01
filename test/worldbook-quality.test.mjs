@@ -46,6 +46,23 @@ test('质量检查：找出漏解析条目、待归入人物档案的信息、�
   assert.equal(quality.duplicateGroups.presets.length, 0)
 })
 
+test('事实分类合并：旧 base 与 fact 同名同内容归入同一重复组', () => {
+  const legacy = {
+    entities: [],
+    facts: [
+      { id: 'f1', category: 'base', title: '同一设定', text: '同一内容', entityRefs: [], participants: [], sources: ['entry:1'], uncertain: false },
+      { id: 'f2', category: 'fact', title: '同一设定', text: '同一内容', entityRefs: [], participants: [], sources: ['entry:1'], uncertain: false },
+    ],
+    events: [],
+    roleViews: [],
+    latentSettings: [],
+    presetNodes: [],
+  }
+  const quality = analyzeWorldbookQuality({ entries, parsed: legacy, rules: [], report: {} })
+  assert.equal(quality.duplicateGroups.facts.length, 1)
+  assert.deepEqual(quality.duplicateGroups.facts[0].items.map(item => item.id), ['f1', 'f2'])
+})
+
 test('人物档案重分类移动人物直接属性，人物经历仍保留为事实', () => {
   const result = reclassifyCharacterProfileFacts(parsed)
   assert.deepEqual(result.changed.map(item => item.id), ['fact_1', 'fact_2', 'fact_3'])

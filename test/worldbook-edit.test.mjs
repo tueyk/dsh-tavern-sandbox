@@ -7,6 +7,7 @@ import {
   compactWorldbooks,
   createEmptyWorldbooks,
   normalizeBookEntries,
+  normalizeFactCategory,
   normalizeWorldbooks,
   sourceKeyOf,
 } from '../lib/worldbook.mjs'
@@ -187,6 +188,36 @@ test('世界书存储保留问题处置元数据与规则备注，紧凑和恢�
   assert.equal(version.reviews['program:profile:fact_1'].note, '不是人物档案')
   assert.equal(version.rules[0].note, '人工备注')
   assert.equal(version.rules[0].manual, true)
+})
+
+test('事实分类合并：base 兼容为 fact，新版本迁移而旧版本保持原样', () => {
+  assert.equal(normalizeFactCategory('base'), 'fact')
+  assert.equal(normalizeFactCategory('世界基础设定'), 'fact')
+  const source = { kind: 'standalone', path: 'books/test.json' }
+  const book = {
+    name: '书', source, revision: 'r1', globalEnabled: false,
+    entries: normalizeBookEntries([{
+      uid: 'entry:0', ref: 'entry:0', title: '条目', comment: '条目', enabled: true,
+      content: '正文', primaryKeys: [], secondaryKeys: [], order: 100,
+      position: 'before_char', depth: 4, role: 'system', source, revision: 'r1',
+    }]),
+  }
+  const firstParsed = baseParsed()
+  const worldbooks = createEmptyWorldbooks()
+  const first = addWorldbookVersion(worldbooks, {
+    source, name: '书', book, parsed: firstParsed, report: buildReportFromParsed(firstParsed, []), rules: baseRules(), at: '2027-01-01T00:00:00.000Z',
+  })
+  // 模拟旧版本中已经保存的 base 分类。
+  first.version.parsed.facts[0].category = 'base'
+  const nextParsed = baseParsed()
+  nextParsed.facts[0].category = 'base'
+  const second = addWorldbookVersion(worldbooks, {
+    source, name: '书', book, parsed: nextParsed, report: buildReportFromParsed(nextParsed, []), rules: baseRules(), at: '2027-01-01T00:01:00.000Z',
+  })
+  assert.equal(second.version.rev, 2)
+  assert.equal(first.version.parsed.facts[0].category, 'base')
+  assert.equal(second.version.parsed.facts[0].category, 'fact')
+  assert.equal(nextParsed.facts[0].category, 'base')
 })
 
 test('检查并修复 Agent：按来源聚合批次并带来源原文、目标记录与引用实体', () => {

@@ -133,10 +133,10 @@ test('字段校验：实体类型、事实类别与关系参与、各类归属',
   assert.throws(() => addRecord(state, 'event', { title: 'x', text: 'y', placeId: 'ent_ailin' }, AT), error => error.code === 'INVALID_ARGUMENT')
 })
 
-test('世界基础设定放在事实中，可不关联实体；整局与按轮的数据结构', () => {
+test('世界事实统一写入 fact，可不关联实体；旧 base 作为兼容别名', () => {
   const state = createEmptyStore()
   const added = addRecord(state, 'fact', { category: 'base', title: '魔力来源', text: '来自古神遗骸' }, AT)
-  assert.equal(added.store.manual.records[added.id].versions[0].data.category, 'base')
+  assert.equal(added.store.manual.records[added.id].versions[0].data.category, 'fact')
   assert.equal(added.store.manual.records[added.id].versions[0].data.entityRefs.length, 0)
   assert.equal(normalizeStore(null).schema, 'dsh-tavern-sandbox/game@4')
   assert.equal(normalizeStore(null).epoch, 1)
