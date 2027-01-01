@@ -592,7 +592,7 @@ window.__ModuleLoader__.load({
         }))
       }
       return h('form', { className: 'sbs-form', onSubmit: event => { event.preventDefault(); onSubmit() } },
-        h('div', { className: 'sbs-card-title' }, `${draft.id ? '编辑' : '新增'}${category === 'relation' ? '关系' : '世界事实'}`),
+        h('div', { className: 'sbs-card-title' }, `${draft.id ? '编辑' : '新增'}${category === 'relation' ? '关系' : '事实'}`),
         h(Field, { label: '类别' }, h('select', { className: 'sbs-select', value: category, onChange: event => set('category', event.target.value) },
           FACT_CATEGORIES.map(([value, label]) => h('option', { key: value, value }, label)))),
         h(Field, { label: '标题' }, h('input', { className: 'sbs-input', value: draft.title, required: true, onChange: event => set('title', event.target.value) })),
@@ -785,7 +785,7 @@ window.__ModuleLoader__.load({
           h('button', { type: 'button', className: 'sbs-btn', onClick: () => onChange([...rows, { entityRef: '', role: '' }]) }, '添加参与实体')))
     }
 
-    function BaselineRecordForm({ kind, draft, setDraft, onSubmit, onCancel, busy, entities, entries, parsed, isNew }) {
+    function BaselineRecordForm({ kind, draft, setDraft, onSubmit, onCancel, busy, entities, entries, parsed, isNew, lockOwner = false }) {
       const set = (key, value) => setDraft(prev => ({ ...prev, [key]: value }))
       const sourcePicker = h(BaselineSourcePicker, { value: draft.sources || [], onChange: value => set('sources', value), entries })
       const uncertainBox = h('label', { className: 'sbs-muted' },
@@ -854,7 +854,7 @@ window.__ModuleLoader__.load({
         ]
         const targetList = targetLists.find(item => item[0] === draft.targetKind)
         body = [
-          h(Field, { key: 'ownerRef', label: '所有者' }, h('select', { className: 'sbs-select', value: draft.ownerRef, onChange: event => set('ownerRef', event.target.value) },
+          h(Field, { key: 'ownerRef', label: '所有者' }, h('select', { className: 'sbs-select', value: draft.ownerRef, disabled: lockOwner, onChange: event => set('ownerRef', event.target.value) },
             h('option', { value: '' }, '选择人物'),
             people.map(entity => h('option', { key: entity.key, value: entity.key }, entity.name || entity.key)))),
           h(Field, { key: 'about', label: '命题' }, h('input', { className: 'sbs-input', value: draft.about, required: true, onChange: event => set('about', event.target.value) })),
@@ -914,10 +914,13 @@ window.__ModuleLoader__.load({
           sourcePicker,
         ]
       }
+      const kindTitle = kind === 'fact'
+        ? (draft.category === 'profile' ? '人物档案' : draft.category === 'relation' ? '关系' : '事实')
+        : (WB_EDIT_LABEL[kind] || kind)
       return h('form', { className: 'sbs-form', onSubmit: event => { event.preventDefault(); onSubmit() } },
-        h('div', { className: 'sbs-card-title' }, `${isNew ? '新增' : '编辑'}${WB_EDIT_LABEL[kind] || kind}`),
+        h('div', { className: 'sbs-card-title' }, `${isNew ? '新增' : '编辑'}${kindTitle}`),
         body,
-        h(FormActions, { busy, onCancel, label: isNew ? '加入新增' : '加入修改' }))
+        h(FormActions, { busy, onCancel }))
     }
 
     function Panel({ ui, gameId }) {
@@ -932,6 +935,7 @@ window.__ModuleLoader__.load({
       const [tab, setTab] = React.useState('entities')
       const [factFilter, setFactFilter] = React.useState('')
       const [factKindFilter, setFactKindFilter] = React.useState('all')
+      const [wbAddScope, setWbAddScope] = React.useState('worldbook')
       const [expandedId, setExpandedId] = React.useState(null)
       const [entityDraft, setEntityDraft] = React.useState(null)
       const [factDraft, setFactDraft] = React.useState(null)
@@ -1023,6 +1027,7 @@ window.__ModuleLoader__.load({
         setExpandedId(null)
         setFactFilter('')
         setFactKindFilter('all')
+        setWbAddScope('worldbook')
         setEntityDraft(null)
         setFactDraft(null)
         setEventDraft(null)
@@ -2107,7 +2112,7 @@ window.__ModuleLoader__.load({
         )
       }
 
-      const openNewBaselineRecordEditor = async (baseline, kind, prefill = {}) => {
+      const openNewBaselineRecordEditor = async (baseline, kind, prefill = {}, options = {}) => {
         if (!baseline?.id || busyRef.current) return
         busyRef.current = true
         setBusy(true)
@@ -2135,6 +2140,8 @@ window.__ModuleLoader__.load({
             kind,
             id: '',
             isNew: true,
+            origin: options.origin || '',
+            ownerKey: options.ownerKey || '',
             draft: { ...baselineDraftFromRecord(kind, {}), ...prefill },
           })
         } catch (failure) {
@@ -2171,12 +2178,42 @@ window.__ModuleLoader__.load({
         await openNewBaselineRecordEditor(baseline, kind, prefill)
       }
 
+      const effectiveAddScope = wbActive.length ? wbAddScope : 'manual'
+      const addScopeControl = wbActive.length
+        ? h('label', { className: 'sbs-muted' }, '新增到 ',
+          h('select', {
+            className: 'sbs-select',
+            value: effectiveAddScope,
+            disabled: busy,
+            onChange: event => setWbAddScope(event.target.value),
+          },
+          h('option', { value: 'worldbook' }, '世界书基线（生成新版本）'),
+          h('option', { value: 'manual' }, '本局记录（仅当前对局）')))
+        : null
+      const addFactOrEvent = kind => {
+        if (effectiveAddScope === 'worldbook') {
+          if (kind === 'event') openNewActiveBaselineRecord('event')
+          else openNewActiveBaselineRecord('fact', { category: kind })
+          return
+        }
+        if (kind === 'event') setEventDraft({ ...EMPTY_EVENT })
+        else setFactDraft({ ...EMPTY_FACT, ...(kind === 'relation' ? { category: 'relation' } : {}) })
+      }
+
       const isEditingWorldbookRecord = (kind, record, baseline) => {
         if (!wbEditDraft || wbEditDraft.isNew || !wbView || !baseline) return false
         const id = baselineRecordId(kind, record)
         return wbEditDraft.baselineId === baseline.id && wbEditDraft.rev === baseline.activeRev
           && wbEditDraft.kind === kind && wbEditDraft.id === id
       }
+
+      const isAddingWorldbookRecord = (kind, baseline, origin = '', ownerKey = '') => Boolean(
+        wbEditDraft?.isNew && wbView && baseline
+        && wbEditDraft.baselineId === baseline.id && wbEditDraft.rev === baseline.activeRev
+        && wbEditDraft.kind === kind
+        && (!origin || wbEditDraft.origin === origin)
+        && (!ownerKey || wbEditDraft.ownerKey === ownerKey)
+      )
 
       const renderBaselineDraftForm = () => {
         if (!wbEditDraft || !wbView) return null
@@ -2194,6 +2231,7 @@ window.__ModuleLoader__.load({
           entries,
           parsed,
           isNew: wbEditDraft.isNew,
+          lockOwner: wbEditDraft.origin === 'roleViewSection',
         })
       }
 
@@ -3370,6 +3408,8 @@ window.__ModuleLoader__.load({
             return name && String(entry.item?.title || '').includes(name)
           })
           : []
+        const profileAdding = isPerson && isAddingWorldbookRecord('fact', baseline, 'profileSection', item.key)
+        const viewAdding = isPerson && isAddingWorldbookRecord('roleView', baseline, 'roleViewSection', item.key)
         const inlineEditor = renderInlineWorldbookEditor('entity', item, baseline)
         if (inlineEditor) {
           return h('details', { className: 'sbs-entry', key: `${baseline.id}:${item.key}`, open: true },
@@ -3383,10 +3423,20 @@ window.__ModuleLoader__.load({
               h('button', { type: 'button', className: 'sbs-btn', onClick: () => openMemoryBaselineEditor(baseline, 'entity', item) }, '编辑')),
             h('div', { className: 'sbs-muted' }, `别名：${wbListText(item.aliases)}`),
             item.note ? h('div', { className: 'sbs-text' }, item.note) : null,
-            profileFacts.length
+            isPerson
               ? h('div', { className: 'sbs-section' },
-                h('div', { className: 'sbs-muted' }, `人物档案（${profileFacts.length}）`),
-                profileFacts.map((entry, index) => {
+                h('div', { className: 'sbs-section-head' },
+                  h('div', { className: 'sbs-section-title' }, `人物档案（${profileFacts.length}）`),
+                  h('button', {
+                    type: 'button', className: 'sbs-btn', disabled: busy,
+                    onClick: () => openNewBaselineRecordEditor(
+                      baseline, 'fact',
+                      { category: 'profile', entityRefs: [item.key] },
+                      { origin: 'profileSection', ownerKey: item.key },
+                    ),
+                  }, '新增档案')),
+                profileAdding ? h('div', { className: 'sbs-subitem' }, renderBaselineDraftForm()) : null,
+                profileFacts.length ? profileFacts.map((entry, index) => {
                   const inline = renderInlineWorldbookEditor('fact', entry.item, entry.baseline)
                   return h('div', { className: 'sbs-subitem', key: `profile-${entry.baseline.id}:${entry.item.id || index}` },
                     inline || h(React.Fragment, null,
@@ -3395,7 +3445,7 @@ window.__ModuleLoader__.load({
                       h('div', { className: 'sbs-muted' }, wbSourceText(entry.item, entry.baseline)),
                       h('div', { className: 'sbs-actions' },
                         h('button', { type: 'button', className: 'sbs-btn', onClick: () => openMemoryBaselineEditor(entry.baseline, 'fact', entry.item) }, '编辑档案事实'))))
-                }))
+                }) : h('div', { className: 'sbs-muted' }, '暂无人物档案'))
               : null,
             experienceFacts.length
               ? h('div', { className: 'sbs-section' },
@@ -3411,10 +3461,20 @@ window.__ModuleLoader__.load({
                         h('button', { type: 'button', className: 'sbs-btn', onClick: () => openMemoryBaselineEditor(entry.baseline, 'fact', entry.item) }, '编辑事实'))))
                 }))
               : null,
-            roleViews.length
+            isPerson
               ? h('div', { className: 'sbs-section' },
-                h('div', { className: 'sbs-muted' }, `角色视角（${roleViews.length}）`),
-                roleViews.map((entry, index) => {
+                h('div', { className: 'sbs-section-head' },
+                  h('div', { className: 'sbs-section-title' }, `角色视角（${roleViews.length}）`),
+                  h('button', {
+                    type: 'button', className: 'sbs-btn', disabled: busy,
+                    onClick: () => openNewBaselineRecordEditor(
+                      baseline, 'roleView',
+                      { ownerRef: item.key, awareness: '知道' },
+                      { origin: 'roleViewSection', ownerKey: item.key },
+                    ),
+                  }, '新增视角')),
+                viewAdding ? h('div', { className: 'sbs-subitem' }, renderBaselineDraftForm()) : null,
+                roleViews.length ? roleViews.map((entry, index) => {
                   const inline = renderInlineWorldbookEditor('roleView', entry.item, entry.baseline)
                   return h('div', { className: 'sbs-subitem', key: `${entry.baseline.id}:${entry.item.id || index}` },
                     inline || h(React.Fragment, null,
@@ -3422,7 +3482,7 @@ window.__ModuleLoader__.load({
                       h('div', { className: 'sbs-muted' }, wbSourceText(entry.item, entry.baseline)),
                       h('div', { className: 'sbs-actions' },
                         h('button', { type: 'button', className: 'sbs-btn', onClick: () => openMemoryBaselineEditor(entry.baseline, 'roleView', entry.item) }, '编辑角色视角'))))
-                }))
+                }) : h('div', { className: 'sbs-muted' }, '暂无角色视角'))
               : null,
             conditionCases.length
               ? h('div', { className: 'sbs-section' },
@@ -3550,8 +3610,11 @@ window.__ModuleLoader__.load({
           }))
       const renderWorldbookPendingBar = (options = {}) => {
         const isNewDraft = Boolean(wbEditDraft && wbEditDraft.isNew)
+        const inlineNewDraft = Boolean(isNewDraft && ['profileSection', 'roleViewSection'].includes(wbEditDraft.origin))
+        const showNewForm = isNewDraft && !inlineNewDraft
         const hasPending = wbEditOps.length > 0 || Boolean(wbEditPreview) || isNewDraft
         if (!hasPending) return null
+        if (isNewDraft && inlineNewDraft && !wbEditOps.length && !wbEditPreview) return null
         if (options.issueOnly && !wbEditOps.length && !wbEditPreview && !isNewDraft) return null
         if (!wbView || wbView.version?.rev !== wbView.activeRev) return null
         const parsed = wbView.version?.parsed || {}
@@ -3570,9 +3633,9 @@ window.__ModuleLoader__.load({
           className: 'sbs-details',
           open: true,
         },
-          h('summary', null, isNewDraft ? `新增${WB_EDIT_LABEL[wbEditDraft.kind] || '记录'}` : `待保存修改（${wbEditOps.length} 项）`),
+          h('summary', null, showNewForm ? `新增${WB_EDIT_LABEL[wbEditDraft.kind] || '记录'}` : `待保存修改（${wbEditOps.length} 项）`),
           h('div', { className: 'sbs-muted' }, `当前基线：${wbView.name} v${wbView.version?.rev}。可连续修改多条，预览后一次保存为新版本；原版本保留。`),
-          isNewDraft
+          showNewForm
             ? h(BaselineRecordForm, {
               kind: wbEditDraft.kind,
               draft: wbEditDraft.draft,
@@ -4246,20 +4309,22 @@ window.__ModuleLoader__.load({
             tab === 'entities' ? h('div', { className: 'sbs-panel' },
               renderWorldbookPendingBar(),
               h('div', { className: 'sbs-toolbar' },
-                h('button', { type: 'button', className: 'sbs-btn sbs-btn-primary', disabled: busy, onClick: () => setEntityDraft({ ...EMPTY_ENTITY }) }, '新增实体'),
-                wbActive.length ? h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => openNewActiveBaselineRecord('entity') }, '新增世界书实体') : null,
-                wbActive.length ? h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => openNewActiveBaselineRecord('roleView') }, '新增世界书角色视角') : null),
+                addScopeControl,
+                h('button', {
+                  type: 'button', className: 'sbs-btn', disabled: busy,
+                onClick: () => (effectiveAddScope === 'worldbook'
+                    ? openNewActiveBaselineRecord('entity')
+                    : setEntityDraft({ ...EMPTY_ENTITY })),
+                }, '新增实体')),
               entityDraft && !entityDraft.id ? h(EntityForm, { draft: entityDraft, setDraft: setEntityDraft, onSubmit: saveEntity, onCancel: () => setEntityDraft(null), busy }) : null,
               ...entitySections) : null,
             tab === 'facts' ? h('div', { className: 'sbs-panel' },
               renderWorldbookPendingBar(),
               h('div', { className: 'sbs-toolbar' },
-                h('button', { type: 'button', className: 'sbs-btn sbs-btn-primary', disabled: busy, onClick: () => setFactDraft({ ...EMPTY_FACT }) }, '新增事实'),
-                h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => setFactDraft({ ...EMPTY_FACT, category: 'relation' }) }, '新增关系'),
-                h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => setEventDraft({ ...EMPTY_EVENT }) }, '新增事件'),
-                wbActive.length ? h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => openNewActiveBaselineRecord('fact') }, '新增世界书事实') : null,
-                wbActive.length ? h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => openNewActiveBaselineRecord('fact', { category: 'relation' }) }, '新增世界书关系') : null,
-                wbActive.length ? h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => openNewActiveBaselineRecord('event') }, '新增世界书事件') : null),
+                addScopeControl,
+                h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => addFactOrEvent('fact') }, '新增事实'),
+                h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => addFactOrEvent('relation') }, '新增关系'),
+                h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => addFactOrEvent('event') }, '新增事件')),
               h('div', { className: 'sbs-toolbar' },
                 h('input', {
                   className: 'sbs-input',
@@ -4299,12 +4364,14 @@ window.__ModuleLoader__.load({
             tab === 'worldbookRules' ? h('div', { className: 'sbs-panel' },
               renderWorldbookPendingBar(),
               wbActive.length ? h('div', { className: 'sbs-toolbar' },
-                h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => openNewActiveBaselineRecord('rule') }, '新增世界书规则')) : null,
+                h('span', { className: 'sbs-muted' }, '新增到：世界书基线（生成新版本）'),
+                h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => openNewActiveBaselineRecord('rule') }, '新增规则')) : null,
               h('div', { className: 'sbs-muted' }, '世界书中的规则与机制；可编辑后生成新版本，也可注入下一轮。'),
               renderWorldbookSection('规则与机制', wbActiveRules, renderWbRule, '世界书里没有规则与机制。')) : null,
             tab === 'worldbookSettings' ? h('div', { className: 'sbs-panel' },
               renderWorldbookPendingBar(),
               wbActive.length ? h('div', { className: 'sbs-toolbar' },
+                h('span', { className: 'sbs-muted' }, '新增到：世界书基线（生成新版本）'),
                 h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => openNewActiveBaselineRecord('latentSetting') }, '新增条件设定'),
                 h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => openNewActiveBaselineRecord('presetNode') }, '新增预设节点')) : null,
               h('div', { className: 'sbs-muted' }, '世界书中的条件变体组、条件设定与预设节点；可编辑后生成新版本，相关角色视角显示在人物下。'),

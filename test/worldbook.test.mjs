@@ -3178,6 +3178,38 @@ test('服务：通用记录编辑支持多修改草稿、生成新版本，问�
   )
 })
 
+test('服务：世界书编辑支持在人物实体下新增人物档案与角色视角', async () => {
+  const setup = createWorldbookHost()
+  setup.pluginData.value = JSON.stringify(seededQualityPlugin())
+  const service = createMemoryService(setup.host, { getLlm: () => setup.llm })
+  const baselineId = sourceKeyOf(EXTRA_SOURCE)
+  const operations = [
+    {
+      op: 'add', kind: 'fact',
+      data: {
+        category: 'profile', title: '甲的新档案', text: '甲行事谨慎，重视承诺。',
+        entityRefs: ['person:甲'], sources: [],
+      },
+    },
+    {
+      op: 'add', kind: 'roleView',
+      data: {
+        ownerRef: 'person:甲', about: '甲知道旧城的位置', awareness: '知道',
+        targetKind: '', targetId: '', sources: [],
+      },
+    },
+  ]
+  const preview = await service.worldbookEditPreview({ gameId: 'game-a', id: baselineId, rev: 1, operations })
+  assert.equal(preview.changed.length, 2)
+  const applied = await service.worldbookEditApply({ gameId: 'game-a', id: baselineId, rev: 1, operations })
+  const read = await service.worldbookRead({ gameId: 'game-a', id: baselineId, rev: applied.rev })
+  const profile = read.version.parsed.facts.find(item => item.title === '甲的新档案')
+  assert.equal(profile?.category, 'profile')
+  assert.deepEqual(profile?.entityRefs, ['person:甲'])
+  const view = read.version.parsed.roleViews.find(item => item.about === '甲知道旧城的位置')
+  assert.equal(view?.ownerRef, 'person:甲')
+})
+
 function agentPromptPayload(request) {
   const user = String(request?.messages?.[0]?.content?.[0]?.text || '')
   const start = user.indexOf('{')
