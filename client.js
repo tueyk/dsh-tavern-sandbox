@@ -3737,7 +3737,6 @@ window.__ModuleLoader__.load({
                   : h('div', { className: 'sbs-empty' }, backupsLoading ? '读取中…' : '暂无自动备份。')),
               h('div', { className: 'sbs-muted' }, '导入、导出、恢复与备份的结果会记录在“日志”页。')) : null,
             tab === 'worldbook' ? h('div', { className: 'sbs-panel' },
-              renderWorldbookEditPanel({ issueOnly: true }),
               h('div', { className: 'sbs-muted' }, '这里可读取当前对局人物卡的世界书，也可从目录导入其他世界书；解析预览并确认后才会保存。世界书基线按来源跨对局共享，导入或修复会生成新版本，切换版本会影响所有使用该来源的对局。'),
               h('div', { className: 'sbs-card' },
                 h('div', { className: 'sbs-card-title' }, '解析设置'),
@@ -3980,6 +3979,7 @@ window.__ModuleLoader__.load({
                       ))
                     })))
                   : h('div', { className: 'sbs-empty' }, wbBaselinesLoading ? '读取中…' : '还没有导入过世界书。')),
+              renderWorldbookEditPanel({ issueOnly: true }),
               renderWorldbookQuality(),
               null
           ) : null,
