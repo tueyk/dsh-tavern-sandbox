@@ -55,7 +55,7 @@ test('浏览器入口加载并注册沙盒记忆面板，带兼容模式提示�
   for (const route of ['export-memory', 'import-memory', 'list-backups', 'restore-backup', 'read-logs', 'report-error']) {
     assert.match(source, new RegExp(route))
   }
-  for (const label of ['世界书', '读取并解析', '解析导入', '确认导入', '世界书基线', '已导入的世界书基线版本', '原条目', '解析预览', '回退到此基线版本', '当前基线版本', '这里管理人工记录的单条版本', '规则/机制', '规则与机制', '条件与分支', '条件变体组', '条件分支引用', '注入下一轮', '正在解析', '解析完成', '解析失败', '解析并发数', '第一页', '上一页', '下一页', '最后一页', '跳转', '质量检查', '基线版本质量检查', '检查统一在此', '程序检查', '模型检查', '模型检查中', '模型修复', '模型检查结果', '模型修复预览', '修复操作', '确认应用所选修复', '取消预览', '补解析缺失条目', '人物信息归入人物档案', '合并同名重复项', '人物档案（', '人物经历（指向事实', '查看事实', '清除搜索', '同名多类型', '共享别名', '同名跨类型实体', '合并此组', '额外导入其他世界书', '收起其他世界书']) {
+  for (const label of ['世界书', '读取并解析', '解析导入', '确认导入', '世界书基线', '已导入的世界书基线版本', '原条目', '解析预览', '回退到此基线版本', '当前基线版本', '这里管理人工记录的单条版本', '规则/机制', '规则与机制', '条件与分支', '条件变体组', '条件分支引用', '注入下一轮', '正在解析', '解析完成', '解析失败', '解析并发数', '第一页', '上一页', '下一页', '最后一页', '跳转', '质量检查', '基线版本质量检查', '检查统一在此', '程序检查', '模型检查', '模型检查中', '模型修复', '模型修复预览', '修复操作', '确认应用所选修复', '取消预览', '补解析缺失条目', '人物信息归入人物档案', '合并同名重复项', '人物档案（', '人物经历（指向事实', '查看事实', '清除搜索', '同名多类型', '共享别名', '同名跨类型实体', '合并此组', '额外导入其他世界书', '收起其他世界书']) {
     assert.match(source, new RegExp(label))
   }
   assert.match(source, /SBS_LIST_PAGE_SIZE = 30/)
@@ -74,7 +74,7 @@ test('浏览器入口加载并注册沙盒记忆面板，带兼容模式提示�
     'worldbook-cancel', 'worldbook-list', 'worldbook-read', 'worldbook-restore', 'worldbook-inject-rule',
     'worldbook-settings', 'worldbook-save-settings', 'worldbook-active', 'worldbook-draft-current',
     'worldbook-quality', 'worldbook-prepare-missing', 'worldbook-repair-reclassify', 'worldbook-repair-dedupe', 'worldbook-repair-merge-entities',
-    'worldbook-model-check-start', 'worldbook-model-check-status', 'worldbook-model-check-current', 'worldbook-model-repair-plan', 'worldbook-model-repair-apply',
+    'worldbook-model-check-start', 'worldbook-model-repair-plan', 'worldbook-model-repair-apply',
   ]) {
     assert.match(source, new RegExp(route))
   }
@@ -106,9 +106,7 @@ test('浏览器入口加载并注册沙盒记忆面板，带兼容模式提示�
   assert.match(source, /正在应用所选修复…/)
   assert.match(source, /未勾选的项目会保留/)
   assert.match(source, /正在程序检查…/)
-  assert.match(source, /checkWorldbookQuality\(\{ id: next\.result\.id, rev: next\.result\.rev \}\)/)
   assert.match(source, /当前使用的基线版本已是/)
-  assert.match(source, /未载入旧版本结果/)
   assert.match(source, /未载入旧版本预览/)
   assert.match(source, /当前基线版本已变化，请先重新检查当前版本/)
   assert.match(source, /const qualityStale =/)
@@ -123,7 +121,6 @@ test('浏览器入口加载并注册沙盒记忆面板，带兼容模式提示�
   assert.match(source, /const \[wbExtraOpen, setWbExtraOpen\] = React\.useState\(false\)/)
   assert.match(source, /'aria-expanded': wbExtraOpen/)
   assert.match(source, /wbExtraOpen \? h\(React\.Fragment/)
-  assert.match(source, /worldbook-model-check-status/)
   assert.match(source, /worldbook-draft-current/)
   assert.match(source, /const current = await callLarge\(ui, 'worldbook-draft-current'/)
   assert.match(source, /已恢复《\$\{draft\.name \|\| '世界书'\}》的解析结果/)
@@ -137,11 +134,6 @@ test('浏览器入口加载并注册沙盒记忆面板，带兼容模式提示�
   assert.match(source, /'worldbook-save-settings', \{ gameId, inputBudgetK: next \}/)
   assert.match(source, /单次请求输入上限（K token，估算）/)
   assert.match(source, /wbInputBudgetSaving \? '保存中…' : '保存'/)
-  assert.match(source, /const current = await call\(ui, 'worldbook-model-check-current'/)
-  assert.match(source, /const job = current\?\.job/)
-  assert.match(source, /const result = current\?\.result/)
-  assert.match(source, /已载入上次模型检查结果/)
-  assert.match(source, /checkWorldbookQuality\(\{ id: result\.id, rev: result\.rev \}\)/)
   assert.match(source, /确认应用所选修复/)
 })
 
@@ -281,4 +273,19 @@ test('进度条：解析与 Agent 进度显示阶段、计数和已用时', () =
   assert.match(source, /问题批次 /)
   assert.match(source, /batchesEstimated/)
   assert.match(source, /已处理 \$\{progress\.issuesProcessed/)
+})
+
+test('进度恢复与竞态保护：对局校验、动作序号、解析结果重试和新旧任务失效提示', () => {
+  const { source } = loadClient()
+  assert.match(source, /const gameGuard = \(\) => \{/)
+  assert.match(source, /wbActionSeqRef\.current \+= 1/)
+  assert.match(source, /if \(!stillCurrent\(\)\) return/)
+  assert.match(source, /formatDurationMs/)
+  assert.match(source, /wbParseState\?\.elapsedMs/)
+  assert.match(source, /解析已完成，但读取结果失败/)
+  assert.match(source, /取消世界书导入失败/)
+  assert.match(source, /检查并修复任务已失效/)
+  assert.match(source, /worldbook-agent-current/)
+  assert.doesNotMatch(source, /worldbook-model-check-current/)
+  assert.doesNotMatch(source, /worldbook-model-check-status/)
 })

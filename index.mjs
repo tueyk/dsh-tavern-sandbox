@@ -80,6 +80,12 @@ export function apply(ctx) {
   // “cannot get property 'llm' without inject”）；llm 只能经上面的动态 inject 回调取得。
   const getLlm = () => runtimeLlm
   const service = createMemoryService(tavern, { getLlm })
+  const dispose = () => {
+    try { service.dispose() } catch (error) { warn('清理插件运行状态失败:', error?.message || error) }
+  }
+  if (typeof ctx?.on === 'function') {
+    try { ctx.on('dispose', dispose) } catch (error) { warn('注册插件清理失败:', error?.message || error) }
+  }
 
   if (typeof ctx?.on === 'function') {
     try {
@@ -222,4 +228,5 @@ export function apply(ctx) {
       }
     }
   }
+  return dispose
 }

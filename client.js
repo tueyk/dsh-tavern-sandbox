@@ -385,16 +385,21 @@ window.__ModuleLoader__.load({
       const pad = number => String(number).padStart(2, '0')
       return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
     }
+    const formatDurationMs = value => {
+      const ms = Math.max(0, Number(value) || 0)
+      if (ms > 0 && ms < 1000) return '不到 1 秒'
+      const seconds = Math.floor(ms / 1000)
+      if (seconds < 60) return `${seconds} 秒`
+      const minutes = Math.floor(seconds / 60)
+      if (minutes < 60) return `${minutes} 分 ${seconds % 60} 秒`
+      return `${Math.floor(minutes / 60)} 时 ${minutes % 60} 分`
+    }
     const formatElapsedText = (startedAt, finishedAt = '') => {
       const start = Date.parse(startedAt || '')
       if (!Number.isFinite(start)) return ''
       const end = finishedAt ? Date.parse(finishedAt) : Date.now()
       if (!Number.isFinite(end)) return ''
-      const seconds = Math.max(0, Math.floor((end - start) / 1000))
-      if (seconds < 60) return `${seconds} 秒`
-      const minutes = Math.floor(seconds / 60)
-      if (minutes < 60) return `${minutes} 分 ${seconds % 60} 秒`
-      return `${Math.floor(minutes / 60)} 时 ${minutes % 60} 分`
+      return formatDurationMs(Math.max(0, end - start))
     }
     const formatRecallAuditForDisplay = item => {
       if (!item || typeof item !== 'object' || Array.isArray(item)) return item
@@ -993,6 +998,18 @@ window.__ModuleLoader__.load({
       const [wbIssueNotes, setWbIssueNotes] = React.useState({})
       const busyRef = React.useRef(false)
       const committedDraftRef = React.useRef(null)
+      const gameIdRef = React.useRef(gameId)
+      const gameEpochRef = React.useRef(0)
+      const wbActionSeqRef = React.useRef(0)
+      if (gameIdRef.current !== gameId) {
+        gameIdRef.current = gameId
+        gameEpochRef.current += 1
+      }
+      const gameGuard = () => {
+        const id = gameId
+        const epoch = gameEpochRef.current
+        return () => gameIdRef.current === id && gameEpochRef.current === epoch
+      }
 
       React.useEffect(() => {
         let alive = true
@@ -1043,6 +1060,7 @@ window.__ModuleLoader__.load({
         setWbCatalog(null)
         setWbExtraOpen(false)
         setWbBaselines([])
+        setWbBaselinesLoading(false)
         setWbDraft(null)
         setWbPreview(null)
         setWbEditing(null)
@@ -1052,7 +1070,9 @@ window.__ModuleLoader__.load({
         setWbRoleLinkDrafts({})
         setWbParse(null)
         setWbActive([])
+        setWbActiveLoading(false)
         setWbQuality(null)
+        setWbQualityLoading(false)
         setWbModelCheck(null)
         setWbModelCheckJob(null)
         setWbModelCheckStarting(false)
@@ -1388,6 +1408,8 @@ window.__ModuleLoader__.load({
       const startWorldbookImport = async (book, direct) => {
         const parseRunning = wbParse?.status === 'running' && wbDraft && wbParse.draftId === wbDraft.draftId
         if (busyRef.current || parseRunning) return
+        const stillCurrent = gameGuard()
+        wbActionSeqRef.current += 1
         busyRef.current = true
         setBusy(true)
         setError('')
@@ -1395,7 +1417,9 @@ window.__ModuleLoader__.load({
         let prepared = null
         try {
           prepared = await callLarge(ui, 'worldbook-prepare', { gameId, source: book.source, direct: Boolean(direct) }, gameId)
+          if (!stillCurrent()) return
           const started = await requestWorldbookParse(prepared)
+          if (!stillCurrent()) return
           setWbDraft(prepared)
           setWbPreview(null)
           setWbEditing(null)
@@ -1403,6 +1427,7 @@ window.__ModuleLoader__.load({
           setWbParse(started)
           setNotice(`已读取《${prepared.name || book.name}》，正在解析…`)
         } catch (failure) {
+          if (!stillCurrent()) return
           const message = errorText(failure)
           if (prepared) {
             setWbDraft(prepared)
@@ -1426,26 +1451,30 @@ window.__ModuleLoader__.load({
 
       const checkWorldbookQuality = async target => {
         if (!target?.id || wbQualityLoading) return
+        const stillCurrent = gameGuard()
         setWbQualityLoading(true)
         setError('')
         try {
           const args = { gameId, id: target.id }
           if (target.rev !== undefined && target.rev !== null) args.rev = target.rev
           const next = await callLarge(ui, 'worldbook-quality', args, gameId)
+          if (!stillCurrent()) return
           setWbQuality(next)
           setWbRoleLinkDrafts({})
           setWbModelCheck(prev => prev && next && prev.id === next.id && prev.rev === next.rev ? prev : null)
           setWbModelRepairPlan(prev => prev && next && prev.id === next.id && prev.rev === next.rev ? prev : null)
         } catch (failure) {
-          setError(errorText(failure))
+          if (stillCurrent()) setError(errorText(failure))
         } finally {
-          setWbQualityLoading(false)
+          if (stillCurrent()) setWbQualityLoading(false)
         }
       }
 
       const startWorldbookMissingRepair = async (quality, refs = null) => {
         const parseRunning = wbParse?.status === 'running' && wbDraft && wbParse.draftId === wbDraft.draftId
         if (busyRef.current || parseRunning || !quality) return
+        const stillCurrent = gameGuard()
+        wbActionSeqRef.current += 1
         busyRef.current = true
         setBusy(true)
         setError('')
@@ -1455,7 +1484,9 @@ window.__ModuleLoader__.load({
           const args = { gameId, id: quality.id, rev: quality.rev }
           if (Array.isArray(refs) && refs.length) args.refs = refs
           prepared = await callLarge(ui, 'worldbook-prepare-missing', args, gameId)
+          if (!stillCurrent()) return
           const started = await requestWorldbookParse(prepared)
+          if (!stillCurrent()) return
           setWbDraft(prepared)
           setWbPreview(null)
           setWbEditing(null)
@@ -1463,6 +1494,7 @@ window.__ModuleLoader__.load({
           setWbParse(started)
           setNotice(`已读取《${prepared.name || quality.name}》缺失条目 ${prepared.book?.entries?.length ?? 0} 条，正在补解析…`)
         } catch (failure) {
+          if (!stillCurrent()) return
           const message = errorText(failure)
           if (prepared) {
             setWbDraft(prepared)
@@ -1597,6 +1629,8 @@ window.__ModuleLoader__.load({
 
       const startWorldbookModelCheck = async target => {
         if (!target?.id || wbModelCheckStarting || wbQualityLoading || wbModelRepairBusy || wbModelCheckJob?.status === 'running') return
+        const stillCurrent = gameGuard()
+        wbActionSeqRef.current += 1
         if (typeof window.confirm === 'function'
           && !window.confirm('模型检查会调用当前对局的后台模型并消耗额度；只生成检查报告，不修改世界书基线。继续？')) return
         setWbModelCheckStarting(true)
@@ -1609,6 +1643,7 @@ window.__ModuleLoader__.load({
           const started = await call(ui, 'worldbook-model-check-start', {
             gameId, id: target.id, rev: target.rev,
           })
+          if (!stillCurrent()) return
           if (!started?.taskId) throw clientError('worldbook-model-check', '模型检查启动失败')
           setWbModelCheckJob({
             taskId: started.taskId,
@@ -1619,10 +1654,11 @@ window.__ModuleLoader__.load({
           })
           setNotice('模型检查中…')
         } catch (failure) {
+          if (!stillCurrent()) return
           setWbModelCheckJob(null)
           setError(errorText(failure))
         } finally {
-          setWbModelCheckStarting(false)
+          if (stillCurrent()) setWbModelCheckStarting(false)
         }
       }
 
@@ -1717,20 +1753,24 @@ window.__ModuleLoader__.load({
 
       const loadWorldbookAgentDraft = async draftId => {
         if (!draftId) return
+        const stillCurrent = gameGuard()
         setWbAgentBusy(true)
         try {
           const draft = await callLarge(ui, 'worldbook-agent-draft', { gameId, draftId }, gameId)
+          if (!stillCurrent()) return
           setWbAgentDraft(draft)
         } catch (failure) {
-          setError(errorText(failure))
+          if (stillCurrent()) setError(errorText(failure))
         } finally {
-          setWbAgentBusy(false)
+          if (stillCurrent()) setWbAgentBusy(false)
         }
       }
 
       const startWorldbookAgent = async target => {
         if (!target?.id || wbAgentStarting || wbAgentJob?.status === 'running' || wbQualityLoading) return
         const rev = target.rev ?? wbQuality?.rev
+        const stillCurrent = gameGuard()
+        wbActionSeqRef.current += 1
         if (typeof window.confirm === 'function'
           && !window.confirm('检查并修复 Agent 会调用当前对局的后台模型并消耗额度；运行过程中只生成草稿与逐条结论，不会修改基线，确认后才生成新版本。继续？')) return
         setWbAgentStarting(true)
@@ -1738,6 +1778,7 @@ window.__ModuleLoader__.load({
         setNotice('')
         try {
           const started = await call(ui, 'worldbook-agent-start', { gameId, id: target.id, rev })
+          if (!stillCurrent()) return
           if (!started?.taskId) throw clientError('worldbook-agent', '检查并修复 Agent 启动失败')
           setWbAgentDraft(null)
           setWbAgentJob({
@@ -1751,26 +1792,30 @@ window.__ModuleLoader__.load({
           })
           setNotice('检查并修复 Agent 运行中…')
         } catch (failure) {
+          if (!stillCurrent()) return
           setWbAgentJob(null)
           setError(errorText(failure))
         } finally {
-          setWbAgentStarting(false)
+          if (stillCurrent()) setWbAgentStarting(false)
         }
       }
 
       const cancelWorldbookAgent = async () => {
         if (!wbAgentJob?.taskId || wbAgentJob.status !== 'running') return
+        const stillCurrent = gameGuard()
         try {
           await call(ui, 'worldbook-agent-cancel', { gameId, taskId: wbAgentJob.taskId })
+          if (!stillCurrent()) return
           setWbAgentJob(prev => prev && prev.taskId === wbAgentJob.taskId ? { ...prev, status: 'cancelled', error: '检查并修复已取消' } : prev)
           setNotice('检查并修复已取消')
         } catch (failure) {
-          setError(errorText(failure))
+          if (stillCurrent()) setError(errorText(failure))
         }
       }
 
       const applyWorldbookAgentDraft = async () => {
         if (!wbAgentDraft || wbAgentBusy || busyRef.current) return
+        const stillCurrent = gameGuard()
         if (typeof window.confirm === 'function'
           && !window.confirm('确认应用这份 Agent 草稿？有数据改动时会生成新的基线版本并保留原版本；没有数据改动时只保存问题处置与备注。')) return
         busyRef.current = true
@@ -1780,6 +1825,7 @@ window.__ModuleLoader__.load({
         setNotice('')
         try {
           const result = await callWrite(ui, 'worldbook-agent-apply', { gameId, draftId: wbAgentDraft.draftId })
+          if (!stillCurrent()) return
           setWbAgentDraft(null)
           setWbAgentJob(null)
           setNotice(result.versionCreated
@@ -1792,33 +1838,36 @@ window.__ModuleLoader__.load({
           if (wbView && wbView.id === result.id) {
             try {
               const loaded = await callLarge(ui, 'worldbook-read', { gameId, id: result.id, rev: result.rev }, gameId)
+              if (!stillCurrent()) return
               setWbView(loaded)
               setWbDiff(null)
               resetWorldbookEdit()
             } catch { /* 版本刷新失败不影响结果提示 */ }
           }
         } catch (failure) {
-          setError(errorText(failure))
+          if (stillCurrent()) setError(errorText(failure))
         } finally {
           busyRef.current = false
           setBusy(false)
-          setWbAgentBusy(false)
+          if (stillCurrent()) setWbAgentBusy(false)
         }
       }
 
       const discardWorldbookAgentDraft = async () => {
         if (!wbAgentDraft || wbAgentBusy) return
+        const stillCurrent = gameGuard()
         if (typeof window.confirm === 'function' && !window.confirm('放弃这份 Agent 草稿及其结论？不会修改当前基线。')) return
         setWbAgentBusy(true)
         setError('')
         try {
           await call(ui, 'worldbook-agent-discard', { gameId, draftId: wbAgentDraft.draftId })
+          if (!stillCurrent()) return
           setWbAgentDraft(null)
           setNotice('已放弃 Agent 草稿')
         } catch (failure) {
-          setError(errorText(failure))
+          if (stillCurrent()) setError(errorText(failure))
         } finally {
-          setWbAgentBusy(false)
+          if (stillCurrent()) setWbAgentBusy(false)
         }
       }
 
@@ -1855,8 +1904,19 @@ window.__ModuleLoader__.load({
             }
           } catch (failure) {
             if (alive) {
+              const message = errorText(failure)
+              if (failure?.code === 'NOT_FOUND' || /任务不存在|已失效/.test(message)) {
+                setWbAgentJob(null)
+                setNotice('检查并修复任务已失效（可能已结束或服务已重启）')
+                try {
+                  const current = await call(ui, 'worldbook-agent-current', { gameId })
+                  if (!alive) return
+                  if (current?.draft?.draftId) await loadWorldbookAgentDraft(current.draft.draftId)
+                } catch { /* 恢复失败时不显示误导性的任务错误 */ }
+                return
+              }
               setWbAgentJob(prev => prev && prev.taskId === job.taskId ? { ...prev, status: 'failed', error: errorText(failure) } : prev)
-              setError(`检查并修复 Agent 状态读取失败：${errorText(failure)}`)
+              setError(`检查并修复 Agent 状态读取失败：${message}`)
             }
           } finally {
             busy = false
@@ -2176,15 +2236,34 @@ window.__ModuleLoader__.load({
         if (busyRef.current || !wbDraft) return
         if (wbParse?.status === 'running' && wbParse.draftId === wbDraft.draftId) return
         const resuming = wbParse?.status === 'paused' && wbParse.draftId === wbDraft.draftId
+        const stillCurrent = gameGuard()
+        wbActionSeqRef.current += 1
         busyRef.current = true
         setBusy(true)
         setError('')
         setNotice('')
         try {
           const started = await requestWorldbookParse(wbDraft)
+          if (!stillCurrent()) return
           setWbParse(started)
+          if (started.status === 'succeeded') {
+            try {
+              const parsed = await callLarge(ui, 'worldbook-parse-result', { gameId, draftId: wbDraft.draftId }, gameId)
+              if (!stillCurrent()) return
+              setWbPreview(parsed)
+              setWbRuleEditing(null)
+              setError('')
+              setNotice(`已解析《${wbDraft.name || '世界书'}》，请检查预览后点击“确认导入”`)
+            } catch (failure) {
+              if (!stillCurrent()) return
+              setWbPreview(null)
+              setError(`解析已完成，但读取结果失败：${errorText(failure)}；可再次点击“重新解析”重试`)
+            }
+            return
+          }
           setNotice(resuming ? `正在继续解析《${wbDraft.name || '世界书'}》…` : `正在解析《${wbDraft.name || '世界书'}》…`)
         } catch (failure) {
+          if (!stillCurrent()) return
           const message = errorText(failure)
           setWbParse({
             draftId: wbDraft.draftId, status: 'failed',
@@ -2200,19 +2279,28 @@ window.__ModuleLoader__.load({
       const cancelWorldbookDraft = async () => {
         if (busyRef.current || !wbDraft) return
         const draftId = wbDraft.draftId
+        const stillCurrent = gameGuard()
         busyRef.current = true
         setBusy(true)
         setError('')
-        setWbDraft(null)
-        setWbPreview(null)
-        setWbEditing(null)
-        setWbParse(null)
         try {
-          await call(ui, 'worldbook-cancel', { gameId, draftId })
-        } catch { /* ignore */ }
-        setNotice('已取消世界书导入')
-        busyRef.current = false
-        setBusy(false)
+          const result = await call(ui, 'worldbook-cancel', { gameId, draftId })
+          if (!stillCurrent()) return
+          if (result?.cancelled !== true) {
+            setError('取消世界书导入失败：解析任务已结束或不属于当前对局')
+            return
+          }
+          setWbDraft(null)
+          setWbPreview(null)
+          setWbEditing(null)
+          setWbParse(null)
+          setNotice('已取消世界书导入')
+        } catch (failure) {
+          if (stillCurrent()) setError(`取消世界书导入失败：${errorText(failure)}`)
+        } finally {
+          busyRef.current = false
+          setBusy(false)
+        }
       }
 
       const commitWorldbook = async () => {
@@ -2220,6 +2308,8 @@ window.__ModuleLoader__.load({
         if (wbParse?.status === 'running' && wbParse.draftId === wbDraft.draftId) return
         const draftId = wbDraft.draftId
         if (committedDraftRef.current === draftId) return
+        const stillCurrent = gameGuard()
+        wbActionSeqRef.current += 1
         busyRef.current = true
         setBusy(true)
         setError('')
@@ -2235,6 +2325,7 @@ window.__ModuleLoader__.load({
               ...(Array.isArray(wbPreview.rules) ? { rules: wbPreview.rules } : {}),
             },
           })
+          if (!stillCurrent()) return
           committedDraftRef.current = draftId
           setNotice(`${repairAction ? '补解析已合并' : '世界书已导入'}：${result.name || wbDraft.name} v${result.rev}（未解析 ${result.unresolved ?? 0} 条，存疑 ${result.uncertain ?? 0} 条）`)
           setWbDraft(null)
@@ -2246,7 +2337,7 @@ window.__ModuleLoader__.load({
           setWbActiveRefresh(value => value + 1)
           if (qualityId) await checkWorldbookQuality({ id: qualityId })
         } catch (failure) {
-          setError(errorText(failure))
+          if (stillCurrent()) setError(errorText(failure))
         } finally {
           busyRef.current = false
           setBusy(false)
@@ -2255,6 +2346,7 @@ window.__ModuleLoader__.load({
 
       const restoreWorldbookBaseline = async (baseline, rev) => {
         if (busyRef.current) return
+        const stillCurrent = gameGuard()
         if (typeof window.confirm === 'function'
           && !window.confirm(`将《${baseline.name}》的世界书基线切换到 v${rev}？切换会影响所有使用该来源的对局；旧版本仍会保留，可再切回。`)) return
         busyRef.current = true
@@ -2263,12 +2355,13 @@ window.__ModuleLoader__.load({
         const qualityId = wbQuality?.id
         try {
           await call(ui, 'worldbook-restore', { gameId, id: baseline.id, rev })
+          if (!stillCurrent()) return
           setNotice(`《${baseline.name}》已回到 v${rev}`)
           await loadWorldbookBaselines()
           setWbActiveRefresh(value => value + 1)
           if (qualityId) await checkWorldbookQuality({ id: qualityId })
         } catch (failure) {
-          setError(errorText(failure))
+          if (stillCurrent()) setError(errorText(failure))
         } finally {
           busyRef.current = false
           setBusy(false)
@@ -2532,41 +2625,11 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         if (!status?.ok || !ui) return undefined
         let alive = true
-        ;(async () => {
-          try {
-            const current = await call(ui, 'worldbook-model-check-current', { gameId })
-            if (!alive) return
-            const job = current?.job
-            if (job?.taskId && job.status === 'running') {
-              setWbModelCheckJob(prev => prev?.taskId === job.taskId ? prev : {
-                taskId: job.taskId,
-                id: job.id,
-                rev: job.rev,
-                status: 'running',
-                progress: job.progress || { phase: 'preparing', percent: 2 },
-              })
-              setNotice('模型检查进行中…')
-              setTab('worldbook')
-              return
-            }
-            const result = current?.result
-            if (!result?.id) return
-            setWbModelCheck(result)
-            setNotice(`已载入上次模型检查结果：发现 ${(result.findings || []).length} 条问题、${(result.candidateJudgments || []).length} 条候选判断`)
-            setTab('worldbook')
-            await checkWorldbookQuality({ id: result.id, rev: result.rev })
-          } catch { /* 恢复模型检查结果不影响页面加载 */ }
-        })()
-        return () => { alive = false }
-      }, [gameId, ui, status?.ok])
-
-      React.useEffect(() => {
-        if (!status?.ok || !ui) return undefined
-        let alive = true
+        const actionSeq = wbActionSeqRef.current
         ;(async () => {
           try {
             const current = await call(ui, 'worldbook-agent-current', { gameId })
-            if (!alive) return
+            if (!alive || wbActionSeqRef.current !== actionSeq) return
             const job = current?.job
             if (job?.taskId && job.status === 'running') {
               setWbAgentJob(prev => prev?.taskId === job.taskId ? prev : {
@@ -2591,15 +2654,16 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         if (!status?.ok || !ui) return undefined
         let alive = true
+        const actionSeq = wbActionSeqRef.current
         ;(async () => {
           try {
             const current = await callLarge(ui, 'worldbook-draft-current', { gameId }, gameId)
-            if (!alive || !current?.draft?.draftId) return
+            if (!alive || wbActionSeqRef.current !== actionSeq || !current?.draft?.draftId) return
             const draft = current.draft
             const parse = current.parse || { draftId: draft.draftId, status: 'idle' }
             if (parse.status === 'succeeded') {
               const preview = await callLarge(ui, 'worldbook-parse-result', { gameId, draftId: draft.draftId }, gameId)
-              if (!alive) return
+              if (!alive || wbActionSeqRef.current !== actionSeq) return
               setWbDraft(draft)
               setWbParse(parse)
               setWbPreview(preview)
@@ -2659,7 +2723,11 @@ window.__ModuleLoader__.load({
         const poll = async () => {
           try {
             const next = await call(ui, 'worldbook-parse-status', { gameId, draftId })
-            if (!alive || !next || next.draftId !== draftId) return
+            if (!alive || !next) return
+            if (next.draftId !== draftId) {
+              setError('解析进度与当前草稿不一致，请刷新页面后重试')
+              return
+            }
             pollErrors = 0
             if (next.status === 'running') {
               setWbParse(next)
@@ -2667,12 +2735,20 @@ window.__ModuleLoader__.load({
               return
             }
             if (next.status === 'succeeded') {
-              const parsed = await callLarge(ui, 'worldbook-parse-result', { gameId, draftId }, gameId)
-              if (!alive) return
               setWbParse(next)
-              setWbPreview(parsed)
-              setWbRuleEditing(null)
-              setNotice(`已解析《${wbDraft?.name || '世界书'}》，请检查预览后点击“确认导入”`)
+              try {
+                const parsed = await callLarge(ui, 'worldbook-parse-result', { gameId, draftId }, gameId)
+                if (!alive) return
+                setWbPreview(parsed)
+                setWbRuleEditing(null)
+                setError('')
+                setNotice(`已解析《${wbDraft?.name || '世界书'}》，请检查预览后点击“确认导入”`)
+              } catch (failure) {
+                if (!alive) return
+                setWbPreview(null)
+                setNotice('')
+                setError(`解析已完成，但读取结果失败：${errorText(failure)}；可点击“重新解析”重试`)
+              }
               return
             }
             setWbParse(next)
@@ -2699,58 +2775,6 @@ window.__ModuleLoader__.load({
           if (timer) clearTimeout(timer)
         }
       }, [gameId, ui, wbDraft?.draftId, wbParse?.draftId, wbParse?.status])
-
-      React.useEffect(() => {
-        const job = wbModelCheckJob
-        if (!job?.taskId || job.status !== 'running') return undefined
-        let alive = true
-        let timer = null
-        const poll = async () => {
-          try {
-            const next = await callLarge(ui, 'worldbook-model-check-status', { gameId, taskId: job.taskId }, gameId)
-            if (!alive || !next || next.taskId !== job.taskId) return
-            if (next.status === 'running') {
-              setWbModelCheckJob(prev => prev && prev.taskId === job.taskId
-                ? { ...prev, status: 'running', progress: next.progress || prev.progress }
-                : prev)
-              timer = setTimeout(poll, 800)
-              return
-            }
-            if (next.status === 'succeeded' && next.result) {
-              setWbModelCheckJob(prev => prev && prev.taskId === job.taskId
-                ? { ...prev, status: 'succeeded', progress: next.progress || prev.progress }
-                : prev)
-              const latestBaselines = await loadWorldbookBaselines()
-              if (!alive) return
-              const currentBaseline = Array.isArray(latestBaselines)
-                ? latestBaselines.find(item => item.id === next.result.id)
-                : null
-              if (currentBaseline && currentBaseline.activeRev !== next.result.rev) {
-                setNotice(`模型检查完成（v${next.result.rev}），但当前基线已是 v${currentBaseline.activeRev}，未载入旧版本结果`)
-                return
-              }
-              setWbModelCheck(next.result)
-              setNotice(`模型检查完成：发现 ${(next.result.findings || []).length} 条问题、${(next.result.candidateJudgments || []).length} 条候选判断`)
-              await checkWorldbookQuality({ id: next.result.id, rev: next.result.rev })
-              return
-            }
-            const message = next.error || '模型检查未返回有效结果'
-            setWbModelCheckJob(prev => prev && prev.taskId === job.taskId
-              ? { ...prev, status: 'failed', error: message, progress: next.progress || prev.progress }
-              : prev)
-            setError(`模型检查失败：${message}`)
-          } catch (failure) {
-            if (!alive) return
-            setWbModelCheckJob(prev => prev && prev.taskId === job.taskId ? { ...prev, status: 'failed' } : prev)
-            setError(`模型检查失败：${errorText(failure)}`)
-          }
-        }
-        poll()
-        return () => {
-          alive = false
-          if (timer) clearTimeout(timer)
-        }
-      }, [wbModelCheckJob?.taskId, gameId, ui])
 
       const records = store?.manual?.records || {}
       const allVersions = record => Array.isArray(record?.versions)
@@ -4110,7 +4134,7 @@ window.__ModuleLoader__.load({
       const wbParsePercent = (() => {
         if (wbParseState?.status === 'succeeded' || wbParsePhase === 'succeeded') return 100
         if (wbParsePhase === 'reconcile') {
-          const ratio = wbReconcileTotal > 0 ? Math.min(1, wbReconcileDone / wbReconcileTotal) : 1
+          const ratio = wbReconcileTotal > 0 ? Math.min(1, wbReconcileDone / wbReconcileTotal) : 0
           return Math.min(99, Math.round(85 + ratio * 10))
         }
         if (wbParsePhase === 'finalize') return 97
@@ -4134,8 +4158,9 @@ window.__ModuleLoader__.load({
       const wbParseStageIndex = wbParsePhase === 'reconcile'
         ? 1
         : (wbParsePhase === 'finalize' || wbParsePhase === 'succeeded' || wbParseState?.status === 'succeeded' ? 2 : 0)
+      const wbParseFinished = wbParsePhase === 'succeeded' || wbParseState?.status === 'succeeded'
       const wbParseElapsed = wbParsing || wbParseState?.status === 'succeeded'
-        ? formatElapsedText(wbParseState?.startedAt, wbParseState?.finishedAt)
+        ? formatDurationMs(wbParseState?.elapsedMs)
         : ''
       const wbParseBatchPercent = (() => {
         const total = Number(wbParseState?.batchesTotal) || 0
@@ -4143,7 +4168,7 @@ window.__ModuleLoader__.load({
         return total > 0 ? Math.min(100, Math.round(done / total * 100)) : 0
       })()
       const wbParseReconcilePercent = wbReconcileTotal > 0 ? Math.min(100, Math.round(wbReconcileDone / wbReconcileTotal * 100)) : 0
-      const wbParseStageLabel = ['批次解析', '跨批核对', '整理结果'][wbParseStageIndex]
+      const wbParseStageLabel = wbParseFinished ? '完成' : ['批次解析', '跨批核对', '整理结果'][wbParseStageIndex]
       const wbDraftEntries = Array.isArray(wbDraft?.book?.entries) ? wbDraft.book.entries : []
       const wbEntryPageCount = Math.max(1, Math.ceil(wbDraftEntries.length / SBS_LIST_PAGE_SIZE))
       const wbEntryPageSafe = Math.min(Math.max(1, wbEntryPage), wbEntryPageCount)
@@ -4384,8 +4409,8 @@ window.__ModuleLoader__.load({
                     h('div', { className: 'sbs-progress-steps' },
                       ['批次解析', '跨批核对', '整理结果'].map((label, index) => h('span', {
                         key: label,
-                        className: `sbs-progress-step${index === wbParseStageIndex ? ' sbs-progress-step-active' : (index < wbParseStageIndex ? ' sbs-progress-step-done' : '')}`,
-                      }, `${index + 1}. ${label}${index === wbParseStageIndex ? '（当前）' : ''}`))),
+                        className: `sbs-progress-step${!wbParseFinished && index === wbParseStageIndex ? ' sbs-progress-step-active' : (wbParseFinished || index < wbParseStageIndex ? ' sbs-progress-step-done' : '')}`,
+                      }, `${index + 1}. ${label}${!wbParseFinished && index === wbParseStageIndex ? '（当前）' : ''}`))),
                     h('div', { className: 'sbs-muted sbs-progress-detail' },
                       `当前阶段：${wbParseStageLabel} · 批次进度 ${wbParseState.batchesDone || 0}/${wbParseState.batchesTotal || 0}（${wbParseBatchPercent}%） · 条目进度 ${wbParseState.entriesDone || 0}/${wbParseState.entriesTotal || 0}${wbReconcileTotal ? ` · 跨批核对 ${wbReconcileDone || 0}/${wbReconcileTotal}（${wbParseReconcilePercent}%）` : ''}${wbParseState.concurrency ? ` · 同时 ${wbParseState.concurrency} 批` : ''}${wbParseElapsed ? ` · 已用时 ${wbParseElapsed}` : ''}`),
                     h('div', { className: 'sbs-progress', role: 'progressbar', 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': wbParsePercent },
@@ -4528,7 +4553,7 @@ window.__ModuleLoader__.load({
                               disabled: busy || wbQualityLoading || wbAgentStarting || wbAgentBusy || wbAgentJob?.status === 'running',
                               onClick: () => startWorldbookAgent({ id: baseline.id, name: baseline.name, rev: version.rev }),
                             }, wbAgentStarting || wbAgentJob?.status === 'running' ? '检查并修复中…' : '检查并修复'))
-                          : h('button', { type: 'button', className: 'sbs-btn', disabled: busy || wbModelCheckRunning || wbModelRepairBusy, onClick: () => restoreWorldbookBaseline(baseline, version.rev) }, '回退到此基线版本')
+                          : h('button', { type: 'button', className: 'sbs-btn', disabled: busy || wbAgentJob?.status === 'running' || wbAgentStarting || wbModelCheckRunning || wbModelRepairBusy, onClick: () => restoreWorldbookBaseline(baseline, version.rev) }, '回退到此基线版本')
                       ))
                     })))
                   : h('div', { className: 'sbs-empty' }, wbBaselinesLoading ? '读取中…' : '还没有导入过世界书。')),

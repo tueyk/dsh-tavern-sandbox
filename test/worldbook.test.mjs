@@ -1284,7 +1284,7 @@ test('服务：确认导入后清理同来源旧草稿与检查点，重启不�
   await service.worldbookParse({ gameId: 'game-a', draftId: first.draftId })
   const second = await service.worldbookPrepare({ gameId: 'game-a', source: EXTRA_SOURCE })
   const parsed = await service.worldbookParse({ gameId: 'game-a', draftId: second.draftId })
-  assert.ok(JSON.parse(setup.pluginData.value).worldbookParseJobs[first.draftId])
+  assert.equal(JSON.parse(setup.pluginData.value).worldbookParseJobs[first.draftId], undefined)
   await service.worldbookCommit({
     gameId: 'game-a', draftId: second.draftId, preview: { parsed: parsed.parsed },
   })
@@ -1327,6 +1327,12 @@ test('服务：后台解析失败记录状态与错误日志，重试成功后�
   const saved = JSON.parse(setup.pluginData.value)
   assert.equal(saved.worldbooks.baselines['standalone:worldbooks/extra.json'], undefined)
   assert.ok(saved.games['game-a'].logs.some(item => item.level === 'error' && /模型停了/.test(item.message)))
+  const restartedService = createMemoryService(setup.host, { getLlm: () => setup.llm })
+  const recovered = await restartedService.worldbookParseStatus({ gameId: 'game-a', draftId: prepared.draftId })
+  assert.equal(recovered.status, 'failed')
+  assert.match(recovered.error, /模型停了/)
+  assert.equal(recovered.errorCode, 'MODEL_CALL_FAILED')
+  assert.ok(Number.isFinite(recovered.elapsedMs) && recovered.elapsedMs >= 0)
   fail = false
   const retried = await service.worldbookParseStart({ gameId: 'game-a', draftId: prepared.draftId })
   assert.equal(retried.reused, false)
@@ -3314,4 +3320,64 @@ test('服务：检查并修复 Agent 只给结论时不生成新版本，草稿�
   const quality = await service.worldbookQuality({ gameId: 'game-a', id: baselineId })
   assert.ok(quality.issues.length > 0)
   assert.equal(quality.issues.every(issue => issue.disposition.status === 'ignored'), true)
+})
+
+test('服务：基线版本变化使运行中的检查并修复 Agent 失效', async () => {
+  const setup = createWorldbookHost()
+  setup.pluginData.value = JSON.stringify(seededQualityPlugin())
+  const baselineId = sourceKeyOf(EXTRA_SOURCE)
+  let markEntered
+  let release
+  const entered = new Promise(resolve => { markEntered = resolve })
+  const gate = new Promise(resolve => { release = resolve })
+  setup.llm.stream = async function* (request) {
+    markEntered()
+    await gate
+    const system = String(request?.system || '')
+    if (system.includes('检查并修复 Agent')) {
+      const payload = agentPromptPayload(request)
+      const decisions = (payload.issues || []).map(issue => ({
+        issueId: issue.id, status: 'deferred', note: '等待基线变化测试',
+      }))
+      yield { type: 'text-delta', text: JSON.stringify({ decisions, actions: [], findings: [], summary: '测试' }) }
+    } else {
+      yield { type: 'text-delta', text: JSON.stringify({ judgments: [], findings: [], clusters: [] }) }
+    }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  }
+  const service = createMemoryService(setup.host, { getLlm: () => setup.llm })
+  const started = await service.worldbookAgentStart({ gameId: 'game-a', id: baselineId })
+  await entered
+  await service.worldbookRestore({ gameId: 'game-a', id: baselineId, rev: 1 })
+  release()
+  const status = await waitWorldbookAgent(service, started.taskId)
+  assert.equal(status.status, 'failed')
+  assert.match(status.error, /数据已变化|失效/)
+})
+
+test('服务：dispose 清理运行任务，旧任务返回后不再出现在状态中', async () => {
+  const setup = createWorldbookHost()
+  setup.pluginData.value = JSON.stringify(seededQualityPlugin())
+  const baselineId = sourceKeyOf(EXTRA_SOURCE)
+  let markEntered
+  let release
+  const entered = new Promise(resolve => { markEntered = resolve })
+  const gate = new Promise(resolve => { release = resolve })
+  setup.llm.stream = async function* () {
+    markEntered()
+    await gate
+    yield { type: 'text-delta', text: '{}' }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  }
+  const service = createMemoryService(setup.host, { getLlm: () => setup.llm })
+  const started = await service.worldbookAgentStart({ gameId: 'game-a', id: baselineId })
+  await entered
+  service.dispose()
+  await assert.rejects(
+    () => service.worldbookAgentStatus({ gameId: 'game-a', taskId: started.taskId }),
+    error => error.code === 'NOT_FOUND',
+  )
+  release()
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(JSON.parse(setup.pluginData.value).worldbooks.baselines[baselineId].versions.length, 1)
 })
