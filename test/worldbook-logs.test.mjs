@@ -133,7 +133,7 @@ test('世界书解析日志：批次、阶段切换、跨批核对、收尾、�
   assert.ok(messages.some(text => /^跨批核对 2\/\d+ 完成（已 2\/\d+ 块）：实体合并建议 0，记录合并建议 0，冲突 0$/.test(text)))
   assert.ok(messages.some(text => /^跨批核对完成「日志书」：\d+\/\d+ 块，进入收尾合并$/.test(text)))
   assert.ok(messages.some(text => /^收尾合并「日志书」：应用 \d+ 块跨批核对；实体 \d+→\d+，事实 \d+→\d+，事件 \d+→\d+，未解析 \d+→\d+$/.test(text)))
-  assert.ok(messages.some(text => /^世界书解析完成「日志书」：实体 0，事实 75，事件 0，规则\/机制 0，未解析 75；批次 3\/3，跨批核对 \d+ 块，耗时 \d+\.\d 秒$/.test(text)))
+  assert.ok(messages.some(text => /^世界书解析完成「日志书」：实体 0，事实 75，事件 0，规则\/机制 0，未解析 75；批次 3\/3，跨批核对 \d+ 块，Agent 整理 \d+ 条（待人工 \d+），耗时 \d+\.\d 秒$/.test(text)))
   assert.equal(parsed.report.counts.facts, 75)
   // 日志只含计数与阶段，不输出模型原文或候选内容。
   assert.ok(!messages.some(text => text.includes('不应进日志') || text.includes('模型正文') || text.includes('模型标题')))

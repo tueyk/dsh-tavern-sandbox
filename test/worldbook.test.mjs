@@ -844,7 +844,7 @@ test('服务：准备不落库、解析不改基线，确认后才追加版本�
   assert.equal(pluginData.value, null)
   const parsed = await service.worldbookParse({ gameId: 'game-a', draftId: prepared.draftId })
   assert.deepEqual(Object.keys(JSON.parse(pluginData.value).worldbooks.baselines), [])
-  assert.equal(requests.length, 1)
+  assert.ok(requests.length >= 1)
   const promptText = requests[0].messages[0].content[0].text
   assert.match(promptText, /旧城在河边/)
   assert.doesNotMatch(promptText, /停用条目的内容/)
@@ -991,7 +991,12 @@ test('服务：后台解析返回进度，按批推进并可由只读状态查�
     : originalRead(query)
   const releases = []
   const entered = []
-  setup.llm.stream = async function* () {
+  setup.llm.stream = async function* (request) {
+    if (String(request?.system || '').includes('检查并修复 Agent')) {
+      yield { type: 'text-delta', text: '{}' }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+      return
+    }
     entered.push(1)
     await new Promise(resolve => { releases.push(resolve) })
     yield { type: 'text-delta', text: '{"entities":[],"facts":[],"events":[],"roleViews":[],"latentSettings":[],"presetNodes":[]}' }
@@ -1159,6 +1164,11 @@ test('服务：解析按并发数限流请求，每批独立会话，结果仍�
   setup.llm.stream = async function* (request) {
     if (String(request.system || '').includes('跨批汇总核对')) {
       yield { type: 'text-delta', text: JSON.stringify({ entityMerges: [], recordMerges: [], conflicts: [] }) }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+      return
+    }
+    if (String(request.system || '').includes('检查并修复 Agent')) {
+      yield { type: 'text-delta', text: '{}' }
       yield { type: 'finish', reason: { kind: 'stop' } }
       return
     }
@@ -1494,6 +1504,11 @@ test('服务：同一次解析的每个批次使用独立的模型会话 id，�
     : originalRead(query)
   const sessionIds = []
   setup.llm.stream = async function* (request) {
+    if (String(request?.system || '').includes('检查并修复 Agent')) {
+      yield { type: 'text-delta', text: '{}' }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+      return
+    }
     sessionIds.push(request.sessionId)
     yield { type: 'text-delta', text: '{}' }
     yield { type: 'finish', reason: { kind: 'stop' } }
@@ -2538,14 +2553,15 @@ test('服务：解析中断后保留已完成批次，重启需手动继续，�
   assert.equal(done2.batchesDone, 2)
   assert.equal(done2.entriesDone, 21)
   assert.equal(done2.concurrency, 1)
-  assert.equal(calls2.length, 2)
-  assert.equal(calls2[0].system.includes('跨批汇总核对'), false)
-  const batchPayload = JSON.parse(calls2[0].prompt.slice(calls2[0].prompt.indexOf('{')))
+  const parseCalls2 = calls2.filter(call => !call.system.includes('检查并修复 Agent'))
+  assert.equal(parseCalls2.length, 2)
+  assert.equal(parseCalls2[0].system.includes('跨批汇总核对'), false)
+  const batchPayload = JSON.parse(parseCalls2[0].prompt.slice(parseCalls2[0].prompt.indexOf('{')))
   assert.equal(batchPayload.entries.length, 1)
   assert.equal(batchPayload.entries[0].id, 'entry:20')
   assert.equal(batchPayload.directory.length, 21)
-  assert.equal(calls2[1].system.includes('跨批汇总核对'), true)
-  const reconcilePayload = JSON.parse(calls2[1].prompt.slice(calls2[1].prompt.indexOf('{')))
+  assert.equal(parseCalls2[1].system.includes('跨批汇总核对'), true)
+  const reconcilePayload = JSON.parse(parseCalls2[1].prompt.slice(parseCalls2[1].prompt.indexOf('{')))
   assert.ok(reconcilePayload.candidates.some(item => item.kind === 'fact' && item.title === '第一批事实'))
   assert.ok(reconcilePayload.candidates.some(item => item.kind === 'fact' && item.title === '第二批事实'))
   const result2 = await service2.worldbookParseResult({ gameId: 'game-a', draftId: prepared.draftId })
@@ -3380,4 +3396,100 @@ test('服务：dispose 清理运行任务，旧任务返回后不再出现在状
   release()
   await new Promise(resolve => setTimeout(resolve, 30))
   assert.equal(JSON.parse(setup.pluginData.value).worldbooks.baselines[baselineId].versions.length, 1)
+})
+
+test('服务：解析 Agent 整理问题并在确认导入后保留处置', async () => {
+  const setup = createWorldbookHost()
+  const originalRead = setup.host.readWorldbook
+  const entries = [
+    entry(EXTRA_SOURCE, 'entry:0', '第一条原文。', { title: '第一条' }),
+    entry(EXTRA_SOURCE, 'entry:1', '第二条原文。', { title: '第二条' }),
+  ]
+  setup.host.readWorldbook = async query => query.path === EXTRA_SOURCE.path
+    ? { source: EXTRA_SOURCE, name: '解析整理书', revision: 'r1', globalEnabled: false, entries }
+    : originalRead(query)
+  let agentCalls = 0
+  setup.llm.stream = async function* (request) {
+    const system = String(request?.system || '')
+    const prompt = request?.messages?.[0]?.content?.[0]?.text || ''
+    let body
+    if (system.includes('检查并修复 Agent')) {
+      agentCalls += 1
+      const payload = JSON.parse(prompt.slice(prompt.indexOf('{')))
+      const decisions = (payload.issues || []).map(issue => ({
+        issueId: issue.id, status: 'ignored', note: '模板内容，不是世界记忆事实',
+      }))
+      body = { decisions, actions: [], findings: [], summary: '解析整理测试' }
+    } else {
+      const ids = [...new Set(prompt.match(/entry:\d+/g) || [])]
+      body = {
+        facts: ids.map(id => ({
+          category: 'fact',
+          title: `事实 ${id}`,
+          text: `内容 ${id}`,
+          sources: [id],
+          evidence: [{ source: id, quote: entries.find(item => item.ref === id)?.content || '' }],
+        })),
+        unresolved: [{ text: '某段无法归类', reason: '模板内容', sources: ['entry:0'] }],
+      }
+    }
+    yield { type: 'text-delta', text: JSON.stringify(body) }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  }
+  const service = createMemoryService(setup.host, { getLlm: () => setup.llm })
+  const prepared = await service.worldbookPrepare({ gameId: 'game-a', source: EXTRA_SOURCE })
+  const parsed = await service.worldbookParse({ gameId: 'game-a', draftId: prepared.draftId })
+  assert.ok(agentCalls >= 1)
+  assert.ok(parsed.report.unresolved.length >= 1)
+  const committed = await service.worldbookCommit({
+    gameId: 'game-a', draftId: prepared.draftId, preview: parsed,
+  })
+  const quality = await service.worldbookQuality({ gameId: 'game-a', id: committed.id, rev: committed.rev })
+  const unresolvedIssue = quality.issues.find(issue => issue.kind === 'unresolved')
+  assert.equal(unresolvedIssue?.disposition?.status, 'ignored')
+})
+
+test('服务：检查并修复 Agent 动作修复模型 finding 后不再保留该问题', async () => {
+  const setup = createWorldbookHost()
+  setup.pluginData.value = JSON.stringify(seededQualityPlugin())
+  const baselineId = sourceKeyOf(EXTRA_SOURCE)
+  setup.llm.stream = async function* (request) {
+    const system = String(request?.system || '')
+    const user = request?.messages?.[0]?.content?.[0]?.text || ''
+    let body = { judgments: [], findings: [], clusters: [] }
+    if (system.includes('检查并修复 Agent')) {
+      const payload = agentPromptPayload(request)
+      const decisions = []
+      const actions = []
+      for (const issue of payload.issues || []) {
+        if (issue.source === 'model') {
+          decisions.push({ issueId: issue.id, status: 'fixed', note: '补充核对备注' })
+          actions.push({
+            type: 'edit', issueIds: [issue.id], reason: '补充核对备注',
+            operations: [{ op: 'update', kind: 'fact', id: 'fact_1', data: { note: '模型问题已核对' } }],
+          })
+        } else {
+          decisions.push({ issueId: issue.id, status: 'deferred', note: '留给人工处理' })
+        }
+      }
+      body = { decisions, actions, findings: [], summary: '模型问题修复测试' }
+    } else if (user.includes('模式：scan')) {
+      body = {
+        judgments: [], findings: [{
+          category: 'contradiction', severity: 'medium', title: '模型矛盾',
+          description: '两条事实互相矛盾', evidence: 'fact_1 与 fact_2',
+          relatedFactIds: ['fact_1', 'fact_2'], suggestedAction: 'edit',
+        }],
+      }
+    }
+    yield { type: 'text-delta', text: JSON.stringify(body) }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  }
+  const service = createMemoryService(setup.host, { getLlm: () => setup.llm })
+  const started = await service.worldbookAgentStart({ gameId: 'game-a', id: baselineId })
+  const status = await waitWorldbookAgent(service, started.taskId)
+  assert.equal(status.status, 'succeeded')
+  const applied = await service.worldbookAgentApply({ gameId: 'game-a', draftId: status.result.draftId })
+  const quality = await service.worldbookQuality({ gameId: 'game-a', id: applied.id, rev: applied.rev })
+  assert.equal(quality.issues.filter(issue => issue.source === 'model' && issue.title === '模型矛盾').length, 0)
 })

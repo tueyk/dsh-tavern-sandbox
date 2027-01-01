@@ -1001,6 +1001,7 @@ window.__ModuleLoader__.load({
       const gameIdRef = React.useRef(gameId)
       const gameEpochRef = React.useRef(0)
       const wbActionSeqRef = React.useRef(0)
+      const autoQualityKeyRef = React.useRef('')
       if (gameIdRef.current !== gameId) {
         gameIdRef.current = gameId
         gameEpochRef.current += 1
@@ -1089,6 +1090,7 @@ window.__ModuleLoader__.load({
         setWbEditBusy(false)
         setWbIssueFilter('all')
         setWbIssueNotes({})
+        autoQualityKeyRef.current = ''
       }, [gameId, ui])
 
       React.useEffect(() => {
@@ -1816,8 +1818,9 @@ window.__ModuleLoader__.load({
       const applyWorldbookAgentDraft = async () => {
         if (!wbAgentDraft || wbAgentBusy || busyRef.current) return
         const stillCurrent = gameGuard()
+        const pendingCount = Number(wbAgentDraft.counts?.pending) || 0
         if (typeof window.confirm === 'function'
-          && !window.confirm('确认应用这份 Agent 草稿？有数据改动时会生成新的基线版本并保留原版本；没有数据改动时只保存问题处置与备注。')) return
+          && !window.confirm(`确认应用这份 Agent 草稿？${pendingCount > 0 ? `草稿仍有 ${pendingCount} 条待人工问题，确认后它们会保留在问题工作台。` : ''}有数据改动时会生成新的基线版本并保留原版本；没有数据改动时只保存问题处置与备注。`)) return
         busyRef.current = true
         setBusy(true)
         setWbAgentBusy(true)
@@ -2621,6 +2624,17 @@ window.__ModuleLoader__.load({
         }
         if (tab === 'logs') loadLogs()
       }, [tab, gameId, status?.ok])
+
+      React.useEffect(() => {
+        if (!status?.ok || tab !== 'worldbook' || wbBaselinesLoading) return
+        const baseline = wbBaselines.find(item => item.activeRev)
+        if (!baseline || wbQualityLoading) return
+        if (wbQuality && wbQuality.id === baseline.id && wbQuality.rev === baseline.activeRev) return
+        const key = `${gameId}:${baseline.id}:${baseline.activeRev}`
+        if (autoQualityKeyRef.current === key) return
+        autoQualityKeyRef.current = key
+        checkWorldbookQuality({ id: baseline.id, name: baseline.name, rev: baseline.activeRev })
+      }, [status?.ok, tab, gameId, wbBaselines, wbBaselinesLoading, wbQuality, wbQualityLoading])
 
       React.useEffect(() => {
         if (!status?.ok || !ui) return undefined
@@ -3631,22 +3645,27 @@ window.__ModuleLoader__.load({
           }
           return ''
         })()
-        const qualityBaseline = wbQuality ? wbBaselines.find(baseline => baseline.id === wbQuality.id) : null
-        const qualityStale = Boolean(qualityBaseline && qualityBaseline.activeRev !== wbQuality.rev)
-        if (!draft && !jobRunning && job?.status !== 'failed') {
-          if (!wbQuality) return null
+        const activeBaseline = (wbQuality && wbBaselines.find(baseline => baseline.id === wbQuality.id))
+          || wbBaselines.find(baseline => baseline.activeRev)
+          || null
+        const agentTarget = activeBaseline
+          ? { id: activeBaseline.id, name: activeBaseline.name, rev: activeBaseline.activeRev }
+          : (wbQuality ? { id: wbQuality.id, name: wbQuality.name, rev: wbQuality.rev } : null)
+        if (!draft && !jobRunning) {
+          if (!agentTarget) return null
           return h('div', { className: 'sbs-card' },
-            h('div', { className: 'sbs-card-title' }, '检查并修复 Agent'),
+            h('div', { className: 'sbs-card-title' }, '检查与修复'),
             h('div', { className: 'sbs-muted' }, '由 Agent 检查问题并在隔离草稿里提出修复动作与逐条结论；草稿不会修改当前基线，确认后才会保存。'),
+            job?.status === 'failed' ? h('div', { className: 'sbs-error' }, `检查并修复失败：${job.error || '未知错误'}`) : null,
             h('div', { className: 'sbs-actions' },
               h('button', {
                 type: 'button', className: 'sbs-btn sbs-btn-primary',
-                disabled: busy || wbQualityLoading || wbAgentStarting || wbAgentJob?.status === 'running' || qualityStale,
-                onClick: () => startWorldbookAgent({ id: wbQuality.id, name: wbQuality.name, rev: wbQuality.rev }),
-              }, wbAgentStarting ? '启动中…' : '检查并修复 Agent')))
+                disabled: busy || wbAgentStarting || wbAgentJob?.status === 'running',
+                onClick: () => startWorldbookAgent(agentTarget),
+              }, wbAgentStarting ? '启动中…' : job?.status === 'failed' ? '重新检查并修复' : '检查并修复')))
         }
         return h('div', { className: 'sbs-card' },
-          h('div', { className: 'sbs-card-title' }, '检查并修复 Agent'),
+          h('div', { className: 'sbs-card-title' }, '检查与修复'),
           jobRunning
             ? h(React.Fragment, null,
               h('div', { className: 'sbs-muted' }, `${job.name || ''} v${job.rev ?? '—'} · 第 ${stage === 'done' ? 3 : stageIndex + 1}/3 步 ${stageLabel} · ${percent}%${elapsed ? ` · 已用时 ${elapsed}` : ''}`),
@@ -3665,13 +3684,13 @@ window.__ModuleLoader__.load({
               h('div', { className: 'sbs-actions' },
                 h('button', { type: 'button', className: 'sbs-btn', onClick: cancelWorldbookAgent }, '取消运行')))
             : null,
-          !draft && job?.status === 'failed'
-            ? h('div', { className: 'sbs-error' }, `检查并修复 Agent 失败：${job.error || '未知错误'}`)
-            : null,
           draft
             ? h(React.Fragment, null,
               h('div', { className: 'sbs-muted' }, `草稿：${draft.name} v${draft.rev} · 创建于 ${draft.createdAt || '—'} · 确认前不会修改当前基线`),
               h('div', { className: 'sbs-muted' }, `结论 ${draft.counts?.total || 0} 条：已修复 ${draft.counts?.fixed || 0} · 已忽略 ${draft.counts?.ignored || 0} · 已解决 ${draft.counts?.resolved || 0} · 误报 ${draft.counts?.falsePositive || 0} · 稍后处理 ${draft.counts?.deferred || 0} · 待人工 ${draft.counts?.pending || 0} · 数据改动 ${draft.changed || 0} 项`),
+              (draft.counts?.pending || 0) > 0
+                ? h('div', { className: 'sbs-warning' }, `草稿仍有 ${draft.counts.pending} 条待人工问题；确认后这些问题会继续保留在新版本的问题工作台。`)
+                : null,
               draft.check ? h('div', { className: 'sbs-muted' }, `Agent 检查阶段参考：模型问题 ${draft.check.findings || 0} 条，候选判断 ${draft.check.candidateJudgments || 0} 条，跨批聚类 ${draft.check.crossBatchClusters || 0} 组`) : null,
               (draft.actions || []).length
                 ? h('details', { className: 'sbs-details' },
@@ -4131,33 +4150,54 @@ window.__ModuleLoader__.load({
       const wbParsePhase = wbParseState?.phase || 'batches'
       const wbReconcileDone = Math.max(0, Number(wbParseState?.reconcileDone) || 0)
       const wbReconcileTotal = Math.max(0, Number(wbParseState?.reconcileTotal) || 0)
+      const wbAgentStage = wbParseState?.agentStage || ''
+      const wbAgentIssuesDone = Math.max(0, Number(wbParseState?.agentIssuesProcessed) || 0)
+      const wbAgentIssuesTotal = Math.max(0, Number(wbParseState?.agentIssuesTotal) || 0)
+      const wbAgentIssuesRemaining = Math.max(0, Number(wbParseState?.agentIssuesRemaining) || 0)
+      const wbAgentBatches = Math.max(0, Number(wbParseState?.agentBatches) || 0)
+      const wbAgentActions = Math.max(0, Number(wbParseState?.agentActions) || 0)
+      const wbAgentFailedActions = Math.max(0, Number(wbParseState?.agentFailedActions) || 0)
       const wbParsePercent = (() => {
         if (wbParseState?.status === 'succeeded' || wbParsePhase === 'succeeded') return 100
+        if (wbParsePhase === 'agent') {
+          if (wbAgentStage === 'verify' || wbAgentStage === 'done') return 99
+          const ratio = wbAgentIssuesTotal > 0 ? Math.min(1, wbAgentIssuesDone / wbAgentIssuesTotal) : 0
+          return Math.min(99, Math.round(85 + ratio * 14))
+        }
         if (wbParsePhase === 'reconcile') {
           const ratio = wbReconcileTotal > 0 ? Math.min(1, wbReconcileDone / wbReconcileTotal) : 0
-          return Math.min(99, Math.round(85 + ratio * 10))
+          return Math.min(84, Math.round(70 + ratio * 14))
         }
-        if (wbParsePhase === 'finalize') return 97
+        if (wbParsePhase === 'finalize') return 84
         const batchesTotal = Number(wbParseState?.batchesTotal) || 0
         const batchesDone = Number(wbParseState?.batchesDone) || 0
-        return Math.min(85, Math.max(0, Math.round((batchesTotal > 0 ? batchesDone / batchesTotal : 0) * 85)))
+        return Math.min(70, Math.max(0, Math.round((batchesTotal > 0 ? batchesDone / batchesTotal : 0) * 70)))
       })()
       const wbReconcileText = wbReconcileTotal > 0 || wbReconcileDone > 0
         ? `${wbReconcileDone}/${wbReconcileTotal || '?'}`
+        : '准备中'
+      const wbAgentText = wbAgentIssuesTotal > 0 || wbAgentIssuesDone > 0
+        ? `${wbAgentIssuesDone}/${wbAgentIssuesTotal || '?'} 条`
         : '准备中'
       const wbParseProgressText = wbParsePhase === 'reconcile'
         ? `正在跨批核对：${wbReconcileText} 批（${wbParsePercent}%）`
         : wbParsePhase === 'finalize'
           ? `正在整理解析结果（${wbParsePercent}%）`
+          : wbParsePhase === 'agent'
+            ? `正在 Agent 整理：问题 ${wbAgentText}${wbAgentIssuesRemaining ? ` · 待处理约 ${wbAgentIssuesRemaining} 条` : ''} · 批次 ${wbAgentBatches} · 动作 ${wbAgentActions}（失败 ${wbAgentFailedActions}）（${wbParsePercent}%）`
           : `正在解析：批次 ${wbParseState?.batchesDone || 0}/${wbParseState?.batchesTotal || 0} · 已处理 ${wbParseState?.entriesDone || 0}/${wbParseState?.entriesTotal || 0} 条（${wbParsePercent}%）${wbParseState?.concurrency ? ` · 同时 ${wbParseState.concurrency} 批` : ''}`
       const wbParsePausedText = wbParsePhase === 'reconcile'
         ? `解析已中断：跨批核对已完成 ${wbReconcileText} 批（${wbParsePercent}%）`
         : wbParsePhase === 'finalize'
           ? `解析已中断：正在整理解析结果（${wbParsePercent}%）`
+          : wbParsePhase === 'agent'
+            ? `解析已中断：Agent 整理问题 ${wbAgentText} · 批次 ${wbAgentBatches} · 动作 ${wbAgentActions}（${wbParsePercent}%）`
           : `解析已中断：批次已完成 ${wbParseState?.batchesDone || 0}/${wbParseState?.batchesTotal || 0} · 已处理 ${wbParseState?.entriesDone || 0}/${wbParseState?.entriesTotal || 0} 条（${wbParsePercent}%）`
       const wbParseStageIndex = wbParsePhase === 'reconcile'
         ? 1
-        : (wbParsePhase === 'finalize' || wbParsePhase === 'succeeded' || wbParseState?.status === 'succeeded' ? 2 : 0)
+        : wbParsePhase === 'agent'
+          ? 3
+          : (wbParsePhase === 'finalize' || wbParsePhase === 'succeeded' || wbParseState?.status === 'succeeded' ? 2 : 0)
       const wbParseFinished = wbParsePhase === 'succeeded' || wbParseState?.status === 'succeeded'
       const wbParseElapsed = wbParsing || wbParseState?.status === 'succeeded'
         ? formatDurationMs(wbParseState?.elapsedMs)
@@ -4168,7 +4208,7 @@ window.__ModuleLoader__.load({
         return total > 0 ? Math.min(100, Math.round(done / total * 100)) : 0
       })()
       const wbParseReconcilePercent = wbReconcileTotal > 0 ? Math.min(100, Math.round(wbReconcileDone / wbReconcileTotal * 100)) : 0
-      const wbParseStageLabel = wbParseFinished ? '完成' : ['批次解析', '跨批核对', '整理结果'][wbParseStageIndex]
+      const wbParseStageLabel = wbParseFinished ? '完成' : ['批次解析', '跨批核对', '收尾合并', 'Agent 整理'][wbParseStageIndex]
       const wbDraftEntries = Array.isArray(wbDraft?.book?.entries) ? wbDraft.book.entries : []
       const wbEntryPageCount = Math.max(1, Math.ceil(wbDraftEntries.length / SBS_LIST_PAGE_SIZE))
       const wbEntryPageSafe = Math.min(Math.max(1, wbEntryPage), wbEntryPageCount)
@@ -4405,14 +4445,14 @@ window.__ModuleLoader__.load({
                       ? wbParseProgressText
                       : wbPaused
                         ? wbParsePausedText
-                        : `解析完成：${wbParseState.batchesDone}/${wbParseState.batchesTotal} 批 · ${wbParseState.entriesDone}/${wbParseState.entriesTotal} 条`),
+                        : `解析完成：${wbParseState.batchesDone}/${wbParseState.batchesTotal} 批 · ${wbParseState.entriesDone}/${wbParseState.entriesTotal} 条${wbAgentIssuesTotal ? ` · Agent 整理 ${wbAgentIssuesTotal} 条问题` : ''}`),
                     h('div', { className: 'sbs-progress-steps' },
-                      ['批次解析', '跨批核对', '整理结果'].map((label, index) => h('span', {
+                      ['批次解析', '跨批核对', '收尾合并', 'Agent 整理'].map((label, index) => h('span', {
                         key: label,
                         className: `sbs-progress-step${!wbParseFinished && index === wbParseStageIndex ? ' sbs-progress-step-active' : (wbParseFinished || index < wbParseStageIndex ? ' sbs-progress-step-done' : '')}`,
                       }, `${index + 1}. ${label}${!wbParseFinished && index === wbParseStageIndex ? '（当前）' : ''}`))),
                     h('div', { className: 'sbs-muted sbs-progress-detail' },
-                      `当前阶段：${wbParseStageLabel} · 批次进度 ${wbParseState.batchesDone || 0}/${wbParseState.batchesTotal || 0}（${wbParseBatchPercent}%） · 条目进度 ${wbParseState.entriesDone || 0}/${wbParseState.entriesTotal || 0}${wbReconcileTotal ? ` · 跨批核对 ${wbReconcileDone || 0}/${wbReconcileTotal}（${wbParseReconcilePercent}%）` : ''}${wbParseState.concurrency ? ` · 同时 ${wbParseState.concurrency} 批` : ''}${wbParseElapsed ? ` · 已用时 ${wbParseElapsed}` : ''}`),
+                      `当前阶段：${wbParseStageLabel} · 批次进度 ${wbParseState.batchesDone || 0}/${wbParseState.batchesTotal || 0}（${wbParseBatchPercent}%） · 条目进度 ${wbParseState.entriesDone || 0}/${wbParseState.entriesTotal || 0}${wbReconcileTotal ? ` · 跨批核对 ${wbReconcileDone || 0}/${wbReconcileTotal}（${wbParseReconcilePercent}%）` : ''}${wbAgentIssuesTotal || wbParsePhase === 'agent' ? ` · Agent 问题 ${wbAgentIssuesDone}/${wbAgentIssuesTotal || '?'} 条 · 动作 ${wbAgentActions}（失败 ${wbAgentFailedActions}）` : ''}${wbParseState.concurrency ? ` · 同时 ${wbParseState.concurrency} 批` : ''}${wbParseElapsed ? ` · 已用时 ${wbParseElapsed}` : ''}`),
                     h('div', { className: 'sbs-progress', role: 'progressbar', 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': wbParsePercent },
                       h('div', { className: 'sbs-progress-fill', style: { width: `${wbParsePercent}%` } })))
                   : null,
@@ -4525,7 +4565,7 @@ window.__ModuleLoader__.load({
               h('div', { className: 'sbs-card' },
                 h('div', { className: 'sbs-card-title' }, '已导入的世界书基线版本'),
                 h('div', { className: 'sbs-muted' }, '按来源跨对局共享；每个版本包含原条目、解析结果、规则与报告。切换版本会影响所有使用该来源的对局。'),
-                h('div', { className: 'sbs-muted' }, '检查统一在此：程序检查在本地完成；检查并修复 Agent 会调用模型并消耗额度，只生成草稿与逐条结论，确认后才生成新版本。'),
+                h('div', { className: 'sbs-muted' }, '检查与修复统一在本页的“检查与修复”卡片中进行；程序检查在本地完成，Agent 会调用模型并消耗额度，只生成草稿与逐条结论，确认后才生成新版本。'),
                 h('div', { className: 'sbs-actions' },
                   h('button', { type: 'button', className: 'sbs-btn', disabled: wbBaselinesLoading, onClick: loadWorldbookBaselines }, wbBaselinesLoading ? '读取中…' : '刷新基线')),
                 wbQualityLoading ? h('div', { className: 'sbs-muted' }, '正在程序检查…') : null,
@@ -4540,21 +4580,8 @@ window.__ModuleLoader__.load({
                         open: isCurrent ? true : undefined,
                       },
                       h('summary', { className: 'sbs-muted' }, `v${version.rev} · ${formatLocalDateTime(version.at)} · 原条目 ${version.entries} 条 · 规则/机制 ${version.rules ?? 0} 条${isCurrent ? ' · 当前基线版本' : ''}`),
-                      h('div', { className: 'sbs-actions' },
-                        isCurrent
-                          ? h(React.Fragment, null,
-                            h('button', {
-                              type: 'button', className: 'sbs-btn',
-                              disabled: busy || wbQualityLoading || wbModelCheckRunning,
-                              onClick: () => checkWorldbookQuality({ id: baseline.id, name: baseline.name, rev: version.rev }),
-                            }, wbQualityLoading ? '检查中…' : '程序检查'),
-                            h('button', {
-                              type: 'button', className: 'sbs-btn',
-                              disabled: busy || wbQualityLoading || wbAgentStarting || wbAgentBusy || wbAgentJob?.status === 'running',
-                              onClick: () => startWorldbookAgent({ id: baseline.id, name: baseline.name, rev: version.rev }),
-                            }, wbAgentStarting || wbAgentJob?.status === 'running' ? '检查并修复中…' : '检查并修复'))
-                          : h('button', { type: 'button', className: 'sbs-btn', disabled: busy || wbAgentJob?.status === 'running' || wbAgentStarting || wbModelCheckRunning || wbModelRepairBusy, onClick: () => restoreWorldbookBaseline(baseline, version.rev) }, '回退到此基线版本')
-                      ))
+                      isCurrent ? null : h('div', { className: 'sbs-actions' },
+                        h('button', { type: 'button', className: 'sbs-btn', disabled: busy || wbAgentJob?.status === 'running' || wbAgentStarting || wbModelCheckRunning || wbModelRepairBusy, onClick: () => restoreWorldbookBaseline(baseline, version.rev) }, '回退到此基线版本')))
                     })))
                   : h('div', { className: 'sbs-empty' }, wbBaselinesLoading ? '读取中…' : '还没有导入过世界书。')),
               renderWorldbookPendingBar({ issueOnly: true }),

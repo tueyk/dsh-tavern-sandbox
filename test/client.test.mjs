@@ -55,7 +55,7 @@ test('浏览器入口加载并注册沙盒记忆面板，带兼容模式提示�
   for (const route of ['export-memory', 'import-memory', 'list-backups', 'restore-backup', 'read-logs', 'report-error']) {
     assert.match(source, new RegExp(route))
   }
-  for (const label of ['世界书', '读取并解析', '解析导入', '确认导入', '世界书基线', '已导入的世界书基线版本', '原条目', '解析预览', '回退到此基线版本', '当前基线版本', '这里管理人工记录的单条版本', '规则/机制', '规则与机制', '条件与分支', '条件变体组', '条件分支引用', '注入下一轮', '正在解析', '解析完成', '解析失败', '解析并发数', '第一页', '上一页', '下一页', '最后一页', '跳转', '质量检查', '基线版本质量检查', '检查统一在此', '程序检查', '模型检查', '模型检查中', '模型修复', '模型修复预览', '修复操作', '确认应用所选修复', '取消预览', '补解析缺失条目', '人物信息归入人物档案', '合并同名重复项', '人物档案（', '人物经历（指向事实', '查看事实', '清除搜索', '同名多类型', '共享别名', '同名跨类型实体', '合并此组', '额外导入其他世界书', '收起其他世界书']) {
+  for (const label of ['世界书', '读取并解析', '解析导入', '确认导入', '世界书基线', '已导入的世界书基线版本', '原条目', '解析预览', '回退到此基线版本', '当前基线版本', '这里管理人工记录的单条版本', '规则/机制', '规则与机制', '条件与分支', '条件变体组', '条件分支引用', '注入下一轮', '正在解析', '解析完成', '解析失败', '解析并发数', '第一页', '上一页', '下一页', '最后一页', '跳转', '质量检查', '基线版本质量检查', '检查与修复统一在本页', '程序检查', '模型检查', '模型检查中', '模型修复', '模型修复预览', '修复操作', '确认应用所选修复', '取消预览', '补解析缺失条目', '人物信息归入人物档案', '合并同名重复项', '人物档案（', '人物经历（指向事实', '查看事实', '清除搜索', '同名多类型', '共享别名', '同名跨类型实体', '合并此组', '额外导入其他世界书', '收起其他世界书']) {
     assert.match(source, new RegExp(label))
   }
   assert.match(source, /SBS_LIST_PAGE_SIZE = 30/)
@@ -205,7 +205,8 @@ test('世界书解析进度：跨批核对阶段计入总进度，完成前不�
   assert.match(source, /reconcileTotal/)
   assert.match(source, /正在跨批核对/)
   assert.match(source, /正在整理解析结果/)
-  assert.match(source, /Math\.min\(99, Math\.round\(85 \+ ratio \* 10\)\)/)
+  assert.match(source, /Math\.min\(84, Math\.round\(70 \+ ratio \* 14\)\)/)
+  assert.match(source, /wbParsePhase === 'agent'/)
 })
 
 test('世界书通用编辑与检查问题工作台：支持处置、编辑记录和预览保存', () => {
@@ -288,4 +289,10 @@ test('进度恢复与竞态保护：对局校验、动作序号、解析结果�
   assert.match(source, /worldbook-agent-current/)
   assert.doesNotMatch(source, /worldbook-model-check-current/)
   assert.doesNotMatch(source, /worldbook-model-check-status/)
+  assert.match(source, /autoQualityKeyRef/)
+  assert.match(source, /草稿仍有 \$\{draft\.counts\.pending\} 条待人工问题/)
+  assert.match(source, /草稿仍有 \$\{pendingCount\} 条待人工问题/)
+  assert.match(source, /'Agent 整理'/)
+  assert.match(source, /wbParsePhase === 'agent'/)
+  assert.doesNotMatch(source, /onClick: \(\) => startWorldbookAgent\(\{ id: baseline\.id/)
 })
