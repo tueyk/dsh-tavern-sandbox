@@ -3964,7 +3964,6 @@ window.__ModuleLoader__.load({
                       },
                       h('summary', { className: 'sbs-muted' }, `v${version.rev} · ${formatLocalDateTime(version.at)} · 原条目 ${version.entries} 条 · 规则/机制 ${version.rules ?? 0} 条${isCurrent ? ' · 当前基线版本' : ''}`),
                       h('div', { className: 'sbs-actions' },
-                        h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => viewWorldbookBaseline(baseline, version.rev) }, '查看'),
                         isCurrent
                           ? h(React.Fragment, null,
                             h('button', {
@@ -3982,38 +3981,7 @@ window.__ModuleLoader__.load({
                     })))
                   : h('div', { className: 'sbs-empty' }, wbBaselinesLoading ? '读取中…' : '还没有导入过世界书。')),
               renderWorldbookQuality(),
-              wbView ? h('div', { className: 'sbs-card' },
-                h('div', { className: 'sbs-card-title' }, `世界书基线版本内容：${wbView.name} v${wbView.version?.rev}`),
-                h('div', { className: 'sbs-muted' }, `当前使用 v${wbView.activeRev} · 原条目 ${wbView.version?.book?.entries?.length ?? 0} 条`),
-                h('div', { className: 'sbs-muted' }, '检查问题可在本页直接编辑；当前沙盒记忆也可在“实体”“事实与连接”“事件”“规则与机制”“条件与分支”页直接编辑。本页保留版本查看、比较与回退。'),
-                h('div', { className: 'sbs-actions' },
-                  h('button', {
-                    type: 'button', className: 'sbs-btn',
-                    disabled: busy || wbDiffLoading || !(Number(wbView.version?.rev) > 1),
-                    onClick: () => viewWorldbookDiff(wbView),
-                  }, wbDiffLoading ? '比较中…' : '与上一版本比较')),
-                wbDiff && wbDiff.id === wbView.id && wbDiff.toRev === wbView.version?.rev
-                  ? h('details', { className: 'sbs-details', open: true },
-                    h('summary', null, `版本差异 v${wbDiff.fromRev} → v${wbDiff.toRev}（新增 ${wbDiffTotals.added} · 修改 ${wbDiffTotals.modified} · 删除 ${wbDiffTotals.removed}）`),
-                    h('div', { className: 'sbs-muted' }, Object.entries(wbDiff.counts || {})
-                      .filter(([, counts]) => (counts.added || 0) + (counts.modified || 0) + (counts.removed || 0) > 0)
-                      .map(([kind, counts]) => `${WB_DIFF_KIND_LABEL[kind] || kind} 新增 ${counts.added || 0}／修改 ${counts.modified || 0}／删除 ${counts.removed || 0}`)
-                      .join(' · ') || '两个版本没有差异。'),
-                    h(PagedList, {
-                      items: Array.isArray(wbDiff.changes) ? wbDiff.changes : [],
-                      resetKey: `diff:${wbView.id}:${wbDiff.fromRev}:${wbDiff.toRev}`,
-                      emptyText: '两个版本没有差异。',
-                      renderItem: (change, index) => h('details', { className: 'sbs-entry', key: `diff-${change.kind}-${change.change}-${change.id || index}-${index}` },
-                        h('summary', null, `${WB_DIFF_KIND_LABEL[change.kind] || change.kind} · ${WB_DIFF_CHANGE_LABEL[change.change] || change.change} · ${change.title || change.id || '—'}`),
-                        h('div', { className: 'sbs-entry-body' },
-                          change.fields?.length ? h('div', { className: 'sbs-muted' }, `变化项：${change.fields.join('、')}`) : null,
-                          change.before ? h('div', { className: 'sbs-muted' }, '修改前／删除前：', h('pre', { className: 'sbs-pre' }, JSON.stringify(change.before, null, 2))) : null,
-                          change.after ? h('div', { className: 'sbs-muted' }, '修改后／新增：', h('pre', { className: 'sbs-pre' }, JSON.stringify(change.after, null, 2))) : null)),
-                    })) : null,
-                h('details', { className: 'sbs-details' },
-                  h('summary', null, '原条目与报告'),
-                  h('pre', { className: 'sbs-pre' }, JSON.stringify({ book: wbView.version?.book, report: wbView.version?.report }, null, 2)))
-            ) : null
+              null
           ) : null,
             tab === 'logs' ? h('div', { className: 'sbs-panel' },
               h('div', { className: 'sbs-actions' },
