@@ -150,6 +150,15 @@ test('问题工作台：统一程序与模型问题，并带上处置状态', ()
   })
   assert.equal(reviewed.find(item => item.id === profile.id).disposition.status, 'ignored')
   assert.equal(reviewed.find(item => item.id === profile.id).disposition.note, '不是人物档案')
+  const linkedUnresolved = buildWorldbookIssues({
+    parsed,
+    quality: {
+      unresolved: [{ text: 'place:城 与 person:甲 的别名需要核对', reason: '别名重叠', sources: ['entry:0'] }],
+    },
+  }).find(item => item.category === 'unresolved')
+  assert.ok(linkedUnresolved)
+  assert.ok(linkedUnresolved.targets.some(item => item.kind === 'entity' && item.id === 'place:城' && item.editable))
+  assert.ok(linkedUnresolved.actions.includes('edit'))
 })
 
 test('世界书存储保留问题处置元数据与规则备注，紧凑和恢复后仍在', () => {
