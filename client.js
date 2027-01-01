@@ -1774,11 +1774,6 @@ window.__ModuleLoader__.load({
         }
       }
 
-      const baselineKindTab = kind => kind === 'entity' ? 'entities'
-        : kind === 'fact' ? 'facts'
-          : kind === 'event' ? 'events'
-            : kind === 'rule' ? 'worldbookRules' : 'worldbookSettings'
-
       const openMemoryBaselineEditor = async (baseline, kind, record, revOverride = null) => {
         const targetId = baselineRecordId(kind, record)
         const rev = revOverride ?? baseline?.activeRev
@@ -1813,7 +1808,6 @@ window.__ModuleLoader__.load({
             isNew: false,
             draft: baselineDraftFromRecord(kind, fresh),
           })
-          setTab(baselineKindTab(kind))
         } catch (failure) {
           setError(errorText(failure))
         } finally {
@@ -1864,7 +1858,6 @@ window.__ModuleLoader__.load({
             isNew: true,
             draft: { ...baselineDraftFromRecord(kind, {}), ...prefill },
           })
-          setTab(baselineKindTab(kind))
         } catch (failure) {
           setError(errorText(failure))
         } finally {
@@ -2949,7 +2942,6 @@ window.__ModuleLoader__.load({
       ]
       const logEntries = Array.isArray(logs?.logs) ? logs.logs : []
       const visibleLogs = logLevel === 'all' ? logEntries : logEntries.filter(item => item.level === logLevel)
-      const wbViewRules = Array.isArray(wbView?.version?.rules) ? wbView.version.rules : []
       const wbDiffTotals = wbDiff
         ? Object.values(wbDiff.counts || {}).reduce((sum, item) => ({
           added: sum.added + (item?.added || 0),
@@ -3120,7 +3112,8 @@ window.__ModuleLoader__.load({
             resetKey: wbActiveKey,
             emptyText: wbActive.length ? (emptyText || '暂无') : '还没有已确认导入的世界书。',
           }))
-      const renderWorldbookEditPanel = () => {
+      const renderWorldbookEditPanel = (options = {}) => {
+        if (options.issueOnly && !wbEditDraft && !wbEditOps.length && !wbEditPreview) return null
         if (!wbView || wbView.version?.rev !== wbView.activeRev) {
           const activeChoices = wbActive.filter(baseline => baseline?.activeRev)
           return h('details', { className: 'sbs-details' },
@@ -3744,6 +3737,7 @@ window.__ModuleLoader__.load({
                   : h('div', { className: 'sbs-empty' }, backupsLoading ? '读取中…' : '暂无自动备份。')),
               h('div', { className: 'sbs-muted' }, '导入、导出、恢复与备份的结果会记录在“日志”页。')) : null,
             tab === 'worldbook' ? h('div', { className: 'sbs-panel' },
+              renderWorldbookEditPanel({ issueOnly: true }),
               h('div', { className: 'sbs-muted' }, '这里可读取当前对局人物卡的世界书，也可从目录导入其他世界书；解析预览并确认后才会保存。世界书基线按来源跨对局共享，导入或修复会生成新版本，切换版本会影响所有使用该来源的对局。'),
               h('div', { className: 'sbs-card' },
                 h('div', { className: 'sbs-card-title' }, '解析设置'),
@@ -3990,8 +3984,8 @@ window.__ModuleLoader__.load({
               renderWorldbookQuality(),
               wbView ? h('div', { className: 'sbs-card' },
                 h('div', { className: 'sbs-card-title' }, `世界书基线版本内容：${wbView.name} v${wbView.version?.rev}`),
-                h('div', { className: 'sbs-muted' }, `当前使用 v${wbView.activeRev} · 原条目 ${wbView.version?.book?.entries?.length ?? 0} 条 · 规则/机制 ${wbViewRules.length} 条`),
-                h('div', { className: 'sbs-muted' }, '要编辑记录，请到「实体」「事实与连接」「事件」「规则与机制」「条件与分支」页，在对应记录上点“编辑”；本页保留版本查看、比较与回退。'),
+                h('div', { className: 'sbs-muted' }, `当前使用 v${wbView.activeRev} · 原条目 ${wbView.version?.book?.entries?.length ?? 0} 条`),
+                h('div', { className: 'sbs-muted' }, '检查问题可在本页直接编辑；当前沙盒记忆也可在“实体”“事实与连接”“事件”“规则与机制”“条件与分支”页直接编辑。本页保留版本查看、比较与回退。'),
                 h('div', { className: 'sbs-actions' },
                   h('button', {
                     type: 'button', className: 'sbs-btn',
@@ -4017,23 +4011,8 @@ window.__ModuleLoader__.load({
                           change.after ? h('div', { className: 'sbs-muted' }, '修改后／新增：', h('pre', { className: 'sbs-pre' }, JSON.stringify(change.after, null, 2))) : null)),
                     })) : null,
                 h('details', { className: 'sbs-details' },
-                  h('summary', null, '完整数据（只读）'),
-                  h('pre', { className: 'sbs-pre' }, JSON.stringify(wbView.version?.parsed || null, null, 2))),
-                h('details', { className: 'sbs-details' },
                   h('summary', null, '原条目与报告'),
-                  h('pre', { className: 'sbs-pre' }, JSON.stringify({ book: wbView.version?.book, report: wbView.version?.report }, null, 2))),
-                wbViewRules.length ? h('div', { className: 'sbs-subitem' },
-                  h('div', { className: 'sbs-card-title' }, '规则/机制'),
-                  h('div', { className: 'sbs-muted' }, '整条规则与运行逻辑保留在基线；点击“注入下一轮”后，下次正文请求会带上该规则。'),
-                  h(PagedList, {
-                    items: wbViewRules.map(rule => ({
-                      rule,
-                      baseline: { id: wbView.id, name: wbView.name, rev: wbView.version?.rev },
-                    })),
-                    resetKey: `${wbView.id}:${wbView.version?.rev}`,
-                    emptyText: '这本世界书没有规则/机制。',
-                    renderItem: renderWbRule,
-                  })) : null
+                  h('pre', { className: 'sbs-pre' }, JSON.stringify({ book: wbView.version?.book, report: wbView.version?.report }, null, 2)))
             ) : null
           ) : null,
             tab === 'logs' ? h('div', { className: 'sbs-panel' },
