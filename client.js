@@ -3006,8 +3006,12 @@ window.__ModuleLoader__.load({
       const wbActiveEntities = wbActive.flatMap(baseline => (Array.isArray(baseline.parsed?.entities) ? baseline.parsed.entities : []).map(item => ({ item, baseline })))
       const wbActiveFacts = wbActive.flatMap(baseline => (Array.isArray(baseline.parsed?.facts) ? baseline.parsed.facts : []).map(item => ({ item, baseline })))
       const wbActiveEvents = wbActive.flatMap(baseline => (Array.isArray(baseline.parsed?.events) ? baseline.parsed.events : []).map(item => ({ item, baseline })))
-      const visibleEntities = activeEntities.filter(row => row.id !== entityDraft?.id)
+      const visibleEntities = activeEntities
       const renderEntity = row => {
+          if (entityDraft?.id === row.id) {
+            return h('div', { className: 'sbs-card', key: row.id },
+              h(EntityForm, { draft: entityDraft, setDraft: setEntityDraft, onSubmit: saveEntity, onCancel: () => setEntityDraft(null), busy }))
+          }
           const open = expandedId === row.id
           const types = entityTypesOf(row.data)
           return h('div', { className: 'sbs-card', key: row.id },
@@ -3041,6 +3045,10 @@ window.__ModuleLoader__.load({
       const entitySections = ENTITY_TYPES.map(([type, label]) => entitySection(type, label))
 
       const renderFact = row => {
+        if (factDraft?.id === row.id) {
+          return h('div', { className: 'sbs-card', key: row.id },
+            h(FactForm, { draft: factDraft, setDraft: setFactDraft, entities: activeEntities, onSubmit: saveFact, onCancel: () => setFactDraft(null), busy }))
+        }
         const category = factCategoryOf(row.data.category)
         const relation = category === 'relation'
         return h('div', { className: 'sbs-card', key: row.id },
@@ -3058,7 +3066,7 @@ window.__ModuleLoader__.load({
         const matchesTitle = title => !query || String(title || '').toLowerCase().includes(query)
         const manualRows = facts.filter(fact => {
           const actual = factCategoryOf(fact.data?.category)
-          return actual === category && fact.id !== factDraft?.id && matchesTitle(fact.data?.title)
+          return actual === category && matchesTitle(fact.data?.title)
         })
         const worldbookRows = wbActiveFacts.filter(({ item }) => {
           const actual = factCategoryOf(item.category)
@@ -3078,14 +3086,20 @@ window.__ModuleLoader__.load({
           }))
       }
 
-      const visibleEvents = events.filter(row => row.id !== eventDraft?.id)
-      const renderEvent = row => h('div', { className: 'sbs-card', key: row.id },
+      const visibleEvents = events
+      const renderEvent = row => {
+        if (eventDraft?.id === row.id) {
+          return h('div', { className: 'sbs-card', key: row.id },
+            h(EventForm, { draft: eventDraft, setDraft: setEventDraft, entities: activeEntities, places, onSubmit: saveEvent, onCancel: () => setEventDraft(null), busy }))
+        }
+        return h('div', { className: 'sbs-card', key: row.id },
           h('div', { className: 'sbs-card-title' }, row.data.title),
           h('div', { className: 'sbs-text' }, row.data.text),
           h('div', { className: 'sbs-muted' }, `${row.data.occurredAt ? `时间：${row.data.occurredAt} · ` : ''}${row.data.placeId ? `地点：${entityName(row.data.placeId)} · ` : ''}参与：${participantText(row.data.participants) || '无'}${row.data.result ? ` · 结果：${row.data.result}` : ''}${row.data.note ? ` · 备注：${row.data.note}` : ''} · 来源：人工录入／场外设定`),
           h('div', { className: 'sbs-actions' },
             h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => editEvent(row) }, '编辑'),
             h('button', { type: 'button', className: 'sbs-btn sbs-btn-danger', disabled: busy, onClick: () => retire(row) }, '删除')))
+      }
       const eventList = h(PagedList, {
         items: [
           ...visibleEvents.map(row => ({ kind: 'manual', row })),
@@ -4084,7 +4098,7 @@ window.__ModuleLoader__.load({
                 h('button', { type: 'button', className: 'sbs-btn sbs-btn-primary', disabled: busy, onClick: () => setEntityDraft({ ...EMPTY_ENTITY }) }, '新增实体'),
                 wbActive.length ? h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => openNewActiveBaselineRecord('entity') }, '新增世界书实体') : null,
                 wbActive.length ? h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => openNewActiveBaselineRecord('roleView') }, '新增世界书角色视角') : null),
-              entityDraft ? h(EntityForm, { draft: entityDraft, setDraft: setEntityDraft, onSubmit: saveEntity, onCancel: () => setEntityDraft(null), busy }) : null,
+              entityDraft && !entityDraft.id ? h(EntityForm, { draft: entityDraft, setDraft: setEntityDraft, onSubmit: saveEntity, onCancel: () => setEntityDraft(null), busy }) : null,
               ...entitySections) : null,
             tab === 'facts' ? h('div', { className: 'sbs-panel' },
               renderWorldbookPendingBar(),
@@ -4094,14 +4108,14 @@ window.__ModuleLoader__.load({
               factFilter ? h('div', { className: 'sbs-toolbar' },
                 h('span', { className: 'sbs-muted' }, `筛选：${factFilter}`),
                 h('button', { type: 'button', className: 'sbs-btn', onClick: () => setFactFilter('') }, '清除筛选')) : null,
-              factDraft ? h(FactForm, { draft: factDraft, setDraft: setFactDraft, entities: activeEntities, onSubmit: saveFact, onCancel: () => setFactDraft(null), busy }) : null,
+              factDraft && !factDraft.id ? h(FactForm, { draft: factDraft, setDraft: setFactDraft, entities: activeEntities, onSubmit: saveFact, onCancel: () => setFactDraft(null), busy }) : null,
               factSection('base'), factSection('fact'), factSection('relation')) : null,
             tab === 'events' ? h('div', { className: 'sbs-panel' },
               renderWorldbookPendingBar(),
               h('div', { className: 'sbs-toolbar' },
                 h('button', { type: 'button', className: 'sbs-btn sbs-btn-primary', disabled: busy, onClick: () => setEventDraft({ ...EMPTY_EVENT }) }, '新增事件'),
                 wbActive.length ? h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => openNewActiveBaselineRecord('event') }, '新增世界书事件') : null),
-              eventDraft ? h(EventForm, { draft: eventDraft, setDraft: setEventDraft, entities: activeEntities, places, onSubmit: saveEvent, onCancel: () => setEventDraft(null), busy }) : null,
+              eventDraft && !eventDraft.id ? h(EventForm, { draft: eventDraft, setDraft: setEventDraft, entities: activeEntities, places, onSubmit: saveEvent, onCancel: () => setEventDraft(null), busy }) : null,
               eventList) : null,
             tab === 'worldbookRules' ? h('div', { className: 'sbs-panel' },
               renderWorldbookPendingBar(),

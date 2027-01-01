@@ -45,7 +45,10 @@ test('浏览器入口加载并注册沙盒记忆面板，带兼容模式提示�
   assert.match(source, /\[data-sidebar-right-panel="fullscreen"\]\[data-sidebar-right-open\] \.sbs-root \{[^}]*var\(--fk-s-base-bgSolid, Canvas\)/)
   assert.match(source, /\.sbs-progress \{[^}]*height: 8px/)
   assert.match(source, /className: 'sbs-root sbs-panel'/)
-  assert.match(source, /activeEntities\.filter\(row => row\.id !== entityDraft\?\.id\)/)
+  assert.match(source, /const visibleEntities = activeEntities/)
+  assert.match(source, /if \(entityDraft\?\.id === row\.id\)/)
+  assert.match(source, /if \(factDraft\?\.id === row\.id\)/)
+  assert.match(source, /if \(eventDraft\?\.id === row\.id\)/)
   for (const label of ['导入与备份', '日志', '导出当前对话的记忆', '导入并覆盖', '自动备份', '召回审计', '操作事件', '运行日志', '调试', '信息', '警告', '错误']) {
     assert.match(source, new RegExp(label))
   }
