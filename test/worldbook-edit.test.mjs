@@ -1,0 +1,180 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { applyWorldbookEditOperations } from '../lib/worldbook-edit.mjs'
+import { buildWorldbookIssues } from '../lib/worldbook-issues.mjs'
+import {
+  addWorldbookVersion,
+  compactWorldbooks,
+  createEmptyWorldbooks,
+  normalizeBookEntries,
+  normalizeWorldbooks,
+  sourceKeyOf,
+} from '../lib/worldbook.mjs'
+import { buildReportFromParsed } from '../lib/worldbook-quality.mjs'
+
+const clone = value => JSON.parse(JSON.stringify(value))
+
+function baseParsed() {
+  return {
+    entities: [
+      { key: 'person:甲', entityType: 'person', types: ['person'], name: '甲', aliases: ['阿甲'], note: '', sources: ['entry:0'], uncertain: false },
+      { key: 'place:城', entityType: 'place', types: ['place'], name: '城', aliases: [], note: '', sources: ['entry:0'], uncertain: false },
+    ],
+    facts: [
+      {
+        id: 'fact_1', category: 'fact', title: '旧事实', text: '旧内容', entityRefs: ['person:甲'],
+        relationType: '', participants: [], validFrom: '', validTo: '', note: '', sources: ['entry:0'],
+        uncertain: false, evidence: [{ source: 'entry:0', quote: '旧内容', verified: true }], evidenceStatus: 'verified',
+      },
+    ],
+    events: [],
+    roleViews: [
+      { id: 'view_1', ownerRef: 'person:甲', about: '旧事实', awareness: '知道', targetKind: 'fact', targetId: 'fact_1', sources: ['entry:0'], uncertain: false },
+    ],
+    latentSettings: [],
+    presetNodes: [],
+    conditionGroups: [
+      {
+        id: 'condition_1', title: '旧条件组', sources: ['entry:0'], variables: [{ kind: 'state', path: '同伴' }],
+        activation: {}, dynamic: [], uncertain: false,
+        cases: [{ id: 'case_1', order: 1, conditions: [{ op: 'if', condition: 'true' }], text: '旧分支', entityRefs: ['person:甲'], uncertain: false }],
+        tables: [],
+      },
+    ],
+    entryClassifications: [],
+  }
+}
+
+function baseRules() {
+  return [{ id: 'rule:entry:entry:0', title: '旧规则', kind: 'entry', text: '旧规则正文', trigger: '', sources: ['entry:0'] }]
+}
+
+test('通用编辑：多操作合并、证据重算、新增删除与报告改版', () => {
+  const parsed = baseParsed()
+  const rules = baseRules()
+  const entries = [
+    { ref: 'entry:0', content: '新内容 人物甲 村口。', title: '条目' },
+  ]
+  const result = applyWorldbookEditOperations({
+    parsed,
+    rules,
+    entries,
+    operations: [
+      {
+        op: 'update', kind: 'fact', id: 'fact_1',
+        data: { title: '新事实', text: '新内容', entityRefs: ['person:甲', 'place:城'], participants: [{ entityRef: 'person:甲', role: '持有者' }] },
+      },
+      {
+        op: 'add', kind: 'entity',
+        data: { entityType: 'person', types: ['person', 'organization'], name: '乙', aliases: ['阿乙'], note: '', sources: [] },
+      },
+      {
+        op: 'add', kind: 'fact',
+        data: {
+          category: 'fact', title: '新事实二', text: '新内容二', entityRefs: ['person:甲', 'person:乙'],
+          sources: ['entry:0'], evidence: [{ source: 'entry:0', quote: '不存在' }],
+        },
+      },
+      { op: 'update', kind: 'roleView', id: 'view_1', data: { about: '新事实', targetKind: 'fact', targetId: 'fact_1', attitude: '相信', note: '已核对' } },
+      { op: 'update', kind: 'conditionGroup', id: 'condition_1', data: { title: '新条件组', uncertain: true, cases: [{ id: 'case_1', text: '新分支' }] } },
+      { op: 'update', kind: 'rule', id: 'rule:entry:entry:0', data: { title: '新规则', note: '保留备注' } },
+      { op: 'add', kind: 'rule', data: { title: '人工规则', text: '人工规则正文', kind: 'runtime', sources: [] } },
+    ],
+  })
+  assert.ok(result.changed.some(item => item.kind === 'entity' && item.op === 'add'))
+  assert.ok(result.changed.some(item => item.kind === 'rule' && item.op === 'add'))
+  const fact = result.parsed.facts.find(item => item.id === 'fact_1')
+  assert.equal(fact.title, '新事实')
+  assert.deepEqual(fact.entityRefs, ['person:甲', 'place:城'])
+  assert.equal(fact.evidenceStatus, 'unverified')
+  const addedEntity = result.parsed.entities.find(item => item.name === '乙')
+  assert.deepEqual(addedEntity.types, ['person', 'organization'])
+  assert.equal(addedEntity.manual, true)
+  assert.equal(result.parsed.roleViews[0].attitude, '相信')
+  assert.equal(result.parsed.roleViews[0].note, '已核对')
+  assert.equal(result.parsed.conditionGroups[0].title, '新条件组')
+  assert.equal(result.parsed.conditionGroups[0].uncertain, true)
+  assert.equal(result.parsed.conditionGroups[0].cases[0].text, '新分支')
+  assert.equal(result.parsed.conditionGroups[0].cases[0].conditions[0].condition, 'true')
+  assert.equal(result.rules[0].note, '保留备注')
+  assert.equal(result.rules[1].manual, true)
+  assert.equal(parsed.entities.length, 2)
+  assert.equal(parsed.facts[0].title, '旧事实')
+})
+
+test('通用编辑：删除引用中的实体被拒绝，条件组越界字段被拒绝', () => {
+  const parsed = baseParsed()
+  assert.throws(
+    () => applyWorldbookEditOperations({ parsed, rules: baseRules(), entries: [{ ref: 'entry:0', content: '旧内容' }], operations: [{ op: 'delete', kind: 'entity', id: 'person:甲' }] }),
+    /引用的实体不存在|地点不是|不存在/,
+  )
+  assert.throws(
+    () => applyWorldbookEditOperations({
+      parsed, rules: baseRules(), entries: [{ ref: 'entry:0', content: '旧内容' }],
+      operations: [{ op: 'update', kind: 'conditionGroup', id: 'condition_1', data: { cases: [{ id: 'case_1', text: '改名' }], variables: [] } }],
+    }),
+    /暂只允许修改标题、存疑标记和分支正文/,
+  )
+  assert.throws(
+    () => applyWorldbookEditOperations({ parsed, rules: baseRules(), entries: [{ ref: 'entry:0', content: '旧内容' }], operations: [] }),
+    /没有可保存的编辑内容/,
+  )
+})
+
+test('问题工作台：统一程序与模型问题，并带上处置状态', () => {
+  const parsed = baseParsed()
+  const quality = {
+    missingEntries: [{ ref: 'entry:1', title: '缺失条目', chars: 10 }],
+    unresolved: [{ text: '某候选', reason: '缺少来源', sources: ['entry:0'] }],
+    characterProfileFacts: [{ id: 'fact_1', title: '旧事实', text: '旧内容', entityRefs: ['person:甲'], sources: ['entry:0'] }],
+    duplicateGroups: { facts: [{ kind: 'fact', title: '重复事实', count: 2, items: [{ id: 'fact_1' }, { id: 'fact_2' }] }], events: [], presets: [] },
+    sameNameEntities: [], sharedAliases: [], conditionGroupIssues: [], roleViewLinks: [],
+  }
+  const modelCheck = {
+    findings: [{
+      category: 'contradiction', title: '事实矛盾', description: '两处说法不同', evidence: '旧内容', severity: 'high',
+      relatedEntityKeys: ['person:甲'], relatedFactIds: ['fact_1'], relatedEventIds: ['event_1'], suggestedAction: 'update_fact',
+    }],
+  }
+  const issues = buildWorldbookIssues({ parsed, quality, modelCheck, reviews: {} })
+  const model = issues.find(item => item.source === 'model')
+  assert.ok(model)
+  assert.deepEqual(model.targets.map(item => `${item.kind}:${item.id}`), ['entity:person:甲', 'fact:fact_1', 'event:event_1'])
+  assert.equal(model.disposition.status, 'open')
+  const profile = issues.find(item => item.category === 'profile_candidate')
+  assert.ok(profile)
+  assert.equal(profile.targets[0].editable, true)
+  const reviewed = buildWorldbookIssues({
+    parsed, quality, modelCheck,
+    reviews: { [profile.id]: { status: 'ignored', note: '不是人物档案', updatedAt: '2027-01-01T00:00:00.000Z' } },
+  })
+  assert.equal(reviewed.find(item => item.id === profile.id).disposition.status, 'ignored')
+  assert.equal(reviewed.find(item => item.id === profile.id).disposition.note, '不是人物档案')
+})
+
+test('世界书存储保留问题处置元数据与规则备注，紧凑和恢复后仍在', () => {
+  const source = { kind: 'standalone', path: 'books/test.json' }
+  const book = {
+    name: '书', source, revision: 'r1', globalEnabled: false,
+    entries: normalizeBookEntries([{
+      uid: 'entry:0', ref: 'entry:0', title: '条目', comment: '条目', enabled: true,
+      content: '正文', primaryKeys: [], secondaryKeys: [], order: 100,
+      position: 'before_char', depth: 4, role: 'system', source, revision: 'r1',
+    }]),
+  }
+  const parsed = baseParsed()
+  const rules = [{ ...baseRules()[0], note: '人工备注', manual: true }]
+  const worldbooks = createEmptyWorldbooks()
+  const added = addWorldbookVersion(worldbooks, {
+    source, name: '书', book, parsed, report: buildReportFromParsed(parsed, []), rules, at: '2027-01-01T00:00:00.000Z',
+  })
+  added.version.reviews = { 'program:profile:fact_1': { status: 'ignored', note: '不是人物档案', updatedAt: '2027-01-01T00:01:00.000Z' } }
+  const compact = compactWorldbooks(worldbooks)
+  const key = sourceKeyOf(source)
+  assert.equal(compact.baselines[key].versions[0].reviews['program:profile:fact_1'].status, 'ignored')
+  const restored = normalizeWorldbooks(compact, { strict: true })
+  const version = restored.baselines[key].versions[0]
+  assert.equal(version.reviews['program:profile:fact_1'].note, '不是人物档案')
+  assert.equal(version.rules[0].note, '人工备注')
+  assert.equal(version.rules[0].manual, true)
+})

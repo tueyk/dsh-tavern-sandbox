@@ -3007,6 +3007,7 @@ test('服务：模型检查与模型修复覆盖条件变体组，修复只改�
     tables: [], dynamic: [], uncertain: false,
   }]
   setup.pluginData.value = JSON.stringify(plugin)
+  let repairCalls = 0
   setup.llm.stream = async function* (request) {
     const system = String(request?.system || '')
     const user = request?.messages?.[0]?.content?.[0]?.text || ''
@@ -3024,10 +3025,16 @@ test('服务：模型检查与模型修复覆盖条件变体组，修复只改�
       }
     } else if (system.includes('修复助手')) {
       assert.match(user, /conditionGroups/)
+      repairCalls += 1
       body = {
         items: [{
           type: 'update_condition_group', title: '核对条件组', reason: '模型检查发现可疑',
-          changes: [{ id: 'condition_1', fields: { title: '已核对组', uncertain: true } }],
+          changes: [{
+            id: 'condition_1',
+            fields: repairCalls === 1
+              ? { title: '已核对组', uncertain: true }
+              : { title: '模型第二次建议', uncertain: true },
+          }],
         }],
       }
     }
@@ -3047,6 +3054,11 @@ test('服务：模型检查与模型修复覆盖条件变体组，修复只改�
   assert.ok(finding)
   assert.deepEqual(finding.relatedConditionGroupIds, ['condition_1'])
   assert.equal(finding.suggestedAction, 'update_condition_group')
+  const qualityWithModel = await service.worldbookQuality({ gameId: 'game-a', id: baselineId })
+  const modelIssue = qualityWithModel.issues.find(item => item.source === 'model' && item.category === 'condition_error')
+  assert.ok(modelIssue)
+  assert.equal(modelIssue.targets[0].kind, 'conditionGroup')
+  assert.equal(modelIssue.targets[0].id, 'condition_1')
   const plan = await service.worldbookModelRepairPlan({ gameId: 'game-a', id: baselineId })
   const item = plan.items.find(entry => entry.type === 'update_condition_group')
   assert.ok(item)
@@ -3060,4 +3072,86 @@ test('服务：模型检查与模型修复覆盖条件变体组，修复只改�
   assert.equal(group.title, '已核对组')
   assert.equal(group.uncertain, true)
   assert.equal(group.cases[0].text, '分支正文')
+  const secondPlan = await service.worldbookModelRepairPlan({ gameId: 'game-a', id: baselineId })
+  const secondItem = secondPlan.items.find(entry => entry.type === 'update_condition_group')
+  assert.ok(secondItem)
+  const edited = await service.worldbookModelRepairApply({
+    gameId: 'game-a',
+    planId: secondPlan.planId,
+    items: [{
+      ...secondItem,
+      changes: [{ id: 'condition_1', fields: { title: '人工修改的组名', uncertain: false } }],
+    }],
+  })
+  assert.equal(edited.applied, 1)
+  assert.equal(edited.rev, 3)
+  const editedRead = await service.worldbookRead({ gameId: 'game-a', id: baselineId, rev: 3 })
+  const editedGroup = editedRead.version.parsed.conditionGroups[0]
+  assert.equal(editedGroup.title, '人工修改的组名')
+  assert.equal(editedGroup.uncertain, false)
+  assert.equal(editedGroup.cases[0].text, '分支正文')
+})
+
+test('服务：通用记录编辑支持多修改草稿、生成新版本，问题处置按版本保存', async () => {
+  const setup = createWorldbookHost()
+  setup.pluginData.value = JSON.stringify(seededQualityPlugin())
+  const service = createMemoryService(setup.host, { getLlm: () => setup.llm })
+  const baselineId = sourceKeyOf(EXTRA_SOURCE)
+  const before = await service.worldbookQuality({ gameId: 'game-a', id: baselineId })
+  const profileIssue = before.issues.find(item => item.category === 'profile_candidate')
+  assert.ok(profileIssue)
+  assert.equal(profileIssue.disposition.status, 'open')
+  const reviewed = await service.worldbookIssueReview({
+    gameId: 'game-a', id: baselineId, rev: 1, issueKey: profileIssue.id, status: 'ignored', note: '人工确认保留',
+  })
+  assert.equal(reviewed.disposition.status, 'ignored')
+  const afterReview = await service.worldbookQuality({ gameId: 'game-a', id: baselineId })
+  assert.equal(afterReview.issues.find(item => item.id === profileIssue.id).disposition.status, 'ignored')
+  const rawReviewed = JSON.parse(setup.pluginData.value).worldbooks.baselines[baselineId].versions[0]
+  assert.equal(rawReviewed.reviews[profileIssue.id].status, 'ignored')
+  const readReviewed = await service.worldbookRead({ gameId: 'game-a', id: baselineId, rev: 1 })
+  assert.equal(readReviewed.version.reviews[profileIssue.id].note, '人工确认保留')
+
+  const operations = [
+    {
+      op: 'update', kind: 'fact', id: 'fact_1',
+      data: { title: '甲基础信息（已改）', text: '甲是人类，来自旧城。', note: '人工补充' },
+    },
+    { op: 'add', kind: 'entity', data: { entityType: 'place', types: ['place'], name: '旧城', sources: [] } },
+    {
+      op: 'add', kind: 'fact',
+      data: { category: 'fact', title: '旧城位置', text: '旧城在河边。', entityRefs: ['place:旧城'], sources: [] },
+    },
+    { op: 'delete', kind: 'fact', id: 'fact_3' },
+  ]
+  const preview = await service.worldbookEditPreview({ gameId: 'game-a', id: baselineId, rev: 1, operations })
+  assert.equal(preview.rev, 1)
+  assert.ok(preview.changed.some(item => item.op === 'add' && item.kind === 'entity'))
+  assert.ok(preview.changed.some(item => item.op === 'delete' && item.kind === 'fact'))
+  const applied = await service.worldbookEditApply({ gameId: 'game-a', id: baselineId, rev: 1, operations })
+  assert.equal(applied.rev, 2)
+  assert.equal(applied.changed, 4)
+  const readNew = await service.worldbookRead({ gameId: 'game-a', id: baselineId, rev: 2 })
+  assert.equal(readNew.version.parsed.facts.find(item => item.id === 'fact_1').title, '甲基础信息（已改）')
+  assert.equal(readNew.version.parsed.facts.some(item => item.id === 'fact_3'), false)
+  const oldCity = readNew.version.parsed.entities.find(item => item.name === '旧城')
+  assert.equal(oldCity.manual, true)
+  const addedFact = readNew.version.parsed.facts.find(item => item.title === '旧城位置')
+  assert.equal(addedFact.manual, true)
+  assert.equal(Object.keys(readNew.version.reviews || {}).length, 0)
+  const readOld = await service.worldbookRead({ gameId: 'game-a', id: baselineId, rev: 1 })
+  assert.equal(readOld.version.parsed.facts.find(item => item.id === 'fact_1').title, '甲基础信息')
+  assert.equal(readOld.version.reviews[profileIssue.id].status, 'ignored')
+
+  await assert.rejects(
+    () => service.worldbookEditPreview({
+      gameId: 'game-a', id: baselineId, rev: 2,
+      operations: [{ op: 'delete', kind: 'entity', id: 'person:甲' }],
+    }),
+    error => error.code === 'INVALID_ARGUMENT',
+  )
+  await assert.rejects(
+    () => service.worldbookEditApply({ gameId: 'game-a', id: baselineId, rev: 1, operations }),
+    error => error.code === 'REVISION_CONFLICT',
+  )
 })

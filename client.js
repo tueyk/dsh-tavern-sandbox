@@ -21,8 +21,8 @@ window.__ModuleLoader__.load({
     const FACT_CATEGORIES = [['base', '世界基础设定'], ['fact', '世界事实／设定'], ['relation', '关系与连接']]
     const FACT_LABEL = { ...Object.fromEntries(FACT_CATEGORIES), profile: '人物档案' }
     const factCategoryOf = value => value === 'relation' ? 'relation' : value === 'base' ? 'base' : value === 'profile' ? 'profile' : 'fact'
-    const EMPTY_ENTITY = { id: '', baseRev: null, entityType: 'person', name: '', aliases: '', note: '' }
-    const EMPTY_FACT = { id: '', baseRev: null, category: 'fact', title: '', text: '', entityRefs: [], relationType: '', participants: [], validFrom: '', validTo: '', note: '' }
+    const EMPTY_ENTITY = { id: '', baseRev: null, entityType: 'person', types: ['person'], name: '', aliases: '', note: '' }
+    const EMPTY_FACT = { id: '', baseRev: null, category: 'fact', title: '', text: '', entityRefs: [], relationType: '', participants: [], validFrom: '', validTo: '', note: '', uncertain: false }
     const EMPTY_EVENT = { id: '', baseRev: null, title: '', text: '', occurredAt: '', placeId: '', participants: [], result: '', note: '' }
     const EMPTY_PROFILE = { id: '', baseRev: null, ownerId: '', category: '倾向', text: '' }
     const EMPTY_VIEW = { id: '', baseRev: null, ownerId: '', about: '', awareness: '', attitude: '', sourceRefs: '', note: '' }
@@ -215,6 +215,141 @@ window.__ModuleLoader__.load({
       scan: '检查全部记录',
       done: '完成',
     }
+    const cloneJson = value => value == null ? value : JSON.parse(JSON.stringify(value))
+    const WB_EDIT_KINDS = ['entity', 'fact', 'event', 'roleView', 'latentSetting', 'presetNode', 'conditionGroup', 'rule']
+    const WB_EDIT_COLLECTIONS = {
+      entity: 'entities', fact: 'facts', event: 'events', roleView: 'roleViews',
+      latentSetting: 'latentSettings', presetNode: 'presetNodes', conditionGroup: 'conditionGroups', rule: 'rules',
+    }
+    const WB_EDIT_LABEL = {
+      entity: '实体', fact: '事实', event: '事件', roleView: '角色视角',
+      latentSetting: '条件设定', presetNode: '预设节点', conditionGroup: '条件变体组', rule: '规则',
+    }
+    const WB_ISSUE_STATUS_LABEL = {
+      open: '待处理', resolved: '已处理', ignored: '已忽略', falsePositive: '误报', deferred: '稍后处理',
+    }
+    const WB_ISSUE_FILTERS = [
+      ['all', '全部'], ['open', '待处理'], ['resolved', '已处理'], ['ignored', '已忽略'], ['falsePositive', '误报'], ['deferred', '稍后处理'],
+    ]
+    const WB_ISSUE_SOURCE_LABEL = { program: '程序检查', model: '模型检查' }
+    const baselineRecordId = (kind, record) => kind === 'entity'
+      ? String(record?.key || '')
+      : String(record?.id || '')
+    const baselineRecordLabel = (kind, record) => {
+      if (kind === 'entity') return record?.name || record?.key || '未命名实体'
+      if (kind === 'roleView') return `${record?.ownerRef || ''} → ${record?.about || '角色视角'}`
+      return record?.title || record?.name || baselineRecordId(kind, record) || '未命名记录'
+    }
+    const baselineDraftFromRecord = (kind, record = {}) => {
+      const r = record || {}
+      const sources = Array.isArray(r.sources) ? r.sources.slice() : []
+      const participants = (Array.isArray(r.participants) ? r.participants : [])
+        .map(item => ({ entityRef: item.entityRef || item.entityId || item.key || '', role: item.role || '' }))
+      if (kind === 'entity') {
+        const types = entityTypesOf(r)
+        return {
+          name: r.name || '', types: types.length ? types : ['person'],
+          aliasesText: (Array.isArray(r.aliases) ? r.aliases : []).join('、'),
+          note: r.note || '', sources, uncertain: r.uncertain === true,
+        }
+      }
+      if (kind === 'fact') {
+        return {
+          category: factCategoryOf(r.category || 'fact'), title: r.title || '', text: r.text || '',
+          entityRefs: Array.isArray(r.entityRefs) ? r.entityRefs.slice() : [], participants,
+          relationType: r.relationType || '', validFrom: r.validFrom || '', validTo: r.validTo || '',
+          note: r.note || '', sources, uncertain: r.uncertain === true,
+        }
+      }
+      if (kind === 'event') {
+        return {
+          title: r.title || '', text: r.text || '', occurredAt: r.occurredAt || '', placeRef: r.placeRef || '',
+          participants, result: r.result || '', note: r.note || '', sources, uncertain: r.uncertain === true,
+        }
+      }
+      if (kind === 'roleView') {
+        return {
+          ownerRef: r.ownerRef || '', about: r.about || '', awareness: r.awareness || '知道',
+          attitude: r.attitude || '', note: r.note || '', targetKind: r.targetKind || '', targetId: r.targetId || '',
+          sources, uncertain: r.uncertain === true,
+        }
+      }
+      if (kind === 'latentSetting') {
+        return {
+          title: r.title || '', text: r.text || '', condition: r.condition || '',
+          entityRefs: Array.isArray(r.entityRefs) ? r.entityRefs.slice() : [],
+          note: r.note || '', sources, uncertain: r.uncertain === true,
+        }
+      }
+      if (kind === 'presetNode') {
+        return {
+          title: r.title || '', text: r.text || '', timeAnchor: r.timeAnchor || '', trigger: r.trigger || '',
+          entityRefs: Array.isArray(r.entityRefs) ? r.entityRefs.slice() : [],
+          branch: r.branch || '', dependsOnText: (Array.isArray(r.dependsOn) ? r.dependsOn : []).join('、'),
+          note: r.note || '', sources, uncertain: r.uncertain === true,
+        }
+      }
+      if (kind === 'conditionGroup') {
+        return {
+          title: r.title || '', uncertain: r.uncertain === true,
+          cases: (Array.isArray(r.cases) ? r.cases : []).map(item => ({ id: item.id, text: item.text || '' })),
+        }
+      }
+      return {
+        title: r.title || '', kind: r.kind === 'runtime' ? 'runtime' : 'entry', text: r.text || '',
+        trigger: r.trigger || '', note: r.note || '', sources,
+      }
+    }
+    const baselineDraftToData = (kind, draft) => {
+      if (kind === 'entity') {
+        return {
+          name: draft.name, types: draft.types, aliases: splitList(draft.aliasesText),
+          note: draft.note, sources: draft.sources, uncertain: draft.uncertain === true,
+        }
+      }
+      if (kind === 'fact') {
+        return {
+          category: draft.category, title: draft.title, text: draft.text,
+          entityRefs: draft.entityRefs, participants: (draft.participants || []).filter(item => item.entityRef),
+          relationType: draft.relationType, validFrom: draft.validFrom, validTo: draft.validTo,
+          note: draft.note, sources: draft.sources, uncertain: draft.uncertain === true,
+        }
+      }
+      if (kind === 'event') {
+        return {
+          title: draft.title, text: draft.text, occurredAt: draft.occurredAt, placeRef: draft.placeRef,
+          participants: (draft.participants || []).filter(item => item.entityRef),
+          result: draft.result, note: draft.note, sources: draft.sources, uncertain: draft.uncertain === true,
+        }
+      }
+      if (kind === 'roleView') {
+        return {
+          ownerRef: draft.ownerRef, about: draft.about, awareness: draft.awareness, attitude: draft.attitude,
+          note: draft.note, targetKind: draft.targetKind, targetId: draft.targetKind ? draft.targetId : '',
+          sources: draft.sources, uncertain: draft.uncertain === true,
+        }
+      }
+      if (kind === 'latentSetting') {
+        return {
+          title: draft.title, text: draft.text, condition: draft.condition, entityRefs: draft.entityRefs,
+          note: draft.note, sources: draft.sources, uncertain: draft.uncertain === true,
+        }
+      }
+      if (kind === 'presetNode') {
+        return {
+          title: draft.title, text: draft.text, timeAnchor: draft.timeAnchor, trigger: draft.trigger,
+          entityRefs: draft.entityRefs, branch: draft.branch, dependsOn: splitList(draft.dependsOnText),
+          note: draft.note, sources: draft.sources, uncertain: draft.uncertain === true,
+        }
+      }
+      if (kind === 'conditionGroup') {
+        return { title: draft.title, uncertain: draft.uncertain === true, cases: draft.cases }
+      }
+      return {
+        title: draft.title, kind: draft.kind, text: draft.text, trigger: draft.trigger,
+        note: draft.note, sources: draft.sources,
+      }
+    }
     const downloadText = (filename, text) => {
       if (typeof window === 'undefined' || typeof window.document === 'undefined') return false
       if (typeof window.Blob !== 'function' || !window.URL || typeof window.URL.createObjectURL !== 'function') return false
@@ -387,7 +522,7 @@ window.__ModuleLoader__.load({
             onChange: event => update(index, 'entityId', event.target.value),
           },
           h('option', { value: '' }, '选择实体'),
-          entities.map(entity => h('option', { key: entity.id, value: entity.id }, `${entity.data.name}（${TYPE_LABEL[entity.data.entityType] || entity.data.entityType}）`))),
+          entities.map(entity => h('option', { key: entity.id, value: entity.id }, `${entity.data.name}（${entityTypeLabel(entity.data)}）`))),
           h('input', { className: 'sbs-input', placeholder: '角色／关系', value: row.role || '', onChange: event => update(index, 'role', event.target.value) }),
           h('button', { type: 'button', className: 'sbs-btn', onClick: () => onChange(rows.filter((_, i) => i !== index)) }, '移除'))),
         h('div', { className: 'sbs-actions' },
@@ -396,11 +531,22 @@ window.__ModuleLoader__.load({
 
     function EntityForm({ draft, setDraft, onSubmit, onCancel, busy }) {
       const set = (key, value) => setDraft(prev => ({ ...prev, [key]: value }))
+      const toggleType = (value, checked) => {
+        const current = entityTypesOf(draft)
+        if (!checked && current.length <= 1 && current.includes(value)) return
+        const types = checked ? [...new Set([...current, value])] : current.filter(type => type !== value)
+        setDraft(prev => ({ ...prev, types, entityType: types[0] || prev.entityType }))
+      }
       return h('form', { className: 'sbs-form', onSubmit: event => { event.preventDefault(); onSubmit() } },
         h('div', { className: 'sbs-card-title' }, draft.id ? '编辑实体' : '新增实体'),
         h('div', { className: 'sbs-field-row' },
-          h(Field, { label: '类型' }, h('select', { className: 'sbs-select', value: draft.entityType, onChange: event => set('entityType', event.target.value) },
-            ENTITY_TYPES.map(([value, label]) => h('option', { key: value, value }, label)))),
+          h(Field, { label: '类型（可多选）' }, h('div', { className: 'sbs-actions' },
+            ENTITY_TYPES.map(([value, label]) => h('label', { key: value, className: 'sbs-muted' },
+              h('input', {
+                type: 'checkbox',
+                checked: entityTypesOf(draft).includes(value),
+                onChange: event => toggleType(value, event.target.checked),
+              }), ` ${label}`)))),
           h(Field, { label: '名称' }, h('input', { className: 'sbs-input', value: draft.name, required: true, onChange: event => set('name', event.target.value) }))),
         h(Field, { label: '别名（逗号或换行分隔）' }, h('input', { className: 'sbs-input', value: draft.aliases, onChange: event => set('aliases', event.target.value) })),
         h(Field, { label: '备注（可空）' }, h('input', { className: 'sbs-input', value: draft.note, onChange: event => set('note', event.target.value) })),
@@ -439,7 +585,7 @@ window.__ModuleLoader__.load({
               className: 'sbs-select sbs-multi', multiple: true, size: Math.min(6, Math.max(2, entities.length)),
               value: draft.entityRefs,
               onChange: event => set('entityRefs', Array.from(event.target.selectedOptions).map(option => option.value)),
-            }, entities.map(entity => h('option', { key: entity.id, value: entity.id }, `${entity.data.name}（${TYPE_LABEL[entity.data.entityType] || entity.data.entityType}）`)))),
+            }, entities.map(entity => h('option', { key: entity.id, value: entity.id }, `${entity.data.name}（${entityTypeLabel(entity.data)}）`)))),
         category === 'relation'
           ? null
           : h(React.Fragment, null,
@@ -457,6 +603,8 @@ window.__ModuleLoader__.load({
           h(Field, { label: '故事内开始（可空）' }, h('input', { className: 'sbs-input', value: draft.validFrom, onChange: event => set('validFrom', event.target.value) })),
           h(Field, { label: '故事内结束（可空）' }, h('input', { className: 'sbs-input', value: draft.validTo, onChange: event => set('validTo', event.target.value) }))),
         h(Field, { label: '备注（可空）' }, h('input', { className: 'sbs-input', value: draft.note, onChange: event => set('note', event.target.value) })),
+        h('label', { className: 'sbs-muted' },
+          h('input', { type: 'checkbox', checked: draft.uncertain === true, onChange: event => set('uncertain', event.target.checked) }), ' 标记存疑'),
         h(FormActions, { busy, onCancel }))
     }
 
@@ -535,6 +683,177 @@ window.__ModuleLoader__.load({
         h(FormActions, { busy, onCancel }))
     }
 
+    function BaselineSourcePicker({ value, onChange, entries }) {
+      const options = Array.isArray(entries) ? entries : []
+      const current = Array.isArray(value) ? value : []
+      if (!options.length) return h('div', { className: 'sbs-muted' }, '来源条目为空')
+      return h('div', { className: 'sbs-field' },
+        h('div', { className: 'sbs-field-label' }, '来源条目（可多选；不选将记为人工新增）'),
+        h('select', {
+          className: 'sbs-select sbs-multi',
+          multiple: true,
+          size: Math.min(6, Math.max(2, options.length)),
+          value: current,
+          onChange: event => onChange(Array.from(event.target.selectedOptions).map(option => option.value)),
+        }, options.map(entry => h('option', { key: entry.ref, value: entry.ref }, entry.title || entry.comment || entry.ref))))
+    }
+
+    function BaselineParticipantsEditor({ value, onChange, entities }) {
+      const rows = Array.isArray(value) ? value : []
+      const update = (index, patch) => onChange(rows.map((row, rowIndex) => rowIndex === index ? { ...row, ...patch } : row))
+      return h('div', { className: 'sbs-section' },
+        h('div', { className: 'sbs-muted' }, '参与实体与角色'),
+        rows.map((row, index) => h('div', { className: 'sbs-participant', key: index },
+          h('select', {
+            className: 'sbs-select', value: row.entityRef || '',
+            onChange: event => update(index, { entityRef: event.target.value }),
+          },
+            h('option', { value: '' }, '选择实体'),
+            entities.map(entity => h('option', { key: entity.key, value: entity.key }, `${entity.name || entity.key}（${entityTypeLabel(entity)}）`))),
+          h('input', {
+            className: 'sbs-input', placeholder: '角色，如：持有者、见证者', value: row.role || '',
+            onChange: event => update(index, { role: event.target.value }),
+          }),
+          h('button', { type: 'button', className: 'sbs-btn', onClick: () => onChange(rows.filter((_, rowIndex) => rowIndex !== index)) }, '移除'))),
+        h('div', { className: 'sbs-actions' },
+          h('button', { type: 'button', className: 'sbs-btn', onClick: () => onChange([...rows, { entityRef: '', role: '' }]) }, '添加参与实体')))
+    }
+
+    function BaselineRecordForm({ kind, draft, setDraft, onSubmit, onCancel, busy, entities, entries, parsed, isNew }) {
+      const set = (key, value) => setDraft(prev => ({ ...prev, [key]: value }))
+      const sourcePicker = h(BaselineSourcePicker, { value: draft.sources || [], onChange: value => set('sources', value), entries })
+      const uncertainBox = h('label', { className: 'sbs-muted' },
+        h('input', { type: 'checkbox', checked: draft.uncertain === true, onChange: event => set('uncertain', event.target.checked) }), ' 标记存疑')
+      const entitiesForRefs = (Array.isArray(entities) ? entities : [])
+      const entityRefSelect = h(Field, { label: '关联实体（可多选）' },
+        h('select', {
+          className: 'sbs-select sbs-multi', multiple: true, size: Math.min(6, Math.max(2, entitiesForRefs.length)),
+          value: draft.entityRefs || [],
+          onChange: event => set('entityRefs', Array.from(event.target.selectedOptions).map(option => option.value)),
+        }, entitiesForRefs.map(entity => h('option', { key: entity.key, value: entity.key }, `${entity.name || entity.key}（${entityTypeLabel(entity)}）`))))
+      const toggleType = (value, checked) => {
+        const current = Array.isArray(draft.types) ? draft.types : []
+        set('types', checked ? [...new Set([...current, value])] : current.filter(item => item !== value))
+      }
+      let body
+      if (kind === 'entity') {
+        body = [
+          h(Field, { key: 'name', label: '名称' }, h('input', { className: 'sbs-input', value: draft.name, required: true, onChange: event => set('name', event.target.value) })),
+          h(Field, { key: 'types', label: '类型' }, h('div', { className: 'sbs-actions' },
+            ENTITY_TYPES.map(([value, label]) => h('label', { key: value, className: 'sbs-muted' },
+              h('input', { type: 'checkbox', checked: (draft.types || []).includes(value), onChange: event => toggleType(value, event.target.checked) }), ` ${label}`)))),
+          h(Field, { key: 'aliases', label: '别名（逗号或换行分隔）' }, h('input', { className: 'sbs-input', value: draft.aliasesText, onChange: event => set('aliasesText', event.target.value) })),
+          h(Field, { key: 'note', label: '说明' }, h('textarea', { className: 'sbs-textarea', value: draft.note, onChange: event => set('note', event.target.value) })),
+          sourcePicker, uncertainBox,
+        ]
+      } else if (kind === 'fact') {
+        body = [
+          h(Field, { key: 'category', label: '类别' }, h('select', { className: 'sbs-select', value: draft.category, onChange: event => set('category', event.target.value) },
+            h('option', { value: 'base' }, '世界基础设定'), h('option', { value: 'fact' }, '世界事实／设定'),
+            h('option', { value: 'profile' }, '人物档案'), h('option', { value: 'relation' }, '关系与连接'))),
+          h(Field, { key: 'title', label: '标题' }, h('input', { className: 'sbs-input', value: draft.title, required: true, onChange: event => set('title', event.target.value) })),
+          h(Field, { key: 'text', label: '内容' }, h('textarea', { className: 'sbs-textarea', value: draft.text, required: true, onChange: event => set('text', event.target.value) })),
+          draft.category === 'relation'
+            ? h(Field, { key: 'relationType', label: '关系类型' }, h('input', { className: 'sbs-input', value: draft.relationType, required: true, onChange: event => set('relationType', event.target.value) }))
+            : entityRefSelect,
+          h(BaselineParticipantsEditor, { key: 'participants', value: draft.participants, entities: entitiesForRefs, onChange: value => set('participants', value) }),
+          h('div', { key: 'valid', className: 'sbs-field-row' },
+            h(Field, { label: '故事内开始（可空）' }, h('input', { className: 'sbs-input', value: draft.validFrom, onChange: event => set('validFrom', event.target.value) })),
+            h(Field, { label: '故事内结束（可空）' }, h('input', { className: 'sbs-input', value: draft.validTo, onChange: event => set('validTo', event.target.value) }))),
+          h(Field, { key: 'note', label: '备注' }, h('input', { className: 'sbs-input', value: draft.note, onChange: event => set('note', event.target.value) })),
+          sourcePicker, uncertainBox,
+        ]
+      } else if (kind === 'event') {
+        const places = entitiesForRefs.filter(entity => entityTypesOf(entity).includes('place'))
+        body = [
+          h(Field, { key: 'title', label: '标题' }, h('input', { className: 'sbs-input', value: draft.title, required: true, onChange: event => set('title', event.target.value) })),
+          h(Field, { key: 'text', label: '内容' }, h('textarea', { className: 'sbs-textarea', value: draft.text, required: true, onChange: event => set('text', event.target.value) })),
+          h('div', { key: 'timePlace', className: 'sbs-field-row' },
+            h(Field, { label: '发生时间（可空）' }, h('input', { className: 'sbs-input', value: draft.occurredAt, onChange: event => set('occurredAt', event.target.value) })),
+            h(Field, { label: '地点（可空）' }, h('select', { className: 'sbs-select', value: draft.placeRef, onChange: event => set('placeRef', event.target.value) },
+              h('option', { value: '' }, '无'),
+              places.map(entity => h('option', { key: entity.key, value: entity.key }, entity.name || entity.key))))),
+          h(BaselineParticipantsEditor, { key: 'participants', value: draft.participants, entities: entitiesForRefs, onChange: value => set('participants', value) }),
+          h(Field, { key: 'result', label: '结果／变化' }, h('input', { className: 'sbs-input', value: draft.result, onChange: event => set('result', event.target.value) })),
+          h(Field, { key: 'note', label: '备注' }, h('input', { className: 'sbs-input', value: draft.note, onChange: event => set('note', event.target.value) })),
+          sourcePicker, uncertainBox,
+        ]
+      } else if (kind === 'roleView') {
+        const people = entitiesForRefs.filter(entity => entityTypesOf(entity).includes('person'))
+        const targetLists = [
+          ['fact', '事实', parsed?.facts || []],
+          ['event', '事件', parsed?.events || []],
+          ['latentSetting', '条件设定', parsed?.latentSettings || []],
+          ['presetNode', '预设节点', parsed?.presetNodes || []],
+        ]
+        const targetList = targetLists.find(item => item[0] === draft.targetKind)
+        body = [
+          h(Field, { key: 'ownerRef', label: '所有者' }, h('select', { className: 'sbs-select', value: draft.ownerRef, onChange: event => set('ownerRef', event.target.value) },
+            h('option', { value: '' }, '选择人物'),
+            people.map(entity => h('option', { key: entity.key, value: entity.key }, entity.name || entity.key)))),
+          h(Field, { key: 'about', label: '命题' }, h('input', { className: 'sbs-input', value: draft.about, required: true, onChange: event => set('about', event.target.value) })),
+          h('div', { key: 'aware', className: 'sbs-field-row' },
+            h(Field, { label: '知晓' }, h('input', { className: 'sbs-input', value: draft.awareness, onChange: event => set('awareness', event.target.value) })),
+            h(Field, { label: '态度' }, h('input', { className: 'sbs-input', value: draft.attitude, onChange: event => set('attitude', event.target.value) }))),
+          h(Field, { key: 'target', label: '链接目标' }, h('div', { className: 'sbs-field-row' },
+            h('select', {
+              className: 'sbs-select', value: draft.targetKind,
+              onChange: event => setDraft(prev => ({ ...prev, targetKind: event.target.value, targetId: '' })),
+            }, h('option', { value: '' }, '不链接'), targetLists.map(([value, label]) => h('option', { key: value, value }, label))),
+            h('select', {
+              className: 'sbs-select', value: draft.targetId, disabled: !draft.targetKind,
+              onChange: event => set('targetId', event.target.value),
+            }, h('option', { value: '' }, '选择目标'), (targetList?.[2] || []).map(record => h('option', { key: record.id, value: record.id }, record.title || record.id))))),
+          h(Field, { key: 'note', label: '备注' }, h('input', { className: 'sbs-input', value: draft.note, onChange: event => set('note', event.target.value) })),
+          sourcePicker, uncertainBox,
+        ]
+      } else if (kind === 'latentSetting') {
+        body = [
+          h(Field, { key: 'title', label: '标题' }, h('input', { className: 'sbs-input', value: draft.title, required: true, onChange: event => set('title', event.target.value) })),
+          h(Field, { key: 'text', label: '内容' }, h('textarea', { className: 'sbs-textarea', value: draft.text, required: true, onChange: event => set('text', event.target.value) })),
+          h(Field, { key: 'condition', label: '条件' }, h('input', { className: 'sbs-input', value: draft.condition, onChange: event => set('condition', event.target.value) })),
+          entityRefSelect,
+          h(Field, { key: 'note', label: '备注' }, h('input', { className: 'sbs-input', value: draft.note, onChange: event => set('note', event.target.value) })),
+          sourcePicker, uncertainBox,
+        ]
+      } else if (kind === 'presetNode') {
+        body = [
+          h(Field, { key: 'title', label: '标题' }, h('input', { className: 'sbs-input', value: draft.title, required: true, onChange: event => set('title', event.target.value) })),
+          h(Field, { key: 'text', label: '内容' }, h('textarea', { className: 'sbs-textarea', value: draft.text, required: true, onChange: event => set('text', event.target.value) })),
+          h('div', { key: 'anchor', className: 'sbs-field-row' },
+            h(Field, { key: 'timeAnchor', label: '时间锚点' }, h('input', { className: 'sbs-input', value: draft.timeAnchor, onChange: event => set('timeAnchor', event.target.value) })),
+            h(Field, { key: 'trigger', label: '触发' }, h('input', { className: 'sbs-input', value: draft.trigger, onChange: event => set('trigger', event.target.value) }))),
+          entityRefSelect,
+          h(Field, { key: 'branch', label: '分支' }, h('input', { className: 'sbs-input', value: draft.branch, onChange: event => set('branch', event.target.value) })),
+          h(Field, { key: 'dependsOn', label: '依赖（逗号分隔）' }, h('input', { className: 'sbs-input', value: draft.dependsOnText, onChange: event => set('dependsOnText', event.target.value) })),
+          h(Field, { key: 'note', label: '备注' }, h('input', { className: 'sbs-input', value: draft.note, onChange: event => set('note', event.target.value) })),
+          sourcePicker, uncertainBox,
+        ]
+      } else if (kind === 'conditionGroup') {
+        body = [
+          h(Field, { key: 'title', label: '标题' }, h('input', { className: 'sbs-input', value: draft.title, required: true, onChange: event => set('title', event.target.value) })),
+          h('div', { key: 'cases' }, (draft.cases || []).map(item => h(Field, { key: item.id, label: `分支 ${item.id} 正文` },
+            h('textarea', { className: 'sbs-textarea', value: item.text, onChange: event => set('cases', (draft.cases || []).map(entry => entry.id === item.id ? { ...entry, text: event.target.value } : entry)) })))),
+          h('div', { key: 'hint', className: 'sbs-muted' }, '条件表达式、变量依赖与数据表暂只读。'),
+          uncertainBox,
+        ]
+      } else {
+        body = [
+          h(Field, { key: 'title', label: '标题' }, h('input', { className: 'sbs-input', value: draft.title, required: true, onChange: event => set('title', event.target.value) })),
+          h(Field, { key: 'kind', label: '类型' }, h('select', { className: 'sbs-select', value: draft.kind, onChange: event => set('kind', event.target.value) },
+            h('option', { value: 'entry' }, '整条规则'), h('option', { value: 'runtime' }, '运行规则'))),
+          h(Field, { key: 'text', label: '正文' }, h('textarea', { className: 'sbs-textarea', value: draft.text, required: true, onChange: event => set('text', event.target.value) })),
+          h(Field, { key: 'trigger', label: '触发条件' }, h('input', { className: 'sbs-input', value: draft.trigger, onChange: event => set('trigger', event.target.value) })),
+          h(Field, { key: 'note', label: '备注' }, h('input', { className: 'sbs-input', value: draft.note, onChange: event => set('note', event.target.value) })),
+          sourcePicker,
+        ]
+      }
+      return h('form', { className: 'sbs-form', onSubmit: event => { event.preventDefault(); onSubmit() } },
+        h('div', { className: 'sbs-card-title' }, `${isNew ? '新增' : '编辑'}${WB_EDIT_LABEL[kind] || kind}`),
+        body,
+        h(FormActions, { busy, onCancel, label: isNew ? '加入新增' : '加入修改' }))
+    }
+
     function Panel({ ui, gameId }) {
       const [status, setStatus] = React.useState(null)
       const [store, setStore] = React.useState(null)
@@ -600,6 +919,12 @@ window.__ModuleLoader__.load({
       const [wbModelRepairPlan, setWbModelRepairPlan] = React.useState(null)
       const [wbModelRepairSelected, setWbModelRepairSelected] = React.useState({})
       const [wbModelRepairBusy, setWbModelRepairBusy] = React.useState(false)
+      const [wbEditDraft, setWbEditDraft] = React.useState(null)
+      const [wbEditOps, setWbEditOps] = React.useState([])
+      const [wbEditPreview, setWbEditPreview] = React.useState(null)
+      const [wbEditBusy, setWbEditBusy] = React.useState(false)
+      const [wbIssueFilter, setWbIssueFilter] = React.useState('all')
+      const [wbIssueNotes, setWbIssueNotes] = React.useState({})
       const busyRef = React.useRef(false)
       const committedDraftRef = React.useRef(null)
 
@@ -667,6 +992,12 @@ window.__ModuleLoader__.load({
         setWbModelRepairPlan(null)
         setWbModelRepairSelected({})
         setWbModelRepairBusy(false)
+        setWbEditDraft(null)
+        setWbEditOps([])
+        setWbEditPreview(null)
+        setWbEditBusy(false)
+        setWbIssueFilter('all')
+        setWbIssueNotes({})
       }, [gameId, ui])
 
       React.useEffect(() => {
@@ -1273,15 +1604,13 @@ window.__ModuleLoader__.load({
           setError('模型检查进行中，请等待完成后再应用修复')
           return
         }
-        const itemIds = (wbModelRepairPlan.items || [])
-          .filter(item => wbModelRepairSelected[item.id])
-          .map(item => item.id)
-        if (!itemIds.length) {
+        const selectedItems = (wbModelRepairPlan.items || []).filter(item => wbModelRepairSelected[item.id])
+        if (!selectedItems.length) {
           setError('请至少选择一项修复')
           return
         }
         if (typeof window.confirm === 'function'
-          && !window.confirm(`应用所选 ${itemIds.length} 项修复并生成新版本？原版本会保留。`)) return
+          && !window.confirm(`应用所选 ${selectedItems.length} 项修复并生成新版本？原版本会保留。`)) return
         busyRef.current = true
         setBusy(true)
         setWbModelRepairBusy(true)
@@ -1289,7 +1618,7 @@ window.__ModuleLoader__.load({
         setNotice('')
         try {
           const result = await callWrite(ui, 'worldbook-model-repair-apply', {
-            gameId, planId: wbModelRepairPlan.planId, itemIds,
+            gameId, planId: wbModelRepairPlan.planId, items: selectedItems,
           })
           setNotice(`已应用 ${result.applied} 项修复，生成 v${result.rev}`)
           setWbModelRepairPlan(null)
@@ -1303,6 +1632,212 @@ window.__ModuleLoader__.load({
           busyRef.current = false
           setBusy(false)
           setWbModelRepairBusy(false)
+        }
+      }
+
+      const updateModelRepairItem = (itemId, updater) => {
+        setWbModelRepairPlan(prev => prev
+          ? { ...prev, items: (prev.items || []).map(item => item.id === itemId ? updater(item) : item) }
+          : prev)
+      }
+
+      const findBaselineRecord = (view, kind, id) => {
+        if (!view || !id) return null
+        const list = kind === 'rule'
+          ? view.version?.rules
+          : view.version?.parsed?.[WB_EDIT_COLLECTIONS[kind]]
+        return (Array.isArray(list) ? list : []).find(item => baselineRecordId(kind, item) === id) || null
+      }
+
+      const resetWorldbookEdit = () => {
+        setWbEditDraft(null)
+        setWbEditOps([])
+        setWbEditPreview(null)
+        setWbEditBusy(false)
+      }
+
+      const beginWorldbookEdit = (kind, record, isNew = false) => {
+        if (!wbView) return
+        setWbEditDraft({
+          baselineId: wbView.id,
+          baselineName: wbView.name,
+          rev: wbView.version?.rev,
+          kind,
+          id: isNew ? '' : baselineRecordId(kind, record),
+          isNew,
+          draft: baselineDraftFromRecord(kind, isNew ? {} : record),
+        })
+        setWbEditPreview(null)
+      }
+
+      const submitWorldbookEdit = () => {
+        if (!wbEditDraft || !wbView) return
+        const data = baselineDraftToData(wbEditDraft.kind, wbEditDraft.draft)
+        const op = wbEditDraft.isNew
+          ? { op: 'add', kind: wbEditDraft.kind, data }
+          : { op: 'update', kind: wbEditDraft.kind, id: wbEditDraft.id, data }
+        const targetId = wbEditDraft.isNew
+          ? ''
+          : baselineRecordId(wbEditDraft.kind, { key: wbEditDraft.id, id: wbEditDraft.id })
+        setWbEditOps(prev => [
+          ...prev.filter(item => !(item.kind === wbEditDraft.kind && targetId && (item.id || item.data?.key || item.data?.id) === targetId)),
+          op,
+        ])
+        setWbEditDraft(null)
+        setWbEditPreview(null)
+      }
+
+      const deleteWorldbookRecord = (kind, record) => {
+        if (!wbView || wbEditBusy) return
+        const id = baselineRecordId(kind, record)
+        if (!id) return
+        if (typeof window.confirm === 'function'
+          && !window.confirm(`从编辑草稿中删除这条${WB_EDIT_LABEL[kind] || '记录'}？确认保存后才会生成新版本。`)) return
+        setWbEditOps(prev => [
+          ...prev.filter(item => !(item.kind === kind && (item.id || item.data?.key || item.data?.id) === id)),
+          { op: 'delete', kind, id },
+        ])
+        setWbEditPreview(null)
+      }
+
+      const removeWorldbookEditOp = index => {
+        setWbEditOps(prev => prev.filter((_, itemIndex) => itemIndex !== index))
+        setWbEditPreview(null)
+      }
+
+      const previewWorldbookEdits = async () => {
+        if (!wbView || !wbEditOps.length || wbEditBusy || busyRef.current) return
+        busyRef.current = true
+        setBusy(true)
+        setWbEditBusy(true)
+        setError('')
+        setNotice('')
+        try {
+          const result = await callLarge(ui, 'worldbook-edit-preview', {
+            gameId, id: wbView.id, rev: wbView.version?.rev, operations: wbEditOps,
+          }, gameId)
+          setWbEditPreview(result)
+        } catch (failure) {
+          setError(errorText(failure))
+        } finally {
+          busyRef.current = false
+          setBusy(false)
+          setWbEditBusy(false)
+        }
+      }
+
+      const applyWorldbookEdits = async () => {
+        if (!wbView || !wbEditOps.length || !wbEditPreview || wbEditBusy || busyRef.current) return
+        busyRef.current = true
+        setBusy(true)
+        setWbEditBusy(true)
+        setError('')
+        setNotice('')
+        try {
+          const result = await callWrite(ui, 'worldbook-edit-apply', {
+            gameId, id: wbView.id, rev: wbView.version?.rev, operations: wbEditOps,
+          })
+          setNotice(`已保存世界书新版本 v${result.rev}，共变更 ${result.changed} 项`)
+          setWbEditOps([])
+          setWbEditDraft(null)
+          setWbEditPreview(null)
+          setWbIssueNotes({})
+          await loadWorldbookBaselines()
+          setWbActiveRefresh(value => value + 1)
+          const loaded = await callLarge(ui, 'worldbook-read', { gameId, id: wbView.id, rev: result.rev }, gameId)
+          setWbView(loaded)
+          setWbDiff(null)
+          if (wbQuality && wbQuality.id === wbView.id) {
+            await checkWorldbookQuality({ id: loaded.id, name: loaded.name, rev: result.rev })
+          }
+        } catch (failure) {
+          setError(errorText(failure))
+        } finally {
+          busyRef.current = false
+          setBusy(false)
+          setWbEditBusy(false)
+        }
+      }
+
+      const openIssueEditor = async issue => {
+        const target = (Array.isArray(issue?.targets) ? issue.targets : [])
+          .find(item => item?.editable && WB_EDIT_KINDS.includes(item.kind) && item.id)
+        if (!target || !wbQuality) return
+        if (wbQuality.id !== wbView?.id || wbQuality.rev !== wbView?.version?.rev) {
+          if (busyRef.current) return
+          busyRef.current = true
+          setBusy(true)
+          setError('')
+          try {
+            const loaded = await callLarge(ui, 'worldbook-read', {
+              gameId, id: wbQuality.id, rev: wbQuality.rev,
+            }, gameId)
+            setWbView(loaded)
+            setWbDiff(null)
+            const record = findBaselineRecord(loaded, target.kind, target.id)
+            if (!record) {
+              setError('未找到这条记录')
+              return
+            }
+            setWbEditOps([])
+            setWbEditPreview(null)
+            setWbEditBusy(false)
+            setWbEditDraft({
+              baselineId: loaded.id,
+              baselineName: loaded.name,
+              rev: loaded.version?.rev,
+              kind: target.kind,
+              id: target.id,
+              isNew: false,
+              draft: baselineDraftFromRecord(target.kind, record),
+            })
+          } catch (failure) {
+            setError(errorText(failure))
+          } finally {
+            busyRef.current = false
+            setBusy(false)
+          }
+          return
+        }
+        const record = findBaselineRecord(wbView, target.kind, target.id)
+        if (!record) {
+          setError('未找到这条记录')
+          return
+        }
+        setWbEditPreview(null)
+        setWbEditDraft({
+          baselineId: wbView.id,
+          baselineName: wbView.name,
+          rev: wbView.version?.rev,
+          kind: target.kind,
+          id: target.id,
+          isNew: false,
+          draft: baselineDraftFromRecord(target.kind, record),
+        })
+      }
+
+      const reviewWorldbookIssue = async (issue, status, note) => {
+        if (!wbQuality || !issue?.id || wbQualityBusy) return
+        setWbQualityBusy(true)
+        setError('')
+        try {
+          const result = await callWrite(ui, 'worldbook-issue-review', {
+            gameId, id: wbQuality.id, rev: wbQuality.rev, issueKey: issue.id, status, note: note || '',
+          })
+          setWbQuality(prev => prev && prev.id === wbQuality.id && prev.rev === wbQuality.rev
+            ? {
+              ...prev,
+              issues: (prev.issues || []).map(item => item.id === issue.id ? { ...item, disposition: result.disposition } : item),
+              issueReviews: result.disposition.status === 'open' && !result.disposition.note
+                ? Object.fromEntries(Object.entries(prev.issueReviews || {}).filter(([key]) => key !== issue.id))
+                : { ...(prev.issueReviews || {}), [issue.id]: result.disposition },
+            }
+            : prev)
+          setWbIssueNotes(prev => ({ ...prev, [issue.id]: result.disposition.note || '' }))
+        } catch (failure) {
+          setError(errorText(failure))
+        } finally {
+          setWbQualityBusy(false)
         }
       }
 
@@ -1417,6 +1952,9 @@ window.__ModuleLoader__.load({
         try {
           setWbDiff(null)
           setWbView(await callLarge(ui, 'worldbook-read', { gameId, id: baseline.id, rev }, gameId))
+          setWbEditDraft(null)
+          setWbEditOps([])
+          setWbEditPreview(null)
         } catch (failure) {
           setError(errorText(failure))
         } finally {
@@ -1878,8 +2416,8 @@ window.__ModuleLoader__.load({
       const views = active.filter(item => item.kind === 'roleView')
       const rules = active.filter(item => item.kind === 'placeRule')
       const items = active.filter(item => item.kind === 'item')
-      const persons = activeEntities.filter(item => item.data?.entityType === 'person')
-      const places = activeEntities.filter(item => item.data?.entityType === 'place')
+      const persons = activeEntities.filter(item => entityTypesOf(item.data).includes('person'))
+      const places = activeEntities.filter(item => entityTypesOf(item.data).includes('place'))
 
       const entityName = id => {
         const current = activeEntities.find(item => item.id === id)
@@ -1908,7 +2446,13 @@ window.__ModuleLoader__.load({
       }
       const editEntity = row => {
         setTab('entities')
-        setEntityDraft({ id: row.id, baseRev: row.activeRev, entityType: row.data.entityType, name: row.data.name, aliases: joinList(row.data.aliases), note: row.data.note || '' })
+        const types = entityTypesOf(row.data)
+        setEntityDraft({
+          id: row.id, baseRev: row.activeRev,
+          entityType: types[0] || row.data.entityType,
+          types: types.length ? types : ['person'],
+          name: row.data.name, aliases: joinList(row.data.aliases), note: row.data.note || '',
+        })
       }
       const editFact = row => {
         setTab('facts')
@@ -1920,6 +2464,7 @@ window.__ModuleLoader__.load({
           relationType: row.data.relationType || '',
           participants: Array.isArray(row.data.participants) ? row.data.participants.map(item => ({ entityId: item.entityId || '', role: item.role || '' })) : [],
           validFrom: row.data.validFrom || '', validTo: row.data.validTo || '', note: row.data.note || '',
+          uncertain: row.data.uncertain === true,
         })
       }
       const editEvent = row => {
@@ -1942,7 +2487,8 @@ window.__ModuleLoader__.load({
       }
       const saveEntity = async () => {
         if (!entityDraft) return
-        const args = withIdentity({ gameId, data: { entityType: entityDraft.entityType, name: entityDraft.name, aliases: splitList(entityDraft.aliases), note: entityDraft.note } }, entityDraft)
+        const types = entityTypesOf(entityDraft)
+        const args = withIdentity({ gameId, data: { entityType: types[0] || entityDraft.entityType, types, name: entityDraft.name, aliases: splitList(entityDraft.aliases), note: entityDraft.note } }, entityDraft)
         const result = await runWrite('save-entity', args, '实体已保存')
         if (result) setEntityDraft(null)
       }
@@ -1955,6 +2501,7 @@ window.__ModuleLoader__.load({
           relationType: category === 'relation' ? factDraft.relationType : '',
           participants: factDraft.participants || [],
           validFrom: factDraft.validFrom, validTo: factDraft.validTo, note: factDraft.note,
+          uncertain: factDraft.uncertain === true,
         }
         const result = await runWrite('save-fact', withIdentity({ gameId, data }, factDraft), '事实已保存')
         if (result) setFactDraft(null)
@@ -2232,7 +2779,7 @@ window.__ModuleLoader__.load({
       const versionPreview = version => {
         if (!version) return ''
         const data = version.data || {}
-        if (version.kind === 'entity') return `${TYPE_LABEL[data.entityType] || data.entityType || ''} · ${data.name || ''}`
+        if (version.kind === 'entity') return `${entityTypeLabel(data)} · ${data.name || ''}`
         if (version.kind === 'fact') return `${data.title || ''}：${data.text || ''}${data.category === 'relation' ? `（关系：${data.relationType || ''}）` : ''}`
         if (version.kind === 'event') return `${data.title || ''}：${data.text || ''}`
         if (version.kind === 'profileVariable') return `${data.category || ''}：${data.text || ''}`
@@ -2506,6 +3053,12 @@ window.__ModuleLoader__.load({
         const modelJudgments = Array.isArray(modelCheck?.candidateJudgments) ? modelCheck.candidateJudgments : []
         const modelPlanItems = Array.isArray(wbModelRepairPlan?.items) ? wbModelRepairPlan.items : []
         const modelSelectedCount = modelPlanItems.filter(item => wbModelRepairSelected[item.id]).length
+        const qualityIssues = Array.isArray(wbQuality.issues) ? wbQuality.issues : []
+        const issueStatusOf = issue => issue?.disposition?.status || 'open'
+        const issueCount = status => qualityIssues.filter(issue => issueStatusOf(issue) === status).length
+        const filteredIssues = wbIssueFilter === 'all'
+          ? qualityIssues
+          : qualityIssues.filter(issue => issueStatusOf(issue) === wbIssueFilter)
         const programRepairCount = profileCandidates.length + sameName.length + groups.length + sharedAliases.length
         const canModelRepair = Boolean(modelCheck) || programRepairCount > 0
         const hasRepairActions = canModelRepair || missing.length > 0 || profileCandidates.length > 0 || groups.length > 0 || Boolean(wbModelRepairPlan) || wbModelRepairBusy
@@ -2515,6 +3068,62 @@ window.__ModuleLoader__.load({
           h('div', { className: 'sbs-card-title' }, `基线版本质量检查：${wbQuality.name} v${wbQuality.rev}`),
           h('div', { className: 'sbs-muted' }, `漏解析条目 ${missing.length} · 未解析 ${unresolved.length} · 待归入人物档案 ${profileCandidates.length} · 重复项 ${groups.length} 组 · 同名多类型 ${sameName.length} 组 · 共享别名 ${sharedAliases.length} 个 · 条件组问题 ${conditionIssues.length} 处 · 角色视角问题 ${roleViewIssueCount} 条`),
           qualityStale ? h('div', { className: 'sbs-warning' }, `当前使用的基线版本已是 v${qualityBaseline.activeRev}，这里显示的是 v${wbQuality.rev} 的检查结果；请重新检查当前版本后再修复。`) : null,
+          h('details', { className: 'sbs-details', open: true },
+            h('summary', null, `检查问题（待处理 ${issueCount('open')} · 共 ${qualityIssues.length} 条）`),
+            h('div', { className: 'sbs-actions' },
+              WB_ISSUE_FILTERS.map(([value, label]) => h('button', {
+                key: value,
+                type: 'button',
+                className: `sbs-btn${wbIssueFilter === value ? ' sbs-btn-primary' : ''}`,
+                onClick: () => setWbIssueFilter(value),
+              }, `${label} ${value === 'all' ? qualityIssues.length : issueCount(value)}`))),
+            filteredIssues.length
+              ? h(PagedList, {
+                items: filteredIssues,
+                resetKey: `${wbQuality.id}:${wbQuality.rev}:issues:${wbIssueFilter}`,
+                emptyText: '当前筛选没有问题。',
+                renderItem: issue => {
+                  const status = issueStatusOf(issue)
+                  const note = Object.hasOwn(wbIssueNotes, issue.id) ? wbIssueNotes[issue.id] : (issue.disposition?.note || '')
+                  const editableTarget = (issue.targets || []).find(target => target.editable)
+                  const entryTarget = (issue.targets || []).find(target => target.kind === 'entry')
+                  return h('details', { className: 'sbs-entry', key: issue.id },
+                    h('summary', null, `${WB_ISSUE_SOURCE_LABEL[issue.source] || issue.source} · ${issue.title || '问题'} · ${WB_ISSUE_STATUS_LABEL[status] || status}`),
+                    h('div', { className: 'sbs-entry-body' },
+                      issue.description ? h('div', { className: 'sbs-text' }, issue.description) : null,
+                      issue.evidence ? h('div', { className: 'sbs-muted' }, `依据：${issue.evidence}`) : null,
+                      (issue.targets || []).length ? h('div', { className: 'sbs-muted' }, `相关记录：${issue.targets.map(target => target.label || target.id).join('、')}`) : null,
+                      issue.suggestedAction ? h('div', { className: 'sbs-muted' }, `建议：${MODEL_ACTION_LABEL[issue.suggestedAction] || issue.suggestedAction}`) : null,
+                      editableTarget
+                        ? h('div', { className: 'sbs-actions' },
+                          h('button', {
+                            type: 'button', className: 'sbs-btn', disabled: busy || wbQualityBusy || qualityStale,
+                            onClick: () => openIssueEditor(issue),
+                          }, '编辑相关记录'))
+                        : null,
+                      (issue.actions || []).includes('reparse') && entryTarget
+                        ? h('div', { className: 'sbs-actions' },
+                          h('button', {
+                            type: 'button', className: 'sbs-btn', disabled: busy || wbQualityBusy || qualityStale,
+                            onClick: () => startWorldbookMissingRepair(wbQuality, [entryTarget.id]),
+                          }, '补解析此条'))
+                        : null,
+                      h('div', { className: 'sbs-field-row' },
+                        h('select', {
+                          className: 'sbs-select', value: status, disabled: busy || wbQualityBusy || qualityStale,
+                          onChange: event => reviewWorldbookIssue(issue, event.target.value, note),
+                        }, WB_ISSUE_FILTERS.filter(([value]) => value !== 'all').map(([value, label]) => h('option', { key: value, value }, label))),
+                        h('input', {
+                          className: 'sbs-input', placeholder: '处理备注', value: note,
+                          onChange: event => setWbIssueNotes(prev => ({ ...prev, [issue.id]: event.target.value })),
+                        }),
+                        h('button', {
+                          type: 'button', className: 'sbs-btn', disabled: busy || wbQualityBusy || qualityStale,
+                          onClick: () => reviewWorldbookIssue(issue, status, note),
+                        }, '保存备注'))))
+                },
+              })
+              : h('div', { className: 'sbs-empty' }, '当前筛选没有问题。')),
           h('details', { className: 'sbs-details' },
             h('summary', null, `漏解析条目（${missing.length}）`),
             h(PagedList, {
@@ -2658,25 +3267,8 @@ window.__ModuleLoader__.load({
                     `${item.id || '—'} · ${item.occurredAt || item.trigger || ''}${item.timeAnchor ? ` · 锚点：${item.timeAnchor}` : ''} · 来源：${Array.isArray(item.sources) && item.sources.length ? item.sources.join('、') : '—'}`)))),
             })),
           modelCheck ? h('details', { className: 'sbs-details', open: true },
-            h('summary', null, `模型检查结果（问题 ${modelFindings.length} · 候选判断 ${modelJudgments.length}）`),
-            h('div', { className: 'sbs-muted' }, '模型检查只生成报告，不修改基线；修复需点“模型修复”生成预览并确认。'),
-            modelFindings.length
-              ? h(PagedList, {
-                items: modelFindings,
-                resetKey: `${wbQuality.id}:${wbQuality.rev}:model-findings`,
-                emptyText: '模型没有发现问题。',
-                renderItem: (item, index) => h('details', { className: 'sbs-entry', key: `${item.category || 'finding'}-${index}` },
-                  h('summary', null, `${MODEL_FINDING_LABEL[item.category] || item.category} · ${item.title || '问题'}`),
-                  h('div', { className: 'sbs-entry-body' },
-                    item.description ? h('div', { className: 'sbs-text' }, item.description) : null,
-                    item.evidence ? h('div', { className: 'sbs-muted' }, `依据：${item.evidence}`) : null,
-                    (item.relatedEntityKeys || []).length ? h('div', { className: 'sbs-muted' }, `实体：${item.relatedEntityKeys.join('、')}`) : null,
-                    (item.relatedFactIds || []).length ? h('div', { className: 'sbs-muted' }, `事实：${item.relatedFactIds.join('、')}`) : null,
-                    (item.relatedEventIds || []).length ? h('div', { className: 'sbs-muted' }, `事件：${item.relatedEventIds.join('、')}`) : null,
-                    (item.relatedConditionGroupIds || []).length ? h('div', { className: 'sbs-muted' }, `条件变体组：${item.relatedConditionGroupIds.join('、')}`) : null,
-                    item.suggestedAction ? h('div', { className: 'sbs-muted' }, `建议：${MODEL_ACTION_LABEL[item.suggestedAction] || item.suggestedAction}`) : null)),
-              })
-              : h('div', { className: 'sbs-empty' }, '模型没有发现额外问题。'),
+            h('summary', null, `模型检查候选判断（${modelJudgments.length} 条 · 问题 ${modelFindings.length} 条已列入检查问题）`),
+            h('div', { className: 'sbs-muted' }, '模型检查只生成报告，不修改基线；问题可逐条处置或编辑相关记录。'),
             modelJudgments.length ? h('div', { className: 'sbs-muted' }, `候选判断（${modelJudgments.length}）`) : null,
             modelJudgments.length
               ? h(PagedList, {
@@ -2706,15 +3298,73 @@ window.__ModuleLoader__.load({
               }, h('div', { className: 'sbs-progress-fill sbs-progress-indeterminate-fill' }))) : null,
             wbModelRepairPlan ? h('details', { className: 'sbs-details', open: true },
               h('summary', null, `模型修复预览（${modelPlanItems.length} 项，已选 ${modelSelectedCount} 项）`),
-              h('div', { className: 'sbs-muted' }, '勾选要应用的修复，点击“确认应用所选修复”后生成新版本，原版本保留。'),
+              h('div', { className: 'sbs-muted' }, '可修改每项修复内容，勾选后点击“确认应用所选修复”生成新版本，原版本保留。'),
               modelPlanItems.map(item => {
-                const changeText = item.type === 'merge_entities'
-                  ? `合并实体：${(item.keys || []).join(' ｜ ')}`
-                  : item.type === 'merge_duplicate_records'
-                    ? `合并重复记录：${(item.ids || []).join('、')}`
-                    : item.type === 'update_condition_group'
-                      ? (item.changes || []).map(change => `${change.id}（${Object.entries(change.fields || {}).map(([key, value]) => `${key}=${value === true ? '是' : value === false ? '否' : String(value).slice(0, 60)}`).join('、')}）`).join('；')
-                      : (item.changes || []).map(change => `${change.id}${change.category ? ` → ${change.category}` : ''}`).join('、')
+                const setChangeFields = (changeIndex, patch) => updateModelRepairItem(item.id, current => ({
+                  ...current,
+                  changes: (current.changes || []).map((change, index) => index === changeIndex
+                    ? { ...change, fields: { ...(change.fields || {}), ...patch } }
+                    : change),
+                }))
+                const fieldLabel = key => ({
+                  title: '标题', text: '正文', note: '备注', validFrom: '开始时间', validTo: '结束时间',
+                  relationType: '关系类型', uncertain: '存疑',
+                }[key] || key)
+                let editor = null
+                if (item.type === 'merge_entities') {
+                  editor = h('div', { className: 'sbs-field-row' },
+                    h('div', { className: 'sbs-muted' }, `合并实体：${(item.keys || []).join(' ｜ ')}`),
+                    h('select', {
+                      className: 'sbs-select', value: item.primaryKey || '',
+                      onChange: event => updateModelRepairItem(item.id, current => ({ ...current, primaryKey: event.target.value })),
+                    }, (item.keys || []).map(key => h('option', { key, value: key }, `保留 ${key}`))))
+                } else if (item.type === 'merge_duplicate_records') {
+                  editor = h('div', { className: 'sbs-field-row' },
+                    h('div', { className: 'sbs-muted' }, `合并记录：${(item.ids || []).join('、')}`),
+                    h('select', {
+                      className: 'sbs-select', value: item.primaryId || '',
+                      onChange: event => updateModelRepairItem(item.id, current => ({ ...current, primaryId: event.target.value })),
+                    }, (item.ids || []).map(id => h('option', { key: id, value: id }, `保留 ${id}`))))
+                } else if (item.type === 'set_fact_categories') {
+                  editor = h('div', null, (item.changes || []).map((change, changeIndex) => {
+                    return h('div', { className: 'sbs-field-row', key: `${item.id}-${change.id}-${changeIndex}` },
+                      h('span', { className: 'sbs-muted' }, change.id),
+                      h('select', {
+                        className: 'sbs-select', value: change.category || '',
+                        onChange: event => updateModelRepairItem(item.id, current => ({
+                          ...current,
+                          changes: (current.changes || []).map((entry, index) => index === changeIndex ? { ...entry, category: event.target.value } : entry),
+                        })),
+                      }, ['base', 'fact', 'profile', 'relation'].map(value => h('option', { key: value, value }, FACT_LABEL[value] || value))))
+                  }))
+                } else if (item.type === 'update_fact') {
+                  editor = h('div', null, (item.changes || []).map((change, changeIndex) => {
+                    return h('div', { className: 'sbs-subitem', key: `${item.id}-${change.id}-${changeIndex}` },
+                      h('div', { className: 'sbs-muted' }, change.id),
+                      Object.entries(change.fields || {}).map(([key, value]) => {
+                        const control = key === 'uncertain'
+                          ? h('input', { type: 'checkbox', checked: Boolean(value), onChange: event => setChangeFields(changeIndex, { [key]: event.target.checked }) })
+                          : key === 'text' || key === 'note'
+                            ? h('textarea', { className: 'sbs-textarea', value: String(value ?? ''), onChange: event => setChangeFields(changeIndex, { [key]: event.target.value }) })
+                            : h('input', { className: 'sbs-input', value: String(value ?? ''), onChange: event => setChangeFields(changeIndex, { [key]: event.target.value }) })
+                        return h('label', { className: 'sbs-muted', key }, `${fieldLabel(key)}：`, control)
+                      }))
+                  }))
+                } else if (item.type === 'update_condition_group') {
+                  editor = h('div', null, (item.changes || []).map((change, changeIndex) => {
+                    return h('div', { className: 'sbs-field-row', key: `${item.id}-${change.id}-${changeIndex}` },
+                      h('span', { className: 'sbs-muted' }, change.id),
+                      h('input', {
+                        className: 'sbs-input', value: change.fields?.title ?? '', placeholder: '标题',
+                        onChange: event => setChangeFields(changeIndex, { title: event.target.value }),
+                      }),
+                      h('label', { className: 'sbs-muted' },
+                        h('input', {
+                          type: 'checkbox', checked: change.fields?.uncertain === true,
+                          onChange: event => setChangeFields(changeIndex, { uncertain: event.target.checked }),
+                        }), ' 存疑'))
+                  }))
+                }
                 return h('div', { className: 'sbs-subitem', key: item.id },
                   h('label', null,
                     h('input', {
@@ -2724,7 +3374,7 @@ window.__ModuleLoader__.load({
                     }),
                     ` ${item.title || MODEL_REPAIR_LABEL[item.type] || item.type}`),
                   h('div', { className: 'sbs-muted' }, item.reason || ''),
-                  h('div', { className: 'sbs-muted' }, changeText))
+                  editor)
               }),
               h('div', { className: 'sbs-actions' },
                 h('button', {
@@ -3135,7 +3785,90 @@ window.__ModuleLoader__.load({
                           change.before ? h('div', { className: 'sbs-muted' }, '修改前／删除前：', h('pre', { className: 'sbs-pre' }, JSON.stringify(change.before, null, 2))) : null,
                           change.after ? h('div', { className: 'sbs-muted' }, '修改后／新增：', h('pre', { className: 'sbs-pre' }, JSON.stringify(change.after, null, 2))) : null)),
                     })) : null,
-                h('pre', { className: 'sbs-pre' }, JSON.stringify(wbView.version?.parsed || null, null, 2)),
+                wbView.version?.rev === wbView.activeRev
+                  ? (() => {
+                    const parsed = wbView.version?.parsed || {}
+                    const entries = wbView.version?.book?.entries || []
+                    const entities = Array.isArray(parsed.entities) ? parsed.entities : []
+                    const recordGroups = WB_EDIT_KINDS.map(kind => ({
+                      kind,
+                      records: kind === 'rule'
+                        ? (Array.isArray(wbView.version?.rules) ? wbView.version.rules : [])
+                        : (Array.isArray(parsed[WB_EDIT_COLLECTIONS[kind]]) ? parsed[WB_EDIT_COLLECTIONS[kind]] : []),
+                    }))
+                    const editBusy = busy || wbEditBusy
+                    const previewTotals = wbEditPreview
+                      ? Object.values(wbEditPreview.diff?.counts || {}).reduce((sum, item) => ({
+                        added: sum.added + (item?.added || 0),
+                        modified: sum.modified + (item?.modified || 0),
+                        removed: sum.removed + (item?.removed || 0),
+                      }), { added: 0, modified: 0, removed: 0 })
+                      : { added: 0, modified: 0, removed: 0 }
+                    return h('details', { className: 'sbs-details', open: true },
+                      h('summary', null, `编辑记录（待保存 ${wbEditOps.length} 项）`),
+                      h('div', { className: 'sbs-muted' }, '可连续修改多条，预览后一次生成新版本；原版本保留。'),
+                      wbEditOps.length
+                        ? h('div', { className: 'sbs-subitem' },
+                          wbEditOps.map((op, index) => h('div', { className: 'sbs-field-row', key: `edit-op-${index}` },
+                            h('span', null, `${WB_EDIT_LABEL[op.kind] || op.kind} · ${{ add: '新增', update: '修改', delete: '删除' }[op.op] || op.op} · ${op.id || op.data?.name || op.data?.title || '新记录'}`),
+                            h('button', { type: 'button', className: 'sbs-btn', disabled: editBusy, onClick: () => removeWorldbookEditOp(index) }, '移除'))))
+                        : null,
+                      wbEditDraft ? h(BaselineRecordForm, {
+                        kind: wbEditDraft.kind,
+                        draft: wbEditDraft.draft,
+                        setDraft: draft => setWbEditDraft(prev => prev ? { ...prev, draft } : prev),
+                        onSubmit: submitWorldbookEdit,
+                        onCancel: () => setWbEditDraft(null),
+                        busy: editBusy,
+                        entities,
+                        entries,
+                        parsed,
+                        isNew: wbEditDraft.isNew,
+                      }) : null,
+                      h('div', { className: 'sbs-actions' },
+                        h('button', { type: 'button', className: 'sbs-btn', disabled: editBusy || !wbEditOps.length, onClick: previewWorldbookEdits }, wbEditBusy ? '处理中…' : '预览修改'),
+                        wbEditPreview ? h('button', { type: 'button', className: 'sbs-btn sbs-btn-primary', disabled: editBusy || !wbEditOps.length, onClick: applyWorldbookEdits }, '确认保存为新版本') : null,
+                        wbEditOps.length ? h('button', { type: 'button', className: 'sbs-btn', disabled: editBusy, onClick: () => { setWbEditOps([]); setWbEditPreview(null) } }, '清空修改') : null),
+                      wbEditPreview ? h('details', { className: 'sbs-details', open: true },
+                        h('summary', null, `修改预览（新增 ${previewTotals.added} · 修改 ${previewTotals.modified} · 删除 ${previewTotals.removed}）`),
+                        h(PagedList, {
+                          items: Array.isArray(wbEditPreview.diff?.changes) ? wbEditPreview.diff.changes : [],
+                          resetKey: `edit-preview:${wbView.id}:${wbView.version?.rev}:${wbEditOps.length}`,
+                          emptyText: '没有变化。',
+                          renderItem: (change, index) => h('details', { className: 'sbs-entry', key: `edit-preview-${change.kind}-${change.change}-${change.id || index}-${index}` },
+                            h('summary', null, `${WB_DIFF_KIND_LABEL[change.kind] || change.kind} · ${WB_DIFF_CHANGE_LABEL[change.change] || change.change} · ${change.title || change.id || '—'}`),
+                            h('div', { className: 'sbs-entry-body' },
+                              change.fields?.length ? h('div', { className: 'sbs-muted' }, `变化项：${change.fields.join('、')}`) : null,
+                              change.before ? h('div', { className: 'sbs-muted' }, '修改前／删除前：', h('pre', { className: 'sbs-pre' }, JSON.stringify(change.before, null, 2))) : null,
+                              change.after ? h('div', { className: 'sbs-muted' }, '修改后／新增：', h('pre', { className: 'sbs-pre' }, JSON.stringify(change.after, null, 2))) : null)),
+                        })) : null,
+                      h('details', { className: 'sbs-details' },
+                        h('summary', null, '逐条编辑记录'),
+                        recordGroups.map(group => h('details', { className: 'sbs-details', key: group.kind },
+                          h('summary', null, `${WB_EDIT_LABEL[group.kind]}（${group.records.length}）`),
+                          group.kind !== 'conditionGroup'
+                            ? h('div', { className: 'sbs-actions' },
+                              h('button', { type: 'button', className: 'sbs-btn', disabled: editBusy, onClick: () => beginWorldbookEdit(group.kind, null, true) }, `新增${WB_EDIT_LABEL[group.kind]}`))
+                            : null,
+                          h(PagedList, {
+                            items: group.records,
+                            resetKey: `edit-records:${wbView.id}:${wbView.version?.rev}:${group.kind}`,
+                            emptyText: `没有${WB_EDIT_LABEL[group.kind]}记录。`,
+                            renderItem: (record, index) => h('div', { className: 'sbs-subitem', key: `${group.kind}-${baselineRecordId(group.kind, record)}-${index}` },
+                              h('div', null, `${baselineRecordLabel(group.kind, record)} · ${record.manual === true ? '人工新增' : '来自来源条目'}`),
+                              h('div', { className: 'sbs-muted' }, baselineRecordId(group.kind, record)),
+                              h('div', { className: 'sbs-actions' },
+                                h('button', { type: 'button', className: 'sbs-btn', disabled: editBusy, onClick: () => beginWorldbookEdit(group.kind, record, false) }, '编辑'),
+                                group.kind !== 'conditionGroup'
+                                  ? h('button', { type: 'button', className: 'sbs-btn sbs-btn-danger', disabled: editBusy, onClick: () => deleteWorldbookRecord(group.kind, record) }, '删除')
+                                  : null)),
+                          }))),
+                      ))
+                  })()
+                  : h('div', { className: 'sbs-muted' }, '旧版本只读；切回当前版本后可编辑。'),
+                h('details', { className: 'sbs-details' },
+                  h('summary', null, '完整数据（只读）'),
+                  h('pre', { className: 'sbs-pre' }, JSON.stringify(wbView.version?.parsed || null, null, 2))),
                 h('details', { className: 'sbs-details' },
                   h('summary', null, '原条目与报告'),
                   h('pre', { className: 'sbs-pre' }, JSON.stringify({ book: wbView.version?.book, report: wbView.version?.report }, null, 2))),

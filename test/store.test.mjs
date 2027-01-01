@@ -91,13 +91,14 @@ test('重复恢复当前版本被拒绝，删除后可恢复历史版本；携�
 
 test('字段校验：实体类型、事实类别与关系参与、各类归属', () => {
   assert.deepEqual(normalizeEntityData({ entityType: 'person', name: ' 艾琳 ', aliases: '小艾, 阿艾', note: 'x' }), {
-    entityType: 'person', name: '艾琳', aliases: ['小艾', '阿艾'], note: 'x',
+    entityType: 'person', types: ['person'], name: '艾琳', aliases: ['小艾', '阿艾'], note: 'x',
   })
+  assert.deepEqual(normalizeEntityData({ entityType: 'person', types: ['organization', 'person'], name: '双面人' }).types, ['organization', 'person'])
   assert.deepEqual(normalizeFactData({ category: 'relation', title: '创办人', text: '某组织由甲、乙创办', relationType: '创办人', participants: [{ entityId: 'ent_org', role: '组织' }, { entityId: 'ent_a', role: '创办人' }, { entityId: 'ent_b', role: '创办人' }] }), {
     category: 'relation', title: '创办人', text: '某组织由甲、乙创办',
     entityRefs: ['ent_org', 'ent_a', 'ent_b'], relationType: '创办人',
     participants: [{ entityId: 'ent_org', role: '组织' }, { entityId: 'ent_a', role: '创办人' }, { entityId: 'ent_b', role: '创办人' }],
-    validFrom: '', validTo: '', note: '',
+    validFrom: '', validTo: '', note: '', uncertain: false,
   })
   assert.throws(
     () => normalizeFactData({ category: 'relation', title: '关系', text: '不足两项', relationType: '亲属', participants: [{ entityId: 'ent_a', role: '主体' }] }),
@@ -111,8 +112,9 @@ test('字段校验：实体类型、事实类别与关系参与、各类归属',
     category: 'fact', title: '甲持有钥匙', text: '甲持有铜钥匙。',
     entityRefs: ['ent_a', 'ent_obj'], relationType: '',
     participants: [{ entityId: 'ent_obj', role: '持有物' }, { entityId: 'ent_a', role: '持有者' }],
-    validFrom: '', validTo: '', note: '',
+    validFrom: '', validTo: '', note: '', uncertain: false,
   })
+  assert.equal(normalizeFactData({ category: 'fact', title: '存疑事实', text: '不确定。', uncertain: true }).uncertain, true)
   assert.deepEqual(normalizeProfileData({ ownerId: 'ent_1', category: '倾向', text: '护短' }), {
     ownerId: 'ent_1', category: '倾向', text: '护短',
   })
@@ -338,4 +340,20 @@ test('损坏的记录与操作序号不会阻断归一化', () => {
   assert.equal(store.manual.nextSeq, 5)
   assert.doesNotThrow(() => collectActiveRecords(store))
   assert.deepEqual(collectActiveRecords(store), [])
+})
+
+test('手工记录：实体多类型编辑保留子记录约束，事实可标记存疑', () => {
+  const state = createEmptyStore()
+  const added = addRecord(state, 'entity', { types: ['person', 'organization'], name: '双面人' }, AT, 'ent_multi')
+  assert.deepEqual(added.store.manual.records.ent_multi.versions[0].data.types, ['person', 'organization'])
+  const profile = addRecord(added.store, 'profileVariable', { ownerId: 'ent_multi', category: '倾向', text: '护短' }, AT, 'pv_1')
+  assert.equal(profile.id, 'pv_1')
+  assert.throws(
+    () => editRecord(profile.store, 'ent_multi', { types: ['organization'], name: '双面人' }, 1, AT, 'entity'),
+    /不能改为该类型/,
+  )
+  const edited = editRecord(profile.store, 'ent_multi', { types: ['person', 'place', 'organization'], name: '双面人' }, 1, AT, 'entity')
+  assert.deepEqual(edited.store.manual.records.ent_multi.versions.at(-1).data.types, ['person', 'place', 'organization'])
+  const fact = addRecord(edited.store, 'fact', { category: 'fact', title: '存疑', text: '不确定', uncertain: true }, AT, 'fact_u')
+  assert.equal(fact.store.manual.records.fact_u.versions.at(-1).data.uncertain, true)
 })

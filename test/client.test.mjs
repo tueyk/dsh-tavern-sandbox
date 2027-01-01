@@ -198,7 +198,7 @@ test('世界书条件组：显示变量依赖汇总与模型检查/修复的条�
   assert.match(source, /条件变量依赖/)
   assert.match(source, /condition_error/)
   assert.match(source, /update_condition_group/)
-  assert.match(source, /relatedConditionGroupIds/)
+  assert.match(source, /检查问题（待处理/)
   assert.match(source, /订正条件变体组/)
 })
 
@@ -210,4 +210,19 @@ test('世界书解析进度：跨批核对阶段计入总进度，完成前不�
   assert.match(source, /正在跨批核对/)
   assert.match(source, /正在整理解析结果/)
   assert.match(source, /Math\.min\(99, Math\.round\(85 \+ ratio \* 10\)\)/)
+})
+
+test('世界书通用编辑与检查问题工作台：支持处置、编辑记录和预览保存', () => {
+  const { source } = loadClient()
+  assert.match(source, /BaselineRecordForm/)
+  assert.match(source, /worldbook-edit-preview/)
+  assert.match(source, /worldbook-edit-apply/)
+  assert.match(source, /worldbook-issue-review/)
+  assert.match(source, /逐条编辑记录/)
+  assert.match(source, /编辑相关记录/)
+  assert.match(source, /检查问题（待处理/)
+  assert.match(source, /待保存/)
+  assert.match(source, /wbEditPreview/)
+  assert.match(source, /加入修改/)
+  assert.match(source, /items: selectedItems/)
 })
