@@ -3267,6 +3267,18 @@ window.__ModuleLoader__.load({
         setNotice('')
         setWbLocalEditor({ scope: 'new', kind, draft: { ...baselineDraftFromRecord(localFormKind(kind), {}), ...prefill } })
       }
+      // 覆盖世界书条件变体组只改标题、存疑、分支正文与引用，保留基线里的条件、变量、数据表等字段。
+      const mergeLocalConditionGroupOverride = (original, patch) => {
+        const baseCases = Array.isArray(original?.cases) ? original.cases : []
+        const cases = baseCases.map(branch => {
+          const nextCase = (Array.isArray(patch?.cases) ? patch.cases : []).find(item => item && item.id === branch?.id)
+          return nextCase ? { ...branch, text: nextCase.text } : branch
+        })
+        const next = { ...original, title: patch.title, uncertain: patch.uncertain === true, cases }
+        if (Array.isArray(patch.refs) && patch.refs.length) next.refs = patch.refs
+        else delete next.refs
+        return next
+      }
       const openLocalRecordEditor = row => {
         if (!row?.id || busyRef.current) return
         setError('')
@@ -3277,7 +3289,13 @@ window.__ModuleLoader__.load({
         const editor = wbLocalEditor
         if (!editor) return
         const formKind = localFormKind(editor.kind)
-        const data = baselineDraftToData(formKind, editor.draft)
+        let data = baselineDraftToData(formKind, editor.draft)
+        if (editor.scope === 'override' && editor.kind === 'conditionGroup') {
+          const original = wbActive
+            .flatMap(baseline => (Array.isArray(baseline.parsed?.conditionGroups) ? baseline.parsed.conditionGroups : []))
+            .find(group => group?.id === editor.id)
+          if (original) data = mergeLocalConditionGroupOverride(original, data)
+        }
         if (editor.scope === 'new') pushLocalOp({ op: 'add', kind: editor.kind, tempId: newLocalTempId(), data })
         else if (editor.scope === 'local') pushLocalOp({ op: 'update', kind: editor.kind, id: editor.id, data })
         else pushLocalOp({ op: 'override', baselineId: editor.baselineId, kind: editor.kind, id: editor.id, data })

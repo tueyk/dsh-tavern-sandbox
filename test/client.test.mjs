@@ -675,6 +675,8 @@ test('§59 第二批：世界书基线记录改走本局覆盖/隐藏，本局�
   assert.match(source, /const wbMergedActive = applyLocalOverridesToActive\(wbDisplayActive, effectiveOverrides\)/)
   assert.match(source, /const localOverrideOf = \(baselineId, kind, id\) => effectiveOverrides\.find\(op =>/)
   assert.match(source, /const openLocalOverrideEditor = \(baseline, kind, record, options = \{\}\) => \{/)
+  assert.match(source, /const mergeLocalConditionGroupOverride = \(original, patch\) => \{/)
+  assert.match(source, /if \(editor.scope === 'override' && editor.kind === 'conditionGroup'\) \{/)
   assert.match(source, /const hideLocalBaseline = \(baseline, kind, record\) => \{/)
   assert.match(source, /const restoreLocalBaseline = \(baseline, kind, record\) => \{/)
   assert.match(source, /pushLocalOp\(\{ op: 'override', baselineId: editor\.baselineId, kind: editor\.kind, id: editor\.id, data \}\)/)
