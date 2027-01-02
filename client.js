@@ -1241,6 +1241,9 @@ window.__ModuleLoader__.load({
       // §59 记忆页行内表单：编辑本局记录、新增本局四类、覆盖世界书基线记录，提交后都只进入 wbLocalOps。
       const [wbLocalEditor, setWbLocalEditor] = React.useState(null)
       const wbLocalSeqRef = React.useRef(0)
+      const wbLocalOpsRef = React.useRef([])
+      const wbLocalOpsCountRef = React.useRef(0)
+      const wbLocalOpsPersistRef = React.useRef(Promise.resolve())
       const wbEditOpsRef = React.useRef([])
       const wbEditOpsCountRef = React.useRef(0)
       const wbEditOpsPersistRef = React.useRef(Promise.resolve())
@@ -2373,6 +2376,24 @@ window.__ModuleLoader__.load({
         wbEditOpsPersistRef.current = next
       }, [wbEditOps])
 
+      // §59 本局待保存修改同步到插件临时槽：重启酒馆或重开面板后还能恢复；确认保存、清空后清除。
+      React.useEffect(() => {
+        wbLocalOpsRef.current = wbLocalOps
+        const prevCount = wbLocalOpsCountRef.current
+        wbLocalOpsCountRef.current = wbLocalOps.length
+        if (!status?.ok || !ui) return
+        const next = wbLocalOpsPersistRef.current.then(async () => {
+          try {
+            if (wbLocalOps.length) {
+              await callWrite(ui, 'local-edit-pending-save', { gameId, operations: wbLocalOps })
+            } else if (prevCount > 0) {
+              await call(ui, 'local-edit-pending-clear', { gameId })
+            }
+          } catch { /* 暂存本局待保存修改失败不阻断继续编辑；确认保存时会重新校验 */ }
+        })
+        wbLocalOpsPersistRef.current = next
+      }, [wbLocalOps])
+
       const openMemoryBaselineEditor = async (baseline, kind, record, revOverride = null, options = {}) => {
         const targetId = baselineRecordId(kind, record)
         const rev = revOverride ?? baseline?.activeRev
@@ -3015,6 +3036,30 @@ window.__ModuleLoader__.load({
             setWbEditPanelOpen(true)
             setNotice('已恢复上次未保存的世界书修改')
           } catch { /* 恢复待保存修改失败不影响页面加载 */ }
+        })()
+        return () => { alive = false }
+      }, [gameId, ui, status?.ok])
+
+      // §59 重启酒馆或重开面板后，从插件临时槽恢复记忆页未确认的本局待保存修改（单槽，只对当前对局有效）。
+      React.useEffect(() => {
+        if (!status?.ok || !ui) return undefined
+        let alive = true
+        const actionSeq = wbActionSeqRef.current
+        ;(async () => {
+          try {
+            const current = await callLarge(ui, 'local-edit-pending-read', { gameId }, gameId)
+            if (!alive || wbActionSeqRef.current !== actionSeq) return
+            const pending = current?.pending
+            const operations = Array.isArray(pending?.operations) ? pending.operations : []
+            if (!operations.length) return
+            if (wbLocalOpsRef.current.length) return
+            setWbLocalOps(operations)
+            wbLocalSeqRef.current = Math.max(wbLocalSeqRef.current, ...operations
+              .filter(op => op?.op === 'add' && typeof op.tempId === 'string')
+              .map(op => Number((/^local_(\d+)$/.exec(op.tempId) || [])[1]) || 0))
+            setWbLocalPanelOpen(true)
+            setNotice(`已恢复上次未保存的 ${operations.length} 项本局修改`)
+          } catch { /* 恢复本局待保存修改失败不影响页面加载 */ }
         })()
         return () => { alive = false }
       }, [gameId, ui, status?.ok])

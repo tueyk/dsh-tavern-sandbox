@@ -246,3 +246,79 @@ test('§59 本局新增四类：正文里提到被点名的实体时也会被召
   const other = computeRecall(state, { input: '今晚有雨吗' })
   assert.equal(other.text, '')
 })
+
+function recallBaselines() {
+  return [{
+    id: 'base_1',
+    activeRev: 2,
+    at: '2027-01-01T00:00:00.000Z',
+    parsed: {
+      entities: [
+        { key: 'person:艾琳', name: '艾琳', aliases: ['小艾'] },
+        { key: 'place:霜降城', name: '霜降城', aliases: ['北城'] },
+      ],
+      facts: [
+        { id: 'fact_gate', category: 'fact', title: '北门宵禁', text: '戌时后北门关闭', entityRefs: ['place:霜降城'] },
+        { id: 'fact_base', category: 'base', title: '魔力来源', text: '来自古神遗骸', entityRefs: [] },
+      ],
+      events: [{ id: 'event_fire', title: '北门旧事', text: '北门曾失火', placeRef: 'place:霜降城' }],
+      roleViews: [{ id: 'view_1', ownerRef: 'person:艾琳', about: '北门宵禁' }],
+      latentSettings: [{ id: 'latent_blood', title: '血月', text: '血月升起时北门会打开', condition: '血月升起', entityRefs: ['place:霜降城'] }],
+      presetNodes: [{ id: 'preset_fire', title: '北门失火', text: '三天后北门会失火', timeAnchor: '三天后', trigger: '第三天夜里' }],
+      conditionGroups: [{ id: 'group_mayor', title: '城主的选择', cases: [{ id: 'case_a', text: '城主下令开门' }, { id: 'case_b', text: '城主封城' }] }],
+    },
+    rules: [{ id: 'rule:entry:entry:0', title: '守夜规则', kind: 'entry', text: '入夜后不得靠近北门' }],
+  }]
+}
+
+test('§59 召回以记忆页数据为准：世界书基线实体、事实与结构化记录参与召回', () => {
+  const baselines = recallBaselines()
+  const result = computeRecall(createEmptyStore(), { input: '我去北城找小艾', baselines })
+  assert.match(result.text, /【世界事实／设定】/)
+  assert.match(result.text, /北门宵禁：戌时后北门关闭/)
+  assert.doesNotMatch(result.text, /魔力来源|北门旧事|北门失火|城主的选择/)
+  assert.equal(result.receipt.unlinkedFacts, 1)
+  assert.equal(result.receipt.matchedEntities.length, 2)
+
+  const structured = computeRecall(createEmptyStore(), { input: '血月升起时怎么办，守夜规则是什么', baselines })
+  assert.match(structured.text, /条件设定·血月：血月升起时北门会打开/)
+  assert.match(structured.text, /规则·守夜规则：入夜后不得靠近北门/)
+  assert.equal(structured.receipt.included.every(item => item.reason === 'phrase'), true)
+
+  // 不传基线时行为与原来一致（只按本局记录召回）。
+  assert.equal(computeRecall(createEmptyStore(), { input: '北城小艾' }).text, '')
+})
+
+test('§59 召回：本局覆盖替换基线记录内容，隐藏的基线记录与实体不再参与召回', () => {
+  const baselines = recallBaselines()
+  const state = createEmptyStore()
+  addRecord(state, 'baselineOverride', {
+    baselineId: 'base_1', kind: 'fact', recordId: 'fact_gate', action: 'update',
+    data: { category: 'fact', title: '北门新宵禁', text: '亥时后北门关闭', entityRefs: ['place:霜降城'] },
+  }, AT, 'ovr_fact')
+  addRecord(state, 'baselineOverride', {
+    baselineId: 'base_1', kind: 'rule', recordId: 'rule:entry:entry:0', action: 'delete', data: {},
+  }, AT, 'ovr_rule')
+  addRecord(state, 'baselineOverride', {
+    baselineId: 'base_1', kind: 'entity', recordId: 'person:艾琳', action: 'delete', data: {},
+  }, AT, 'ovr_entity')
+
+  const result = computeRecall(state, { input: '小艾去北城，守夜规则是什么', baselines })
+  assert.match(result.text, /北门新宵禁：亥时后北门关闭/)
+  assert.doesNotMatch(result.text, /北门宵禁：戌时后北门关闭|守夜规则/)
+  assert.equal(result.receipt.matchedEntities.some(entity => entity.name === '艾琳'), false)
+  assert.equal(result.receipt.matchedEntities.some(entity => entity.name === '霜降城'), true)
+
+  // 覆盖与隐藏只作用于召回投影，不改世界书基线数据本身。
+  assert.equal(baselines[0].parsed.facts[0].title, '北门宵禁')
+  assert.equal(baselines[0].parsed.entities[0].name, '艾琳')
+  assert.equal(baselines[0].rules[0].text, '入夜后不得靠近北门')
+
+  // 隐藏关联实体后，只引用该实体的基线事实也不再参与召回。
+  addRecord(state, 'baselineOverride', {
+    baselineId: 'base_1', kind: 'entity', recordId: 'place:霜降城', action: 'delete', data: {},
+  }, AT, 'ovr_place')
+  const hidden = computeRecall(state, { input: '北城', baselines })
+  assert.doesNotMatch(hidden.text, /北门新宵禁/)
+  assert.deepEqual(hidden.receipt.matchedEntities, [])
+})

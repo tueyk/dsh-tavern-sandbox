@@ -779,3 +779,20 @@ test('§59 本局队列纯函数：覆盖/隐藏/还原、同记录合并与基�
   assert.equal(baseline.parsed.facts.length, 1)
   assert.equal(baseline.rules[0].title, '旧规则')
 })
+
+test('§59 第三批：本局待保存修改队列持久化与恢复（插件临时槽）', () => {
+  const { source } = loadClient()
+  assert.match(source, /const wbLocalOpsRef = React\.useRef\(\[\]\)/)
+  assert.match(source, /const wbLocalOpsCountRef = React\.useRef\(0\)/)
+  assert.match(source, /const wbLocalOpsPersistRef = React\.useRef\(Promise\.resolve\(\)\)/)
+  // 队列变化即同步到插件临时槽；清空时清除。
+  assert.match(source, /callWrite\(ui, 'local-edit-pending-save', \{ gameId, operations: wbLocalOps \}\)/)
+  assert.match(source, /await call\(ui, 'local-edit-pending-clear', \{ gameId \}\)/)
+  // 重开面板或重启酒馆后按当前对局恢复；恢复后临时编号接着已恢复的最大序号。
+  assert.match(source, /callLarge\(ui, 'local-edit-pending-read', \{ gameId \}, gameId\)/)
+  assert.match(source, /setNotice\(`已恢复上次未保存的 \$\{operations\.length\} 项本局修改`\)/)
+  assert.match(source, /wbLocalSeqRef\.current = Math\.max\(wbLocalSeqRef\.current, \.\.\.operations/)
+  assert.match(source, /setWbLocalPanelOpen\(true\)/)
+  // 确认保存成功后由服务端清槽，客户端也会因队列清空触发清除。
+  assert.match(source, /setWbLocalOps\(\[\]\)\n\s+setNotice\(`已保存到本局记录：共/)
+})

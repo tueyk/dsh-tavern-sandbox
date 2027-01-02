@@ -2,6 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createMemoryService } from '../lib/service.mjs'
 import { TURN_SCHEMA, addRecord, createEmptyStore } from '../lib/store.mjs'
+import { addWorldbookVersion } from '../lib/worldbook.mjs'
+import { createEmptyPluginData } from '../lib/logs.mjs'
 
 const clone = value => value == null ? value : JSON.parse(JSON.stringify(value))
 
@@ -1017,4 +1019,123 @@ test('§59 本局待保存修改：同批新增的临时标识可被后续记录
   const event = Object.values(state.manual.records).find(record => record.kind === 'event')
   assert.equal(event.versions.at(-1).data.placeId, result.ids.tmp_place)
   assert.equal(event.versions.at(-1).data.participants[0].entityId, result.ids.tmp_place)
+})
+
+test('§59 本局待保存修改临时槽：重启后恢复，确认保存、清空与删局后清理', async () => {
+  const { host, pluginData, setTurn } = createHost()
+  const service = createMemoryService(host)
+  const operations = [
+    { op: 'add', kind: 'storyRule', tempId: 'local_1', data: { title: '宵禁', kind: 'runtime', text: '入夜后不得出门', trigger: '宵禁' } },
+    { op: 'update', kind: 'fact', id: 'fact_1', data: { category: 'fact', title: '改', text: '改', entityRefs: [] } },
+    { op: 'override', kind: 'fact', baselineId: 'base_1', id: 'fact_1', data: { title: '覆盖' } },
+    { op: 'hide', kind: 'rule', baselineId: 'base_1', id: 'rule:entry:entry:0' },
+  ]
+  const saved = await service.localEditPendingSave({ gameId: 'game-a', operations })
+  assert.equal(saved.saved, true)
+  assert.equal(saved.count, 4)
+  const slot = JSON.parse(pluginData.value).localEditPending
+  assert.equal(slot.gameId, 'game-a')
+  assert.equal(slot.operations.length, 4)
+
+  // 模拟重启：新服务实例仍能从插件临时槽读到当前对局的待保存修改。
+  const restarted = createMemoryService(host)
+  const read = await restarted.localEditPendingRead({ gameId: 'game-a' })
+  assert.deepEqual(read.pending.operations, operations)
+  assert.equal((await restarted.localEditPendingRead({ gameId: 'game-b' })).pending, null)
+
+  // 格式校验：空列表、非法的动作/类型/缺少字段都拒绝。
+  await assert.rejects(
+    () => restarted.localEditPendingSave({ gameId: 'game-a', operations: [] }),
+    error => error.code === 'INVALID_ARGUMENT',
+  )
+  await assert.rejects(
+    () => restarted.localEditPendingSave({ gameId: 'game-a', operations: [{ op: 'add', kind: 'conditionGroup', data: { title: '组', cases: [] } }] }),
+    error => error.code === 'INVALID_ARGUMENT',
+  )
+  await assert.rejects(
+    () => restarted.localEditPendingSave({ gameId: 'game-a', operations: [{ op: 'delete', kind: 'conditionGroup', id: 'cgroup_1' }] }),
+    error => error.code === 'INVALID_ARGUMENT',
+  )
+  await assert.rejects(
+    () => restarted.localEditPendingSave({ gameId: 'game-a', operations: [{ op: 'override', kind: 'fact', baselineId: '', id: 'fact_1', data: {} }] }),
+    error => error.code === 'INVALID_ARGUMENT',
+  )
+
+  // 清空接口只清当前对局的槽。
+  assert.equal((await restarted.localEditPendingClear({ gameId: 'game-b' })).cleared, false)
+  assert.equal((await restarted.localEditPendingClear({ gameId: 'game-a' })).cleared, true)
+  assert.equal((await restarted.localEditPendingRead({ gameId: 'game-a' })).pending, null)
+
+  // 确认保存（local-edit-apply）成功后清槽。
+  setTurn('game-a', 1, 'v1')
+  await restarted.localEditPendingSave({ gameId: 'game-a', operations })
+  await restarted.localEditApply({ gameId: 'game-a', operations: [{ op: 'add', kind: 'storyRule', data: { title: '规则', kind: 'runtime', text: '正文' } }] })
+  assert.equal((await restarted.localEditPendingRead({ gameId: 'game-a' })).pending, null)
+
+  // 删局时清理临时槽。
+  await restarted.localEditPendingSave({ gameId: 'game-a', operations })
+  await restarted.forgetGame('game-a')
+  assert.equal(JSON.parse(pluginData.value).localEditPending, null)
+})
+
+test('§59 召回以记忆页数据为准：世界书基线参与召回并随本局覆盖与隐藏变化', async () => {
+  const { host, pluginData, setTurn } = createHost()
+  const plugin = createEmptyPluginData()
+  const source = { kind: 'standalone', path: 'worldbooks/recall.json' }
+  const parsed = {
+    entities: [
+      { key: 'person:艾琳', entityType: 'person', name: '艾琳', aliases: ['小艾'], note: '', sources: ['entry:0'], uncertain: false },
+      { key: 'place:霜降城', entityType: 'place', name: '霜降城', aliases: ['北城'], note: '', sources: ['entry:0'], uncertain: false },
+    ],
+    facts: [
+      { id: 'fact_gate', category: 'fact', title: '北门宵禁', text: '戌时后北门关闭', entityRefs: ['place:霜降城'], participants: [], sources: ['entry:0'], uncertain: false },
+    ],
+    events: [], roleViews: [], latentSettings: [], presetNodes: [], conditionGroups: [],
+  }
+  const { baseline } = addWorldbookVersion(plugin.worldbooks, {
+    source,
+    name: '召回书',
+    book: { name: '召回书', source, entries: [] },
+    parsed,
+    report: { counts: { entities: 2, facts: 1 }, unresolved: [], uncertain: [], conditionalUntriggered: [] },
+    rules: [{ id: 'rule:entry:entry:0', title: '守夜规则', kind: 'entry', text: '入夜后不得靠近北门', trigger: '' }],
+    at: '2027-01-01T00:00:00.000Z',
+  })
+  pluginData.value = JSON.stringify(plugin)
+  const service = createMemoryService(host)
+  setTurn('game-a', 1, 'v1')
+
+  let text = await service.recallText({ gameId: 'game-a', input: '我去北城' })
+  assert.match(text, /北门宵禁：戌时后北门关闭/)
+  assert.doesNotMatch(text, /守夜规则/)
+
+  // 隐藏北门宵禁、覆盖守夜规则：召回以本局最新记忆为准。
+  await service.localEditApply({
+    gameId: 'game-a',
+    operations: [
+      { op: 'hide', kind: 'fact', baselineId: baseline.id, id: 'fact_gate' },
+      {
+        op: 'override', kind: 'rule', baselineId: baseline.id, id: 'rule:entry:entry:0',
+        data: { id: 'rule:entry:entry:0', title: '守夜规则', kind: 'entry', text: '入夜后不得靠近北门（本局修订）', trigger: '', sources: [] },
+      },
+    ],
+  })
+  text = await service.recallText({ gameId: 'game-a', input: '我去北城，守夜规则是什么' })
+  assert.doesNotMatch(text, /北门宵禁/)
+  assert.match(text, /规则·守夜规则：入夜后不得靠近北门（本局修订）/)
+
+  // 还原基线后恢复原内容。
+  await service.localEditApply({
+    gameId: 'game-a',
+    operations: [
+      { op: 'restore-baseline', kind: 'fact', baselineId: baseline.id, id: 'fact_gate' },
+      { op: 'restore-baseline', kind: 'rule', baselineId: baseline.id, id: 'rule:entry:entry:0' },
+    ],
+  })
+  text = await service.recallText({ gameId: 'game-a', input: '我去北城' })
+  assert.match(text, /北门宵禁：戌时后北门关闭/)
+  // 世界书基线本身未被本局覆盖改动。
+  const stored = JSON.parse(pluginData.value).worldbooks.baselines[baseline.id].versions[0]
+  assert.equal(stored.parsed.facts[0].title, '北门宵禁')
+  assert.equal(stored.rules[0].text, '入夜后不得靠近北门')
 })
