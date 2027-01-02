@@ -25,6 +25,7 @@ import {
   isRuleEntry,
   isStructureMarkerEntry,
   normalizeBookEntries,
+  normalizeWorldbookAgentSession,
   normalizeWorldbookParseInputBudgetK,
   normalizeWorldbookProposal,
   normalizeWorldbooks,
@@ -3524,4 +3525,170 @@ test('服务：检查并修复 Agent 动作修复模型 finding 后不再保留�
   const applied = await service.worldbookAgentApply({ gameId: 'game-a', draftId: status.result.draftId })
   const quality = await service.worldbookQuality({ gameId: 'game-a', id: applied.id, rev: applied.rev })
   assert.equal(quality.issues.filter(issue => issue.source === 'model' && issue.title === '模型矛盾').length, 0)
+})
+
+function agentSessionLlm(setup) {
+  setup.llm.stream = async function* (request) {
+    const system = String(request?.system || '')
+    const user = String(request?.messages?.[0]?.content?.[0]?.text || '')
+    if (system.includes('检查并修复 Agent')) {
+      const payload = agentPromptPayload(request)
+      const decisions = (payload.issues || []).map(issue => ({
+        issueId: issue.id,
+        status: issue.source === 'model' ? 'deferred' : 'ignored',
+        note: issue.source === 'model' ? '留给人工核对' : '程序问题暂不改动',
+      }))
+      yield { type: 'text-delta', text: JSON.stringify({ decisions, actions: [], findings: [], summary: '会话测试' }) }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+      return
+    }
+    if (user.includes('模式：scan')) {
+      yield {
+        type: 'text-delta',
+        text: JSON.stringify({
+          judgments: [],
+          findings: [{
+            category: 'contradiction', severity: 'medium', title: '需人工核对矛盾',
+            description: '两条事实互相矛盾', evidence: 'fact_1 与 fact_2',
+            relatedFactIds: ['fact_1', 'fact_2'], suggestedAction: 'edit',
+          }],
+        }),
+      }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+      return
+    }
+    yield { type: 'text-delta', text: JSON.stringify({ judgments: [], findings: [], clusters: [] }) }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  }
+}
+
+test('§49 临时会话槽：草稿与结论跨重启恢复、确认后保留待人工问题、孤儿处置只标注不删', async () => {
+  const setup = createWorldbookHost()
+  setup.pluginData.value = JSON.stringify(seededQualityPlugin())
+  agentSessionLlm(setup)
+  const baselineId = sourceKeyOf(EXTRA_SOURCE)
+  const service = createMemoryService(setup.host, { getLlm: () => setup.llm })
+  const started = await service.worldbookAgentStart({ gameId: 'game-a', id: baselineId })
+  const status = await waitWorldbookAgent(service, started.taskId)
+  assert.equal(status.status, 'succeeded')
+  const raw = JSON.parse(setup.pluginData.value)
+  const session = raw.worldbookAgentSession
+  assert.ok(session)
+  assert.equal(session.gameId, 'game-a')
+  assert.equal(session.baselineId, baselineId)
+  assert.equal(session.rev, 1)
+  assert.equal(session.draft.draftId, status.result.draftId)
+  assert.ok(session.draft.parsedDelta || session.draft.parsed)
+  assert.equal(session.check.kind, 'agent')
+  assert.ok(session.check.findings.some(item => item.title === '需人工核对矛盾'))
+  assert.equal(raw.worldbooks.baselines[baselineId].versions.length, 1)
+  const exportDoc = buildExportDocument(createEmptyStore(), new Date(), raw.worldbooks)
+  assert.equal(Object.hasOwn(exportDoc, 'worldbookAgentSession'), false)
+
+  // 模拟重启酒馆：新建服务实例，内存 Map 全部清空
+  const restarted = createMemoryService(setup.host, { getLlm: () => setup.llm })
+  const current = await restarted.worldbookAgentCurrent({ gameId: 'game-a' })
+  assert.equal(current.draft?.draftId, status.result.draftId)
+  assert.equal(current.check?.kind, 'agent')
+  assert.equal(current.stale, false)
+  const draft = await restarted.worldbookAgentDraft({ gameId: 'game-a', draftId: status.result.draftId })
+  assert.equal(draft.invalid, false)
+  assert.ok(draft.conclusions.some(item => item.status === 'deferred' && item.note === '留给人工核对'))
+  assert.ok(draft.diff && typeof draft.diff === 'object')
+  const beforeApply = await restarted.worldbookQuality({ gameId: 'game-a', id: baselineId })
+  const modelIssue = beforeApply.issues.find(issue => issue.source === 'model' && issue.title === '需人工核对矛盾')
+  assert.ok(modelIssue)
+  assert.equal(modelIssue.disposition.status, 'open')
+  assert.equal(beforeApply.check.kind, 'agent')
+
+  const applied = await restarted.worldbookAgentApply({ gameId: 'game-a', draftId: status.result.draftId })
+  assert.equal(applied.versionCreated, false)
+  assert.equal(JSON.parse(setup.pluginData.value).worldbookAgentSession.draft, null)
+
+  // 再次重启：已确认草稿留下的待人工问题仍在
+  const restarted2 = createMemoryService(setup.host, { getLlm: () => setup.llm })
+  const afterApply = await restarted2.worldbookQuality({ gameId: 'game-a', id: baselineId })
+  assert.ok(afterApply.issues.some(issue => issue.source === 'model'
+    && issue.title === '需人工核对矛盾'
+    && issue.disposition.status === 'deferred'
+    && issue.disposition.note === '留给人工核对'))
+  const reviewedId = afterApply.issues.find(issue => issue.source === 'model').id
+  await restarted2.worldbookIssueReview({
+    gameId: 'game-a', id: baselineId, rev: 1, issueKey: reviewedId, status: 'deferred', note: '留给人工复查',
+  })
+  await restarted2.worldbookAgentDiscard({ gameId: 'game-a', draftId: '', clearSession: true })
+  assert.equal(JSON.parse(setup.pluginData.value).worldbookAgentSession, null)
+  const afterClear = await restarted2.worldbookQuality({ gameId: 'game-a', id: baselineId })
+  assert.equal(afterClear.issues.some(issue => issue.source === 'model'), false)
+  assert.equal(afterClear.orphanReviews.length, 1)
+  assert.equal(afterClear.orphanReviews[0].id, reviewedId)
+  assert.equal(afterClear.orphanReviews[0].note, '留给人工复查')
+  assert.equal(JSON.parse(setup.pluginData.value).worldbooks.baselines[baselineId].versions[0].reviews[reviewedId].note, '留给人工复查')
+})
+
+test('§49 临时会话槽：基线版本变化即失效，回退旧版本不复活旧检查结论', async () => {
+  const setup = createWorldbookHost()
+  setup.pluginData.value = JSON.stringify(seededQualityPlugin())
+  agentSessionLlm(setup)
+  const baselineId = sourceKeyOf(EXTRA_SOURCE)
+  const service = createMemoryService(setup.host, { getLlm: () => setup.llm })
+  const started = await service.worldbookAgentStart({ gameId: 'game-a', id: baselineId })
+  const status = await waitWorldbookAgent(service, started.taskId)
+  assert.equal(status.status, 'succeeded')
+  const edited = await service.worldbookEditApply({
+    gameId: 'game-a', id: baselineId, rev: 1,
+    operations: [{ op: 'update', kind: 'fact', id: 'fact_1', data: { title: '人工改名' } }],
+  })
+  assert.equal(edited.rev, 2)
+  assert.equal(JSON.parse(setup.pluginData.value).worldbookAgentSession, null)
+  const afterEdit = await service.worldbookQuality({ gameId: 'game-a', id: baselineId })
+  assert.equal(afterEdit.check, null)
+  assert.equal(afterEdit.issues.some(issue => issue.source === 'model'), false)
+  await assert.rejects(
+    () => service.worldbookAgentDraft({ gameId: 'game-a', draftId: status.result.draftId }),
+    error => error.code === 'NOT_FOUND',
+  )
+  await assert.rejects(
+    () => service.worldbookAgentApply({ gameId: 'game-a', draftId: status.result.draftId }),
+    error => error.code === 'NOT_FOUND',
+  )
+  await service.worldbookRestore({ gameId: 'game-a', id: baselineId, rev: 1 })
+  const afterRestore = await service.worldbookQuality({ gameId: 'game-a', id: baselineId })
+  assert.equal(afterRestore.check, null)
+  assert.equal(afterRestore.issues.some(issue => issue.source === 'model'), false)
+})
+
+test('§49 临时会话槽：独立模型检查结论跨重启恢复，体积淘汰不删除会话槽', async () => {
+  const setup = createWorldbookHost()
+  setup.pluginData.value = JSON.stringify(seededQualityPlugin())
+  agentSessionLlm(setup)
+  const baselineId = sourceKeyOf(EXTRA_SOURCE)
+  const service = createMemoryService(setup.host, { getLlm: () => setup.llm })
+  const started = await service.worldbookModelCheckStart({ gameId: 'game-a', id: baselineId })
+  await waitFor(async () => (await service.worldbookModelCheckStatus({ gameId: 'game-a', taskId: started.taskId })).status === 'succeeded')
+  const raw = JSON.parse(setup.pluginData.value)
+  assert.equal(raw.worldbookAgentSession.check.kind, 'model')
+  assert.equal(raw.worldbookAgentSession.draft, null)
+  const restarted = createMemoryService(setup.host, { getLlm: () => setup.llm })
+  const current = await restarted.worldbookModelCheckCurrent({ gameId: 'game-a' })
+  assert.equal(current.result?.id, baselineId)
+  assert.equal(current.result?.rev, 1)
+  assert.ok(current.result.findings.some(item => item.title === '需人工核对矛盾'))
+  const quality = await restarted.worldbookQuality({ gameId: 'game-a', id: baselineId })
+  assert.equal(quality.check.kind, 'model')
+  assert.ok(quality.issues.some(issue => issue.source === 'model' && issue.title === '需人工核对矛盾'))
+  await assert.rejects(
+    () => restarted.worldbookModelRepairPlan({ gameId: 'game-a', id: baselineId }),
+    error => error.code === 'MODEL_OUTPUT_INVALID',
+  )
+  assert.ok(JSON.parse(setup.pluginData.value).games['game-a'].logs.some(item =>
+    item.category === 'worldbook-model-repair' && /参考已有模型检查（判断 0 条、问题 1 条）/.test(item.message)))
+  const fitted = fitPluginData(raw, 1)
+  assert.ok(fitted.bytes > 1)
+  assert.ok(fitted.doc.worldbookAgentSession)
+  assert.equal(normalizeWorldbookAgentSession({
+    ...raw.worldbookAgentSession,
+    check: { ...raw.worldbookAgentSession.check, findings: Array(500).fill({ title: 'x' }) },
+  }).check.findings.length, 400)
+  assert.equal(normalizeWorldbookAgentSession(null), null)
 })

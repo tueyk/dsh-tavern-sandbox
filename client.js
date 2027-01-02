@@ -233,6 +233,7 @@ window.__ModuleLoader__.load({
       ['all', '全部'], ['open', '待处理'], ['resolved', '已处理'], ['ignored', '已忽略'], ['falsePositive', '误报'], ['deferred', '稍后处理'],
     ]
     const WB_ISSUE_SOURCE_LABEL = { program: '程序检查', model: '模型检查' }
+    const WB_CHECK_KIND_LABEL = { agent: 'Agent 检查', model: '模型检查', parseAgent: '解析 Agent 检查' }
     const baselineRecordId = (kind, record) => kind === 'entity'
       ? String(record?.key || '')
       : String(record?.id || '')
@@ -994,6 +995,7 @@ window.__ModuleLoader__.load({
       const [wbAgentStarting, setWbAgentStarting] = React.useState(false)
       const [wbAgentDraft, setWbAgentDraft] = React.useState(null)
       const [wbAgentBusy, setWbAgentBusy] = React.useState(false)
+      const [wbAgentSessionStale, setWbAgentSessionStale] = React.useState(false)
       const [wbEditDraft, setWbEditDraft] = React.useState(null)
       const [wbEditOps, setWbEditOps] = React.useState([])
       const [wbEditPreview, setWbEditPreview] = React.useState(null)
@@ -1005,7 +1007,6 @@ window.__ModuleLoader__.load({
       const gameIdRef = React.useRef(gameId)
       const gameEpochRef = React.useRef(0)
       const wbActionSeqRef = React.useRef(0)
-      const autoQualityKeyRef = React.useRef('')
       if (gameIdRef.current !== gameId) {
         gameIdRef.current = gameId
         gameEpochRef.current += 1
@@ -1095,7 +1096,7 @@ window.__ModuleLoader__.load({
         setWbEditBusy(false)
         setWbIssueFilter('all')
         setWbIssueNotes({})
-        autoQualityKeyRef.current = ''
+        setWbAgentSessionStale(false)
       }, [gameId, ui])
 
       React.useEffect(() => {
@@ -1836,6 +1837,7 @@ window.__ModuleLoader__.load({
           if (!stillCurrent()) return
           setWbAgentDraft(null)
           setWbAgentJob(null)
+          setWbAgentSessionStale(false)
           setNotice(result.versionCreated
             ? `已应用 Agent 草稿，生成 v${result.rev}，改动 ${result.changed} 项；原版本已保留`
             : `已保存 Agent 结论与处置（未生成新版本）`)
@@ -1871,7 +1873,29 @@ window.__ModuleLoader__.load({
           await call(ui, 'worldbook-agent-discard', { gameId, draftId: wbAgentDraft.draftId })
           if (!stillCurrent()) return
           setWbAgentDraft(null)
+          setWbQuality(null)
+          setWbAgentSessionStale(false)
           setNotice('已放弃 Agent 草稿')
+        } catch (failure) {
+          if (stillCurrent()) setError(errorText(failure))
+        } finally {
+          if (stillCurrent()) setWbAgentBusy(false)
+        }
+      }
+
+      const clearWorldbookAgentSession = async () => {
+        if (wbAgentBusy || busyRef.current) return
+        const stillCurrent = gameGuard()
+        if (typeof window.confirm === 'function' && !window.confirm('清除当前失效的检查会话临时数据？不会修改基线版本。')) return
+        setWbAgentBusy(true)
+        setError('')
+        try {
+          await call(ui, 'worldbook-agent-discard', { gameId, draftId: '', clearSession: true })
+          if (!stillCurrent()) return
+          setWbAgentDraft(null)
+          setWbQuality(null)
+          setWbAgentSessionStale(false)
+          setNotice('已清除失效的检查会话')
         } catch (failure) {
           if (stillCurrent()) setError(errorText(failure))
         } finally {
@@ -1919,7 +1943,9 @@ window.__ModuleLoader__.load({
                 try {
                   const current = await call(ui, 'worldbook-agent-current', { gameId })
                   if (!alive) return
+                  setWbAgentSessionStale(Boolean(current?.stale))
                   if (current?.draft?.draftId) await loadWorldbookAgentDraft(current.draft.draftId)
+                  else if (current?.check?.id) await checkWorldbookQuality({ id: current.check.id, rev: current.check.rev })
                 } catch { /* 恢复失败时不显示误导性的任务错误 */ }
                 return
               }
@@ -2664,17 +2690,6 @@ window.__ModuleLoader__.load({
       }, [tab, gameId, status?.ok])
 
       React.useEffect(() => {
-        if (!status?.ok || tab !== 'worldbook' || wbBaselinesLoading) return
-        const baseline = wbBaselines.find(item => item.activeRev)
-        if (!baseline || wbQualityLoading) return
-        if (wbQuality && wbQuality.id === baseline.id && wbQuality.rev === baseline.activeRev) return
-        const key = `${gameId}:${baseline.id}:${baseline.activeRev}`
-        if (autoQualityKeyRef.current === key) return
-        autoQualityKeyRef.current = key
-        checkWorldbookQuality({ id: baseline.id, name: baseline.name, rev: baseline.activeRev })
-      }, [status?.ok, tab, gameId, wbBaselines, wbBaselinesLoading, wbQuality, wbQualityLoading])
-
-      React.useEffect(() => {
         if (!status?.ok || !ui) return undefined
         let alive = true
         const actionSeq = wbActionSeqRef.current
@@ -2682,6 +2697,7 @@ window.__ModuleLoader__.load({
           try {
             const current = await call(ui, 'worldbook-agent-current', { gameId })
             if (!alive || wbActionSeqRef.current !== actionSeq) return
+            setWbAgentSessionStale(Boolean(current?.stale))
             const job = current?.job
             if (job?.taskId && job.status === 'running') {
               setWbAgentJob(prev => prev?.taskId === job.taskId ? prev : {
@@ -2697,7 +2713,16 @@ window.__ModuleLoader__.load({
               return
             }
             const draft = current?.draft
-            if (draft?.draftId) await loadWorldbookAgentDraft(draft.draftId)
+            if (draft?.draftId) {
+              await loadWorldbookAgentDraft(draft.draftId)
+              if (alive) await checkWorldbookQuality({ id: draft.baselineId, rev: draft.rev })
+              return
+            }
+            const check = current?.check
+            if (check?.id) {
+              await checkWorldbookQuality({ id: check.id, rev: check.rev })
+              if (alive) setNotice('已恢复上次检查结论与待处理问题')
+            }
           } catch { /* 恢复检查并修复草稿不影响页面加载 */ }
         })()
         return () => { alive = false }
@@ -3720,12 +3745,14 @@ window.__ModuleLoader__.load({
             h('div', { className: 'sbs-card-title' }, '检查与修复'),
             h('div', { className: 'sbs-muted' }, '由 Agent 检查问题并在隔离草稿里提出修复动作与逐条结论；草稿不会修改当前基线，确认后才会保存。'),
             job?.status === 'failed' ? h('div', { className: 'sbs-error' }, `检查并修复失败：${job.error || '未知错误'}`) : null,
+            wbAgentSessionStale ? h('div', { className: 'sbs-warning' }, '上次检查会话已失效（基线版本已变化），本版本尚未检查；可重新检查并修复或清除失效会话。') : null,
             h('div', { className: 'sbs-actions' },
               h('button', {
                 type: 'button', className: 'sbs-btn sbs-btn-primary',
                 disabled: busy || wbAgentStarting || wbAgentJob?.status === 'running',
                 onClick: () => startWorldbookAgent(agentTarget),
-              }, wbAgentStarting ? '启动中…' : job?.status === 'failed' ? '重新检查并修复' : '检查并修复')))
+              }, wbAgentStarting ? '启动中…' : job?.status === 'failed' ? '重新检查并修复' : '检查并修复'),
+              wbAgentSessionStale ? h('button', { type: 'button', className: 'sbs-btn', disabled: wbAgentBusy || busy, onClick: clearWorldbookAgentSession }, '清除失效会话') : null))
         }
         return h('div', { className: 'sbs-card' },
           h('div', { className: 'sbs-card-title' }, '检查与修复'),
@@ -3749,6 +3776,7 @@ window.__ModuleLoader__.load({
             : null,
           draft
             ? h(React.Fragment, null,
+              draft.invalid ? h('div', { className: 'sbs-warning' }, '这份草稿基于旧基线版本，已失效，不能确认应用；可放弃草稿并重新检查。') : null,
               h('div', { className: 'sbs-muted' }, `草稿：${draft.name} v${draft.rev} · 创建于 ${draft.createdAt || '—'} · 确认前不会修改当前基线`),
               h('div', { className: 'sbs-muted' }, `结论 ${draft.counts?.total || 0} 条：已修复 ${draft.counts?.fixed || 0} · 已忽略 ${draft.counts?.ignored || 0} · 已解决 ${draft.counts?.resolved || 0} · 误报 ${draft.counts?.falsePositive || 0} · 稍后处理 ${draft.counts?.deferred || 0} · 待人工 ${draft.counts?.pending || 0} · 数据改动 ${draft.changed || 0} 项`),
               (draft.counts?.pending || 0) > 0
@@ -3797,7 +3825,7 @@ window.__ModuleLoader__.load({
               h('div', { className: 'sbs-actions' },
                 h('button', {
                   type: 'button', className: 'sbs-btn sbs-btn-primary',
-                  disabled: wbAgentBusy || busy || Boolean(wbAgentJob?.status === 'running'),
+                  disabled: wbAgentBusy || busy || draft.invalid || Boolean(wbAgentJob?.status === 'running'),
                   onClick: applyWorldbookAgentDraft,
                 }, wbAgentBusy ? '处理中…' : draft.changed ? '确认应用草稿（生成新版本）' : '确认保存结论与处置'),
                 h('button', { type: 'button', className: 'sbs-btn', disabled: wbAgentBusy || busy, onClick: discardWorldbookAgentDraft }, '放弃草稿')))
@@ -3841,11 +3869,33 @@ window.__ModuleLoader__.load({
         const hasRepairActions = canModelRepair || missing.length > 0 || profileCandidates.length > 0 || groups.length > 0 || Boolean(wbModelRepairPlan) || wbModelRepairBusy
         const qualityBaseline = wbBaselines.find(baseline => baseline.id === wbQuality.id)
         const qualityStale = Boolean(qualityBaseline && qualityBaseline.activeRev !== wbQuality.rev)
+        const qualityCheck = wbQuality.check || null
+        const orphanReviews = Array.isArray(wbQuality.orphanReviews) ? wbQuality.orphanReviews : []
+        const programTarget = qualityBaseline
+          ? { id: qualityBaseline.id, name: qualityBaseline.name, rev: qualityBaseline.activeRev }
+          : { id: wbQuality.id, name: wbQuality.name, rev: wbQuality.rev }
         return h('div', { className: 'sbs-card' },
           h('div', { className: 'sbs-card-title' }, `基线版本质量检查：${wbQuality.name} v${wbQuality.rev}`),
           h('div', { className: 'sbs-muted' }, `漏解析条目 ${missing.length} · 未解析 ${unresolved.length} · 待归入人物档案 ${profileCandidates.length} · 重复项 ${groups.length} 组 · 同名多类型 ${sameName.length} 组 · 共享别名 ${sharedAliases.length} 个 · 条件组问题 ${conditionIssues.length} 处 · 角色视角问题 ${roleViewIssueCount} 条`),
+          h('div', { className: 'sbs-muted' }, qualityCheck
+            ? `上次检查：${WB_CHECK_KIND_LABEL[qualityCheck.kind] || qualityCheck.kind || '检查'} · ${formatLocalDateTime(qualityCheck.checkedAt)}（v${qualityCheck.rev}）；「程序检查」为本地规则、非模型扫描。`
+            : '本版本尚未进行检查；「程序检查」为本地规则、非模型扫描。'),
           qualityStale ? h('div', { className: 'sbs-warning' }, `当前使用的基线版本已是 v${qualityBaseline.activeRev}，这里显示的是 v${wbQuality.rev} 的检查结果；请重新检查当前版本后再修复。`) : null,
-          h('details', { className: 'sbs-details', open: true },
+          orphanReviews.length
+            ? h('details', { className: 'sbs-details' },
+              h('summary', null, `历史处置 ${orphanReviews.length} 条（原问题已不可恢复）`),
+              h('div', { className: 'sbs-muted' }, '以下处置保存在当前版本中，但对应的模型／Agent 检查问题已不可恢复，仅保留供查阅，不会自动删除。'),
+              orphanReviews.map(item => h('div', { className: 'sbs-subitem', key: item.id },
+                h('div', null, `${item.id} · ${WB_ISSUE_STATUS_LABEL[item.status] || item.status || '待处理'}`),
+                item.note ? h('div', { className: 'sbs-muted' }, `备注：${item.note}`) : null)))
+            : null,
+          h('div', { className: 'sbs-actions' },
+            h('button', {
+              type: 'button', className: 'sbs-btn',
+              disabled: busy || busyQuality || qualityStale,
+              onClick: () => checkWorldbookQuality(programTarget),
+            }, '程序检查（本地）')),
+          h('details', { className: 'sbs-details' },
             h('summary', null, `检查问题（待处理 ${issueCount('open')} · 共 ${qualityIssues.length} 条）`),
             h('div', { className: 'sbs-actions' },
               WB_ISSUE_FILTERS.map(([value, label]) => h('button', {
@@ -4632,7 +4682,7 @@ window.__ModuleLoader__.load({
               h('div', { className: 'sbs-card' },
                 h('div', { className: 'sbs-card-title' }, '已导入的世界书基线版本'),
                 h('div', { className: 'sbs-muted' }, '按来源跨对局共享；每个版本包含原条目、解析结果、规则与报告。切换版本会影响所有使用该来源的对局。'),
-                h('div', { className: 'sbs-muted' }, '检查与修复统一在本页的“检查与修复”卡片中进行；程序检查在本地完成，Agent 会调用模型并消耗额度，只生成草稿与逐条结论，确认后才生成新版本。'),
+                h('div', { className: 'sbs-muted' }, '检查与修复统一在本页的“检查与修复”卡片中进行；程序检查（本地）需手动点击，Agent 会调用模型并消耗额度，只生成草稿与逐条结论，确认后才生成新版本。检查临时内容只防重启与切页丢失，不进入导出包。'),
                 h('div', { className: 'sbs-actions' },
                   h('button', { type: 'button', className: 'sbs-btn', disabled: wbBaselinesLoading, onClick: loadWorldbookBaselines }, wbBaselinesLoading ? '读取中…' : '刷新基线')),
                 wbQualityLoading ? h('div', { className: 'sbs-muted' }, '正在程序检查…') : null,
