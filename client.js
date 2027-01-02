@@ -1205,6 +1205,7 @@ window.__ModuleLoader__.load({
       const [wbEditOps, setWbEditOps] = React.useState([])
       const [wbEditPreview, setWbEditPreview] = React.useState(null)
       const [wbEditBusy, setWbEditBusy] = React.useState(false)
+      const [wbEditPanelOpen, setWbEditPanelOpen] = React.useState(true)
       const [wbIssueFilter, setWbIssueFilter] = React.useState('all')
       const [wbIssueNotes, setWbIssueNotes] = React.useState({})
       const busyRef = React.useRef(false)
@@ -1221,6 +1222,11 @@ window.__ModuleLoader__.load({
         const epoch = gameEpochRef.current
         return () => gameIdRef.current === id && gameEpochRef.current === epoch
       }
+
+      // 待保存修改栏的折叠状态由用户决定，切换子页签不重置；待保存修改清空后恢复默认展开。
+      React.useEffect(() => {
+        if (!wbEditOps.length && !wbEditPreview && !wbEditDraft) setWbEditPanelOpen(true)
+      }, [wbEditOps.length, wbEditPreview, wbEditDraft])
 
       React.useEffect(() => {
         let alive = true
@@ -3988,7 +3994,8 @@ window.__ModuleLoader__.load({
         return h('details', {
           id: 'sbs-worldbook-edit-panel',
           className: 'sbs-details',
-          open: true,
+          open: wbEditPanelOpen,
+          onToggle: event => setWbEditPanelOpen(event.currentTarget.open),
         },
           h('summary', null, showNewForm ? `新增${WB_EDIT_LABEL[wbEditDraft.kind] || '记录'}` : `待保存修改（${wbEditOps.length} 项）`),
           h('div', { className: 'sbs-muted' }, `当前基线：${wbView.name} v${wbView.version?.rev}。可连续修改多条，预览后一次保存为新版本；原版本保留。`),

@@ -546,3 +546,17 @@ test('界面收口：无别名不显示别名行，引用展示不暴露内部�
   // 分支条件与来源条件组仍照常展示。
   assert.match(source, /`来源条件组：\$\{target\.group\.title \|\| '条件组'\} · \$\{wbCaseLabel\(target\.group, target\.branch, index\)\} · 条件：\$\{conditionGuardText\(target\.branch\.conditions\)\}`/)
 })
+
+test('待保存修改栏折叠状态：切换子页签不强制展开，清空后恢复默认展开', () => {
+  const { source } = loadClient()
+  assert.match(source, /const \[wbEditPanelOpen, setWbEditPanelOpen\] = React\.useState\(true\)/)
+  // 面板展开状态由 state 控制，用户折叠后切换子页签重挂载仍保持折叠。
+  const panel = source.match(/return h\('details', \{\n\s*id: 'sbs-worldbook-edit-panel',[\s\S]*?\n\s*\},\n\s*h\('summary', null, showNewForm/)
+  assert.ok(panel, '未找到待保存修改栏 details 定义')
+  assert.match(panel[0], /open: wbEditPanelOpen,/)
+  assert.match(panel[0], /onToggle: event => setWbEditPanelOpen\(event\.currentTarget\.open\),/)
+  assert.equal(panel[0].includes('open: true'), false)
+  // 待保存修改清空后（或编辑草稿取消后）恢复默认展开，下次编辑重新展开。
+  assert.match(source, /if \(!wbEditOps\.length && !wbEditPreview && !wbEditDraft\) setWbEditPanelOpen\(true\)/)
+  assert.match(source, /\}, \[wbEditOps\.length, wbEditPreview, wbEditDraft\]\)/)
+})
