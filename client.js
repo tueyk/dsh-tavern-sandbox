@@ -42,7 +42,20 @@ window.__ModuleLoader__.load({
       ['all', '全部'], ['entity', '实体'], ['fact', '事实与关系'], ['event', '事件'], ['roleView', '角色视角'],
       ['conditionGroup', '条件变体组'], ['latentSetting', '条件设定'], ['presetNode', '预设节点'], ['rule', '规则与机制'],
     ]
+    // §61 基线编辑页的子分类筛选：仅当用户点中实体、事实与关系、规则与机制这三类时才显示。
+    const WB_BASELINE_SUB_FILTERS = {
+      entity: [['all', '全部'], ...ENTITY_TYPES],
+      fact: [['all', '全部'], ['fact', '事实'], ['relation', '关系'], ['profile', '人物档案']],
+      rule: [['all', '全部'], ['whole', '整条规则'], ['runtime', '运行规则']],
+    }
     const factCategoryOf = value => value === 'relation' ? 'relation' : value === 'profile' ? 'profile' : 'fact'
+    const baselineSubMatch = (kind, sub, record) => {
+      if (!sub || sub === 'all') return true
+      if (kind === 'entity') return entityTypesOf(record).includes(sub)
+      if (kind === 'fact') return factCategoryOf(record?.category) === sub
+      if (kind === 'rule') return (record?.kind === 'runtime' ? 'runtime' : 'whole') === sub
+      return true
+    }
     const EMPTY_ENTITY = { id: '', baseRev: null, entityType: 'person', types: ['person'], name: '', aliases: '', note: '' }
     const EMPTY_FACT = { id: '', baseRev: null, category: 'fact', title: '', text: '', entityRefs: [], relationType: '', participants: [], validFrom: '', validTo: '', note: '', uncertain: false }
     const EMPTY_EVENT = { id: '', baseRev: null, title: '', text: '', occurredAt: '', placeId: '', participants: [], result: '', note: '' }
@@ -1259,6 +1272,7 @@ window.__ModuleLoader__.load({
       const [wbBaselineEditId, setWbBaselineEditId] = React.useState('')
       const [wbBaselineSearch, setWbBaselineSearch] = React.useState('')
       const [wbBaselineKindFilter, setWbBaselineKindFilter] = React.useState('all')
+      const [wbBaselineSubFilter, setWbBaselineSubFilter] = React.useState('all')
       const wbLocalSeqRef = React.useRef(0)
       const wbLocalOpsRef = React.useRef([])
       const wbLocalOpsCountRef = React.useRef(0)
@@ -1368,6 +1382,7 @@ window.__ModuleLoader__.load({
         setWbBaselineEditId('')
         setWbBaselineSearch('')
         setWbBaselineKindFilter('all')
+        setWbBaselineSubFilter('all')
         setWbIssueFilter('all')
         setWbIssueNotes({})
         setWbAgentSessionStale(false)
@@ -4600,6 +4615,7 @@ window.__ModuleLoader__.load({
       const selectBaselineForEdit = baseline => {
         if (!baseline?.id || busyRef.current) return
         setWbBaselineEditId(baseline.id)
+        setWbBaselineSubFilter('all')
         if (wbView && wbView.id === baseline.id && wbView.version?.rev === baseline.activeRev) return
         setWbView(null)
         setWbDiff(null)
@@ -4729,16 +4745,26 @@ window.__ModuleLoader__.load({
           ['presetNode', '预设节点', Array.isArray(parsed.presetNodes) ? parsed.presetNodes : [], '当前基线版本没有预设节点。'],
           ['rule', '规则与机制', rules, '当前基线版本没有规则与机制。'],
         ]
+        const subFilters = WB_BASELINE_SUB_FILTERS[wbBaselineKindFilter] || null
+        const activeSub = subFilters ? wbBaselineSubFilter : 'all'
+        const kindLabelMap = Object.fromEntries(WB_BASELINE_EDIT_FILTERS)
+        const subLabelMap = subFilters ? Object.fromEntries(subFilters) : {}
+        const searchScope = activeSub !== 'all' ? subLabelMap[activeSub] : (wbBaselineKindFilter === 'all' ? '当前基线版本' : kindLabelMap[wbBaselineKindFilter])
+        const searchPlaceholder = wbBaselineKindFilter === 'all'
+          ? '搜索当前基线版本（名称、标题、正文）'
+          : `在「${searchScope || '当前分类'}」内搜索（名称、标题、正文）`
         const visibleGroups = groups
           .filter(([kind]) => wbBaselineKindFilter === 'all' || wbBaselineKindFilter === kind)
           .map(([kind, label, items, emptyText]) => {
-            const matched = items.filter(item => baselineEditMatch(kind, item))
+            const matched = items
+              .filter(item => baselineSubMatch(kind, kind === wbBaselineKindFilter ? activeSub : 'all', item))
+              .filter(item => baselineEditMatch(kind, item))
             return h('div', { className: 'sbs-card', key: `baseline-edit-${kind}` },
               h('div', { className: 'sbs-card-title' }, `${label}（${matched.length}）`),
               matched.length
                 ? h(PagedList, {
                   items: matched,
-                  resetKey: `baseline-edit:${baselineEdit.id}:${baselineEdit.activeRev}:${wbBaselineKindFilter}:${wbBaselineSearch}`,
+                  resetKey: `baseline-edit:${baselineEdit.id}:${baselineEdit.activeRev}:${wbBaselineKindFilter}:${activeSub}:${wbBaselineSearch}`,
                   emptyText,
                   renderItem: item => renderBaselineEditRecord(kind, item),
                 })
@@ -4776,7 +4802,7 @@ window.__ModuleLoader__.load({
             ? h(React.Fragment, null,
               h('div', { className: 'sbs-toolbar' },
                 h('input', {
-                  className: 'sbs-input', type: 'search', placeholder: '搜索当前基线版本（名称、标题、正文）',
+                  className: 'sbs-input', type: 'search', placeholder: searchPlaceholder,
                   value: wbBaselineSearch, onChange: event => setWbBaselineSearch(event.target.value),
                 }),
                 wbBaselineSearch ? h('button', { type: 'button', className: 'sbs-btn', onClick: () => setWbBaselineSearch('') }, '清除搜索') : null),
@@ -4784,8 +4810,16 @@ window.__ModuleLoader__.load({
                 WB_BASELINE_EDIT_FILTERS.map(([value, label]) => h('button', {
                   key: value, type: 'button',
                   className: `sbs-btn${wbBaselineKindFilter === value ? ' sbs-btn-primary' : ''}`,
-                  onClick: () => setWbBaselineKindFilter(value),
+                  onClick: () => { setWbBaselineKindFilter(value); setWbBaselineSubFilter('all') },
                 }, label))),
+              subFilters
+                ? h('div', { className: 'sbs-toolbar' },
+                  subFilters.map(([value, label]) => h('button', {
+                    key: `sub-${value}`, type: 'button',
+                    className: `sbs-btn${activeSub === value ? ' sbs-btn-primary' : ''}`,
+                    onClick: () => setWbBaselineSubFilter(value),
+                  }, label)))
+                : null,
               ...visibleGroups)
             : null)
       }

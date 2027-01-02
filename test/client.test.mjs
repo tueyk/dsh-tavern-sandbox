@@ -824,7 +824,8 @@ test('§60 世界书双页签：导入与版本＋基线编辑，文案改「编
   assert.doesNotMatch(source, /新增条件变体组/)
   assert.match(source, /const WB_BASELINE_EDIT_FILTERS = \[/)
   assert.match(source, /const baselineEditMatch = \(kind, record\) => \{/)
-  assert.match(source, /placeholder: '搜索当前基线版本（名称、标题、正文）'/)
+  assert.match(source, /placeholder: searchPlaceholder,/)
+  assert.match(source, /'搜索当前基线版本（名称、标题、正文）'/)
   // 文案：记忆页覆盖按钮改「编辑」；世界书页「额外导入其他世界书」改「导入其他世界书」。
   assert.doesNotMatch(source, /编辑本局覆盖/)
   assert.doesNotMatch(source, /额外导入其他世界书/)
@@ -855,4 +856,41 @@ test('§60 世界书版本列表：当前版本直接展示，非当前版本归
   assert.match(source, /\? h\('div', \{ className: 'sbs-version sbs-details sbs-muted' \}, `当前版本 · v\$\{currentVersion\.rev\} · \$\{formatLocalDateTime\(currentVersion\.at\)\} · 原条目 \$\{currentVersion\.entries\} 条 · 规则与机制 \$\{currentVersion\.rules \?\? 0\} 条`\)/)
   assert.match(source, /h\('details', \{ className: 'sbs-details' \},\n\s*h\('summary', \{ className: 'sbs-muted' \}, `非当前版本（\$\{otherVersions\.length\}）`\),\n\s*otherVersions\.map\(version => h\('details', \{\n\s*className: 'sbs-version sbs-details',/)
   assert.doesNotMatch(source, /open: isCurrent \? true : undefined/)
+})
+
+test('§61 基线编辑：点中实体/事实与关系/规则与机制才显示子分类，搜索限定在当前分类', () => {
+  const { source } = loadClient()
+  // 子分类常量：仅实体、事实与关系、规则与机制三类有更细分类。
+  assert.match(source, /const WB_BASELINE_SUB_FILTERS = \{\n\s+entity: \[\['all', '全部'\], \.\.\.ENTITY_TYPES\],\n\s+fact: \[\['all', '全部'\], \['fact', '事实'\], \['relation', '关系'\], \['profile', '人物档案'\]\],\n\s+rule: \[\['all', '全部'\], \['whole', '整条规则'\], \['runtime', '运行规则'\]\],\n\s+\}/)
+  assert.match(source, /const \[wbBaselineSubFilter, setWbBaselineSubFilter\] = React\.useState\('all'\)/)
+  // 子分类只在点中这三类之一时渲染；点主分类或切基线时回到「全部」。
+  assert.match(source, /const subFilters = WB_BASELINE_SUB_FILTERS\[wbBaselineKindFilter\] \|\| null/)
+  assert.match(source, /const activeSub = subFilters \? wbBaselineSubFilter : 'all'/)
+  assert.match(source, /onClick: \(\) => \{ setWbBaselineKindFilter\(value\); setWbBaselineSubFilter\('all'\) \}/)
+  assert.match(source, /subFilters\n\s+\? h\('div', \{ className: 'sbs-toolbar' \},\n\s+subFilters\.map\(\(\[value, label\]\) => h\('button'/)
+  assert.match(source, /setWbBaselineEditId\(baseline\.id\)\n\s+setWbBaselineSubFilter\('all'\)/)
+  assert.match(source, /setWbBaselineKindFilter\('all'\)\n\s+setWbBaselineSubFilter\('all'\)\n\s+setWbIssueFilter\('all'\)/)
+  // 过滤顺序：先按子分类，再按搜索词；搜索占位符标出当前限定分类。
+  assert.match(source, /\.filter\(item => baselineSubMatch\(kind, kind === wbBaselineKindFilter \? activeSub : 'all', item\)\)\n\s+\.filter\(item => baselineEditMatch\(kind, item\)\)/)
+  assert.match(source, /: `在「\$\{searchScope \|\| '当前分类'\}」内搜索（名称、标题、正文）`/)
+  assert.match(source, /resetKey: `baseline-edit:\$\{baselineEdit\.id\}:\$\{baselineEdit\.activeRev\}:\$\{wbBaselineKindFilter\}:\$\{activeSub\}:\$\{wbBaselineSearch\}`/)
+  // 子分类匹配纯函数实跑。
+  const start = source.indexOf('    const ENTITY_TYPES = [')
+  const subStart = source.indexOf('    const baselineSubMatch = (kind, sub, record) => {')
+  const subEnd = source.indexOf('\n    }\n', subStart) + 6
+  assert.ok(start > 0 && subStart > start)
+  const { baselineSubMatch, WB_BASELINE_SUB_FILTERS } = new Function(`${source.slice(start, subEnd)}\nreturn { baselineSubMatch, WB_BASELINE_SUB_FILTERS }`)()
+  assert.deepEqual(Object.keys(WB_BASELINE_SUB_FILTERS), ['entity', 'fact', 'rule'])
+  assert.equal(baselineSubMatch('entity', 'person', { entityType: 'person' }), true)
+  assert.equal(baselineSubMatch('entity', 'place', { entityType: 'person' }), false)
+  assert.equal(baselineSubMatch('entity', 'place', { types: ['place'] }), true)
+  assert.equal(baselineSubMatch('fact', 'relation', { category: 'relation' }), true)
+  assert.equal(baselineSubMatch('fact', 'profile', { category: 'profile' }), true)
+  assert.equal(baselineSubMatch('fact', 'fact', { category: '' }), true)
+  assert.equal(baselineSubMatch('fact', 'fact', { category: 'relation' }), false)
+  assert.equal(baselineSubMatch('rule', 'runtime', { kind: 'runtime' }), true)
+  assert.equal(baselineSubMatch('rule', 'whole', { kind: 'runtime' }), false)
+  assert.equal(baselineSubMatch('rule', 'whole', { kind: 'entry' }), true)
+  assert.equal(baselineSubMatch('event', 'person', {}), true)
+  assert.equal(baselineSubMatch('entity', 'all', {}), true)
 })
