@@ -999,3 +999,22 @@ test('§59 本局覆盖与隐藏世界书基线记录：同键覆盖只留一条
   const exportedDoc = JSON.parse(exported.text)
   assert.ok(Object.values(exportedDoc.manual.records).some(record => record.kind === 'baselineOverride'))
 })
+
+test('§59 本局待保存修改：同批新增的临时标识可被后续记录引用', async () => {
+  const { host } = createHost()
+  const service = createMemoryService(host)
+  const result = await service.localEditApply({
+    gameId: 'game-a',
+    operations: [
+      { op: 'add', kind: 'entity', tempId: 'tmp_place', data: { entityType: 'place', name: '北门', aliases: [] } },
+      { op: 'add', kind: 'fact', tempId: 'tmp_fact', data: { category: 'fact', title: '宵禁', text: '戌时关闭', entityRefs: ['tmp_place'] } },
+      { op: 'add', kind: 'event', data: { title: '关门', text: '戌时关门', placeId: 'tmp_place', participants: [{ entityId: 'tmp_place', role: '地点' }] } },
+    ],
+  })
+  const state = (await service.read({ gameId: 'game-a' })).store
+  const fact = state.manual.records[result.ids.tmp_fact].versions.at(-1).data
+  assert.deepEqual(fact.entityRefs, [result.ids.tmp_place])
+  const event = Object.values(state.manual.records).find(record => record.kind === 'event')
+  assert.equal(event.versions.at(-1).data.placeId, result.ids.tmp_place)
+  assert.equal(event.versions.at(-1).data.participants[0].entityId, result.ids.tmp_place)
+})

@@ -261,9 +261,8 @@ test('事实页：事实、关系与事件统一展示并支持搜索与分类�
   assert.doesNotMatch(source, /'世界事实'/)
   assert.match(source, /const buildFactList = \(\) => \{/)
   assert.match(source, /搜索事实、关系、事件（标题、正文、参与者）/)
-  assert.match(source, /addScopeControl/)
-  assert.match(source, /世界书基线（生成新版本）/)
-  assert.match(source, /本局记录（仅当前对局）/)
+  assert.doesNotMatch(source, /addScopeControl|setWbAddScope/)
+  assert.doesNotMatch(source, /本局记录（仅当前对局）/)
   assert.match(source, /addFactOrEvent/)
   assert.doesNotMatch(source, /新增世界书/)
   assert.doesNotMatch(source, /tab === 'events'/)
@@ -639,4 +638,24 @@ test('记忆页四个子页签统一分类筛选与搜索 §58，文案「事实
   // 三个无用文案删除；其余说明保留。
   assert.doesNotMatch(source, /查看和编辑当前剧情线的实体|SillyTavern 兼容请求模式|召回预算/)
   assert.match(source, /世界书中的规则与机制；可编辑后生成新版本，也可注入下一轮。/)
+})
+
+test('§59 记忆页待保存修改：本局队列、预展示与确认保存', () => {
+  const { source } = loadClient()
+  assert.match(source, /const \[wbLocalOps, setWbLocalOps\] = React\.useState\(\[\]\)/)
+  assert.match(source, /const pushLocalOp = op => setWbLocalOps\(prev => mergeLocalOps\(prev, op\)\)/)
+  assert.match(source, /const applyLocalOpsToRecords = \(list, ops\) => \{/)
+  assert.match(source, /const applyLocalOverridesToActive = \(activeList, ops\) => \{/)
+  assert.match(source, /const committedActive = \[\]/)
+  assert.match(source, /const rawActive = applyLocalOpsToRecords\(committedActive, wbLocalOps\)/)
+  // 本局记录的新增/修改/删除先进队列，不再直接写服务端。
+  assert.match(source, /const pushRecordDraft = \(kind, draft, data\) => \{/)
+  assert.match(source, /pushRecordDraft\('entity', entityDraft, /)
+  assert.match(source, /pushRecordDraft\('fact', factDraft, /)
+  assert.match(source, /pushLocalOp\(\{ op: 'delete', kind: row\.kind, id: row\.id \}\)/)
+  assert.doesNotMatch(source, /runWrite\('save-entity'|runWrite\('save-fact'|runWrite\('save-event'|runWrite\('retire'/)
+  // 确认保存调用 local-edit-apply，写本局记录并刷新。
+  assert.match(source, /await callWrite\(ui, 'local-edit-apply', \{ gameId, operations: wbLocalOps \}\)/)
+  assert.match(source, /renderLocalPendingBar\(\)/)
+  assert.match(source, /const \[wbLocalPanelOpen, setWbLocalPanelOpen\] = React\.useState\(true\)/)
 })

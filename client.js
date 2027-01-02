@@ -1171,7 +1171,6 @@ window.__ModuleLoader__.load({
       const factKindFilter = memoryKindFilter.facts || 'all'
       const setFactFilter = setMemorySearchFor('facts')
       const setFactKindFilter = setMemoryKindFor('facts')
-      const [wbAddScope, setWbAddScope] = React.useState('worldbook')
       const [expandedId, setExpandedId] = React.useState(null)
       const [entityDraft, setEntityDraft] = React.useState(null)
       const [factDraft, setFactDraft] = React.useState(null)
@@ -1236,6 +1235,10 @@ window.__ModuleLoader__.load({
       const [wbEditPreview, setWbEditPreview] = React.useState(null)
       const [wbEditBusy, setWbEditBusy] = React.useState(false)
       const [wbEditPanelOpen, setWbEditPanelOpen] = React.useState(true)
+      // §59 记忆页待保存修改队列：全部写本局记录；对世界书基线记录生成本局覆盖，不改基线本身。
+      const [wbLocalOps, setWbLocalOps] = React.useState([])
+      const [wbLocalPanelOpen, setWbLocalPanelOpen] = React.useState(true)
+      const wbLocalSeqRef = React.useRef(0)
       const wbEditOpsRef = React.useRef([])
       const wbEditOpsCountRef = React.useRef(0)
       const wbEditOpsPersistRef = React.useRef(Promise.resolve())
@@ -1271,7 +1274,6 @@ window.__ModuleLoader__.load({
         setExpandedId(null)
         setMemorySearch({})
         setMemoryKindFilter({})
-        setWbAddScope('worldbook')
         setEntityDraft(null)
         setFactDraft(null)
         setEventDraft(null)
@@ -1336,6 +1338,8 @@ window.__ModuleLoader__.load({
         setWbEditOps([])
         setWbEditPreview(null)
         setWbEditBusy(false)
+        setWbLocalOps([])
+        setWbLocalPanelOpen(true)
         setWbIssueFilter('all')
         setWbIssueNotes({})
         setWbAgentSessionStale(false)
@@ -2491,24 +2495,7 @@ window.__ModuleLoader__.load({
         await openNewBaselineRecordEditor(baseline, kind, prefill)
       }
 
-      const effectiveAddScope = wbActive.length ? wbAddScope : 'manual'
-      const addScopeControl = wbActive.length
-        ? h('label', { className: 'sbs-muted' }, '新增到 ',
-          h('select', {
-            className: 'sbs-select',
-            value: effectiveAddScope,
-            disabled: busy,
-            onChange: event => setWbAddScope(event.target.value),
-          },
-          h('option', { value: 'worldbook' }, '世界书基线（生成新版本）'),
-          h('option', { value: 'manual' }, '本局记录（仅当前对局）')))
-        : null
       const addFactOrEvent = kind => {
-        if (effectiveAddScope === 'worldbook') {
-          if (kind === 'event') openNewActiveBaselineRecord('event')
-          else openNewActiveBaselineRecord('fact', { category: kind })
-          return
-        }
         if (kind === 'event') setEventDraft({ ...EMPTY_EVENT })
         else setFactDraft({ ...EMPTY_FACT, ...(kind === 'relation' ? { category: 'relation' } : {}) })
       }
@@ -3173,18 +3160,112 @@ window.__ModuleLoader__.load({
         }
       }, [gameId, ui, wbDraft?.draftId, wbParse?.draftId, wbParse?.status])
 
+      // §59 记忆页待保存修改队列的合并与叠加（纯函数）。队列项只写本局：add/update/delete 针对本局记录，
+      // override/hide 针对世界书基线记录（本局覆盖，不改基线）。
+      const LOCAL_ADD_KINDS = ['entity', 'fact', 'event', 'roleView', 'profileVariable', 'placeRule', 'item', 'latentSetting', 'presetNode', 'storyRule']
+      const localKindOf = kind => kind === 'rule' ? 'storyRule' : kind
+      const wbKindOfLocal = kind => kind === 'storyRule' ? 'rule' : kind
+      const newLocalTempId = () => {
+        wbLocalSeqRef.current += 1
+        return `local_${wbLocalSeqRef.current}`
+      }
+      const mergeLocalOps = (ops, next) => {
+        if (!next) return ops
+        if (next.op === 'add') {
+          return [...ops.filter(item => !(item.op === 'add' && item.tempId === next.tempId)), next]
+        }
+        if (next.op === 'update') {
+          const hit = item => (item.op === 'add' && item.tempId === next.id) || (item.op === 'update' && item.kind === next.kind && item.id === next.id)
+          if (!ops.some(hit)) return [...ops, next]
+          return ops.map(item => hit(item)
+            ? (item.op === 'add' ? { ...item, data: next.data } : { ...item, data: next.data })
+            : item)
+        }
+        if (next.op === 'delete') {
+          if (ops.some(item => item.op === 'add' && item.tempId === next.id)) {
+            return ops.filter(item => !(item.op === 'add' && item.tempId === next.id))
+          }
+          return [...ops.filter(item => !((item.op === 'update' || item.op === 'delete') && item.kind === next.kind && item.id === next.id)), next]
+        }
+        if (next.op === 'override' || next.op === 'hide') {
+          const hit = item => (item.op === 'override' || item.op === 'hide') && item.kind === next.kind && item.id === next.id && item.baselineId === next.baselineId
+          if (!ops.some(hit)) return [...ops, next]
+          return ops.map(item => hit(item) ? next : item)
+        }
+        if (next.op === 'restore-baseline') {
+          return ops.filter(item => !((item.op === 'override' || item.op === 'hide') && item.kind === next.kind && item.id === next.id && item.baselineId === next.baselineId))
+        }
+        return [...ops, next]
+      }
+      const pushLocalOp = op => setWbLocalOps(prev => mergeLocalOps(prev, op))
+      const applyLocalOpsToRecords = (list, ops) => {
+        if (!Array.isArray(ops) || !ops.length) return list
+        const next = list.slice()
+        const indexOfId = id => next.findIndex(item => item.id === id)
+        for (const op of ops) {
+          if (op.op === 'add' && LOCAL_ADD_KINDS.includes(op.kind)) {
+            const index = indexOfId(op.tempId)
+            const item = { id: op.tempId, kind: op.kind, data: op.data, activeRev: 0, rev: 1, temp: true }
+            if (index >= 0) next[index] = item
+            else next.push(item)
+          } else if (op.op === 'update') {
+            const index = indexOfId(op.id)
+            if (index >= 0) next[index] = { ...next[index], data: op.data }
+          } else if (op.op === 'delete') {
+            const index = indexOfId(op.id)
+            if (index >= 0) next.splice(index, 1)
+          }
+        }
+        return next
+      }
+      const applyLocalOverridesToActive = (activeList, ops) => {
+        const overrides = (Array.isArray(ops) ? ops : []).filter(op => op.op === 'override' || op.op === 'hide')
+        if (!activeList.length || !overrides.length) return activeList
+        return activeList.map(baseline => {
+          const relevant = overrides.filter(op => op.baselineId === baseline.id)
+          if (!relevant.length) return baseline
+          const parsed = { ...(baseline.parsed || {}) }
+          let rules = Array.isArray(baseline.rules) ? baseline.rules.slice() : []
+          for (const op of relevant) {
+            if (op.kind === 'rule') {
+              if (op.op === 'hide') rules = rules.filter(rule => rule?.id !== op.id)
+              else rules = rules.map(rule => rule?.id === op.id ? { ...op.data, id: op.id } : rule)
+              continue
+            }
+            const collection = WB_EDIT_COLLECTIONS[op.kind]
+            if (!collection) continue
+            const idKey = op.kind === 'entity' ? 'key' : 'id'
+            const list = Array.isArray(parsed[collection]) ? parsed[collection] : []
+            if (op.op === 'hide') {
+              parsed[collection] = list.filter(item => item?.[idKey] !== op.id)
+              continue
+            }
+            let found = false
+            const replaced = list.map(item => {
+              if (item?.[idKey] !== op.id) return item
+              found = true
+              return { ...op.data, [idKey]: op.id }
+            })
+            parsed[collection] = found ? replaced : [...replaced, { ...op.data, [idKey]: op.id }]
+          }
+          return { ...baseline, parsed, rules }
+        })
+      }
+
       const records = store?.manual?.records || {}
       const allVersions = record => Array.isArray(record?.versions)
         ? record.versions.filter(item => item && typeof item === 'object')
         : []
-      const rawActive = []
+      const committedActive = []
       for (const [id, record] of Object.entries(records)) {
         if (!record || typeof record !== 'object') continue
         const version = allVersions(record).find(item => item.rev === record.activeRev)
         if (version && version.data && typeof version.data === 'object') {
-          rawActive.push({ id, ...version, activeRev: record.activeRev, record })
+          committedActive.push({ id, ...version, activeRev: record.activeRev, record })
         }
       }
+      // 列表先把待保存修改叠加展示：新增的显示、修改的显示新内容、删除的先隐藏；确认保存才写入本局。
+      const rawActive = applyLocalOpsToRecords(committedActive, wbLocalOps)
       const activeEntities = rawActive.filter(item => item.kind === 'entity')
       const activeEntityIds = new Set(activeEntities.map(item => item.id))
       // 端点被删除的关系连接从使用中隐藏；世界侧的事实、事件仍保留。
@@ -3261,16 +3342,16 @@ window.__ModuleLoader__.load({
       const editRule = row => setRuleDraft({ id: row.id, baseRev: row.activeRev, ownerId: row.data.ownerId || '', title: row.data.title, text: row.data.text, note: row.data.note || '' })
       const editItem = row => setItemDraft({ id: row.id, baseRev: row.activeRev, ownerId: row.data.ownerId || '', name: row.data.name, quantity: row.data.quantity || '', note: row.data.note || '' })
 
-      const withIdentity = (args, draft) => {
-        if (draft.id) Object.assign(args, { id: draft.id, baseRev: draft.baseRev })
-        return args
+      // §59 本局记录的新增与修改也先进入待保存修改，确认保存才真正写入本局。
+      const pushRecordDraft = (kind, draft, data) => {
+        if (draft.id) pushLocalOp({ op: 'update', kind, id: draft.id, data })
+        else pushLocalOp({ op: 'add', kind, tempId: newLocalTempId(), data })
       }
       const saveEntity = async () => {
         if (!entityDraft) return
         const types = entityTypesOf(entityDraft)
-        const args = withIdentity({ gameId, data: { entityType: types[0] || entityDraft.entityType, types, name: entityDraft.name, aliases: splitList(entityDraft.aliases), note: entityDraft.note } }, entityDraft)
-        const result = await runWrite('save-entity', args, '实体已保存')
-        if (result) setEntityDraft(null)
+        pushRecordDraft('entity', entityDraft, { entityType: types[0] || entityDraft.entityType, types, name: entityDraft.name, aliases: splitList(entityDraft.aliases), note: entityDraft.note })
+        setEntityDraft(null)
       }
       const saveFact = async () => {
         if (!factDraft) return
@@ -3283,8 +3364,8 @@ window.__ModuleLoader__.load({
           validFrom: factDraft.validFrom, validTo: factDraft.validTo, note: factDraft.note,
           uncertain: factDraft.uncertain === true,
         }
-        const result = await runWrite('save-fact', withIdentity({ gameId, data }, factDraft), '事实已保存')
-        if (result) setFactDraft(null)
+        pushRecordDraft('fact', factDraft, data)
+        setFactDraft(null)
       }
       const saveEvent = async () => {
         if (!eventDraft) return
@@ -3292,45 +3373,43 @@ window.__ModuleLoader__.load({
           title: eventDraft.title, text: eventDraft.text, occurredAt: eventDraft.occurredAt,
           placeId: eventDraft.placeId, participants: eventDraft.participants, result: eventDraft.result, note: eventDraft.note,
         }
-        const result = await runWrite('save-event', withIdentity({ gameId, data }, eventDraft), '事件已保存')
-        if (result) setEventDraft(null)
+        pushRecordDraft('event', eventDraft, data)
+        setEventDraft(null)
       }
       const saveProfile = async () => {
         if (!profileDraft) return
         const data = { ownerId: profileDraft.ownerId, category: profileDraft.category, text: profileDraft.text }
-        const result = await runWrite('save-profile', withIdentity({ gameId, data }, profileDraft), '人物档案已保存')
-        if (result) setProfileDraft(null)
+        pushRecordDraft('profileVariable', profileDraft, data)
+        setProfileDraft(null)
       }
       const saveView = async () => {
         if (!viewDraft) return
         const data = { ownerId: viewDraft.ownerId, about: viewDraft.about, awareness: viewDraft.awareness, attitude: viewDraft.attitude, sourceRefs: splitList(viewDraft.sourceRefs), note: viewDraft.note }
-        const result = await runWrite('save-view', withIdentity({ gameId, data }, viewDraft), '角色视角已保存')
-        if (result) setViewDraft(null)
+        pushRecordDraft('roleView', viewDraft, data)
+        setViewDraft(null)
       }
       const saveRule = async () => {
         if (!ruleDraft) return
         const data = { ownerId: ruleDraft.ownerId, title: ruleDraft.title, text: ruleDraft.text, note: ruleDraft.note }
-        const result = await runWrite('save-rule', withIdentity({ gameId, data }, ruleDraft), '地点规则已保存')
-        if (result) setRuleDraft(null)
+        pushRecordDraft('placeRule', ruleDraft, data)
+        setRuleDraft(null)
       }
       const saveItem = async () => {
         if (!itemDraft) return
         const data = { ownerId: itemDraft.ownerId, name: itemDraft.name, quantity: itemDraft.quantity, note: itemDraft.note }
-        const result = await runWrite('save-item', withIdentity({ gameId, data }, itemDraft), '普通物品已保存')
-        if (result) setItemDraft(null)
+        pushRecordDraft('item', itemDraft, data)
+        setItemDraft(null)
       }
 
       const retire = async row => {
         const labels = {
           entity: `实体“${row.data.name}”`, fact: `事实“${row.data.title}”`, event: `事件“${row.data.title}”`,
           roleView: '角色视角条目', profileVariable: '人物档案条目', placeRule: '地点规则', item: `普通物品“${row.data.name}”`,
+          latentSetting: `条件设定“${row.data.title}”`, presetNode: `预设节点“${row.data.title}”`, conditionGroup: `条件变体组“${row.data.title}”`, storyRule: `规则“${row.data.title}”`,
         }
-        const warning = row.kind === 'entity'
-          ? '关联的事实、事件和下属条目不会删除，但实体恢复前不会显示或参与召回。'
-          : '历史会保留，可从历史页恢复。'
+        const warning = '确认保存前只在界面隐藏，保存后可恢复。'
         if (typeof window.confirm === 'function' && !window.confirm(`删除${labels[row.kind] || '记录'}？${warning}`)) return
-        const result = await runWrite('retire', { gameId, id: row.id, baseRev: row.activeRev }, '已删除，可在历史页恢复')
-        if (!result) return
+        pushLocalOp({ op: 'delete', kind: row.kind, id: row.id })
         if (entityDraft?.id === row.id) setEntityDraft(null)
         if (factDraft?.id === row.id) setFactDraft(null)
         if (eventDraft?.id === row.id) setEventDraft(null)
@@ -4118,6 +4197,50 @@ window.__ModuleLoader__.load({
         .map(([kind, title, render, empty]) => renderWorldbookSection(
           title, wbSettingsOf(kind), render, memoryQuery('worldbookSettings') ? '没有匹配的记录。' : empty,
         ))
+      const localOpLabel = op => ({ add: '新增', update: '修改', delete: '删除', override: '本局覆盖', hide: '本局隐藏' }[op.op] || op.op)
+      const localOpKindLabel = op => ({ ...WB_EDIT_LABEL, storyRule: '规则与机制' }[op.kind] || op.kind)
+      const localOpTitle = op => op.data?.name || op.data?.title || op.id || '新记录'
+      // §59 确认保存：记忆页待保存修改一次写入本局记录（覆盖/隐藏世界书基线记录只在本局生效）。
+      const applyLocalEdits = async () => {
+        if (!wbLocalOps.length || busyRef.current) return
+        busyRef.current = true
+        setBusy(true)
+        setError('')
+        setNotice('')
+        try {
+          const result = await callWrite(ui, 'local-edit-apply', { gameId, operations: wbLocalOps })
+          setWbLocalOps([])
+          setNotice(`已保存到本局记录：共 ${result?.applied ?? wbLocalOps.length} 项修改`)
+          try {
+            const fresh = await readStore(ui, gameId)
+            if (fresh?.store) setStore(fresh.store)
+          } catch (refreshFailure) {
+            setError(`保存成功，但刷新失败：${errorText(refreshFailure)}`)
+          }
+        } catch (failure) {
+          setError(errorText(failure))
+        } finally {
+          busyRef.current = false
+          setBusy(false)
+        }
+      }
+      const renderLocalPendingBar = () => {
+        if (!wbLocalOps.length) return null
+        return h('details', {
+          id: 'sbs-local-edit-panel',
+          className: 'sbs-details',
+          open: wbLocalPanelOpen,
+          onToggle: event => setWbLocalPanelOpen(event.currentTarget.open),
+        },
+          h('summary', null, `待保存修改（${wbLocalOps.length} 项）· 保存到本局记录`),
+          h('div', { className: 'sbs-muted' }, '确认前只在本页按修改后的样子展示；确认后写入当前对局，不改世界书基线。'),
+          wbLocalOps.map((op, index) => h('div', { className: 'sbs-field-row', key: `local-op-${index}` },
+            h('span', null, `${localOpKindLabel(op)} · ${localOpLabel(op)} · ${localOpTitle(op)}`),
+            h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => setWbLocalOps(prev => prev.filter((_, itemIndex) => itemIndex !== index)) }, '移除'))),
+          h('div', { className: 'sbs-actions' },
+            h('button', { type: 'button', className: 'sbs-btn sbs-btn-primary', disabled: busy, onClick: applyLocalEdits }, busy ? '处理中…' : '确认保存'),
+            h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => setWbLocalOps([]) }, '清空修改')))
+      }
       const renderWorldbookPendingBar = (options = {}) => {
         const isNewDraft = Boolean(wbEditDraft && wbEditDraft.isNew)
         const inlineNewDraft = Boolean(isNewDraft && ['profileSection', 'roleViewSection'].includes(wbEditDraft.origin))
@@ -4849,22 +4972,20 @@ window.__ModuleLoader__.load({
               ? h('div', { className: 'sbs-tabs sbs-subtabs' }, currentGroup.leaves.map(([id, label]) => tabButton(id, label)))
               : null,
             tab === 'entities' ? h('div', { className: 'sbs-panel' },
+              renderLocalPendingBar(),
               renderWorldbookPendingBar(),
               h('div', { className: 'sbs-toolbar' },
-                addScopeControl,
                 h('button', {
                   type: 'button', className: 'sbs-btn', disabled: busy,
-                onClick: () => (effectiveAddScope === 'worldbook'
-                    ? openNewActiveBaselineRecord('entity')
-                    : setEntityDraft({ ...EMPTY_ENTITY })),
+                  onClick: () => setEntityDraft({ ...EMPTY_ENTITY }),
                 }, '新增实体')),
               renderMemoryFilterBar('entities', entityCounts),
               entityDraft && !entityDraft.id ? h(EntityForm, { draft: entityDraft, setDraft: setEntityDraft, onSubmit: saveEntity, onCancel: () => setEntityDraft(null), busy }) : null,
               ...entitySections) : null,
             tab === 'facts' ? h('div', { className: 'sbs-panel' },
+              renderLocalPendingBar(),
               renderWorldbookPendingBar(),
               h('div', { className: 'sbs-toolbar' },
-                addScopeControl,
                 h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => addFactOrEvent('fact') }, '新增事实'),
                 h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => addFactOrEvent('relation') }, '新增关系'),
                 h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => addFactOrEvent('event') }, '新增事件')),
@@ -4890,6 +5011,7 @@ window.__ModuleLoader__.load({
                     : h('div', { className: 'sbs-empty' }, factFilter ? '没有匹配的事实、关系或事件。' : '还没有事实、关系或事件。'))
               })()) : null,
             tab === 'worldbookRules' ? h('div', { className: 'sbs-panel' },
+              renderLocalPendingBar(),
               renderWorldbookPendingBar(),
               wbActive.length ? h('div', { className: 'sbs-toolbar' },
                 h('span', { className: 'sbs-muted' }, '新增到：世界书基线（生成新版本）'),
@@ -4898,6 +5020,7 @@ window.__ModuleLoader__.load({
               renderMemoryFilterBar('worldbookRules', wbRuleCounts),
               renderWorldbookSection('规则与机制', wbRuleVisible, renderWbRule, '世界书里没有规则与机制。')) : null,
             tab === 'worldbookSettings' ? h('div', { className: 'sbs-panel' },
+              renderLocalPendingBar(),
               renderWorldbookPendingBar(),
               wbActive.length ? h('div', { className: 'sbs-toolbar' },
                 h('span', { className: 'sbs-muted' }, '新增到：世界书基线（生成新版本）'),
