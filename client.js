@@ -1238,6 +1238,8 @@ window.__ModuleLoader__.load({
       // §59 记忆页待保存修改队列：全部写本局记录；对世界书基线记录生成本局覆盖，不改基线本身。
       const [wbLocalOps, setWbLocalOps] = React.useState([])
       const [wbLocalPanelOpen, setWbLocalPanelOpen] = React.useState(true)
+      // §59 记忆页行内表单：编辑本局记录、新增本局四类、覆盖世界书基线记录，提交后都只进入 wbLocalOps。
+      const [wbLocalEditor, setWbLocalEditor] = React.useState(null)
       const wbLocalSeqRef = React.useRef(0)
       const wbEditOpsRef = React.useRef([])
       const wbEditOpsCountRef = React.useRef(0)
@@ -1340,6 +1342,7 @@ window.__ModuleLoader__.load({
         setWbEditBusy(false)
         setWbLocalOps([])
         setWbLocalPanelOpen(true)
+        setWbLocalEditor(null)
         setWbIssueFilter('all')
         setWbIssueNotes({})
         setWbAgentSessionStale(false)
@@ -2484,17 +2487,6 @@ window.__ModuleLoader__.load({
         )
       }
 
-      const openNewActiveBaselineRecord = async (kind, prefill = {}) => {
-        if (busyRef.current) return
-        const active = wbActive.filter(baseline => baseline?.activeRev)
-        if (!active.length) return
-        const currentView = wbView && wbView.version?.rev === wbView.activeRev ? wbView : null
-        const baseline = currentView
-          ? { id: currentView.id, name: currentView.name, activeRev: currentView.activeRev }
-          : active[0]
-        await openNewBaselineRecordEditor(baseline, kind, prefill)
-      }
-
       const addFactOrEvent = kind => {
         if (kind === 'event') setEventDraft({ ...EMPTY_EVENT })
         else setFactDraft({ ...EMPTY_FACT, ...(kind === 'relation' ? { category: 'relation' } : {}) })
@@ -2506,14 +2498,6 @@ window.__ModuleLoader__.load({
         return wbEditDraft.baselineId === baseline.id && wbEditDraft.rev === baseline.activeRev
           && wbEditDraft.kind === kind && wbEditDraft.id === id
       }
-
-      const isAddingWorldbookRecord = (kind, baseline, origin = '', ownerKey = '') => Boolean(
-        wbEditDraft?.isNew && wbView && baseline
-        && wbEditDraft.baselineId === baseline.id && wbEditDraft.rev === baseline.activeRev
-        && wbEditDraft.kind === kind
-        && (!origin || wbEditDraft.origin === origin)
-        && (!ownerKey || wbEditDraft.ownerKey === ownerKey)
-      )
 
       // BaselineRecordForm 用函数式更新草稿，这里必须先对上一版草稿求值，不能把函数本身存进 draft。
       const updateBaselineDraft = update => setWbEditDraft(prev => {
@@ -3252,6 +3236,115 @@ window.__ModuleLoader__.load({
         })
       }
 
+      // §59 记忆页：编辑/删除世界书基线记录 → 本局覆盖/隐藏（不改基线）；新增与修改本局记录 → 本局队列。
+      // 已保存的覆盖存为本局 baselineOverride 记录，与队列里的待保存覆盖一并用于展示；effectiveOverrides 在其后计算。
+      const localKindName = kind => ({ ...WB_EDIT_LABEL, storyRule: '规则与机制' }[kind] || kind)
+      const localFormKind = kind => kind === 'storyRule' ? 'rule' : kind
+      const localOverrideOf = (baselineId, kind, id) => effectiveOverrides.find(op =>
+        (op.op === 'override' || op.op === 'hide') && op.baselineId === baselineId && op.kind === kind && op.id === id)
+      const localEditorUpdate = update => setWbLocalEditor(prev => {
+        if (!prev) return prev
+        const next = typeof update === 'function' ? update(prev.draft) : update
+        return next && next !== prev.draft ? { ...prev, draft: next } : prev
+      })
+      const openLocalOverrideEditor = (baseline, kind, record, options = {}) => {
+        if (!baseline?.id || busyRef.current) return
+        setError('')
+        setNotice('')
+        setWbLocalEditor({
+          scope: 'override',
+          baselineId: baseline.id,
+          baselineName: baseline.name || '',
+          kind,
+          id: baselineRecordId(kind, record),
+          origin: options.origin || '',
+          draft: baselineDraftFromRecord(kind, record),
+        })
+      }
+      const openNewLocalStructuredEditor = (kind, prefill = {}) => {
+        if (busyRef.current) return
+        setError('')
+        setNotice('')
+        setWbLocalEditor({ scope: 'new', kind, draft: { ...baselineDraftFromRecord(localFormKind(kind), {}), ...prefill } })
+      }
+      const openLocalRecordEditor = row => {
+        if (!row?.id || busyRef.current) return
+        setError('')
+        setNotice('')
+        setWbLocalEditor({ scope: 'local', kind: row.kind, id: row.id, draft: baselineDraftFromRecord(localFormKind(row.kind), row.data || {}) })
+      }
+      const submitLocalEditor = () => {
+        const editor = wbLocalEditor
+        if (!editor) return
+        const formKind = localFormKind(editor.kind)
+        const data = baselineDraftToData(formKind, editor.draft)
+        if (editor.scope === 'new') pushLocalOp({ op: 'add', kind: editor.kind, tempId: newLocalTempId(), data })
+        else if (editor.scope === 'local') pushLocalOp({ op: 'update', kind: editor.kind, id: editor.id, data })
+        else pushLocalOp({ op: 'override', baselineId: editor.baselineId, kind: editor.kind, id: editor.id, data })
+        setWbLocalEditor(null)
+      }
+      const hideLocalBaseline = (baseline, kind, record) => {
+        const id = baselineRecordId(kind, record)
+        const title = baselineRecordLabel(kind, record)
+        if (typeof window.confirm === 'function'
+          && !window.confirm(`在本局隐藏${WB_EDIT_LABEL[kind] || '记录'}“${title}”？确认保存前只在界面隐藏，不改世界书基线。`)) return
+        pushLocalOp({ op: 'hide', baselineId: baseline.id, kind, id })
+        if (wbLocalEditor && wbLocalEditor.scope === 'override' && wbLocalEditor.baselineId === baseline.id
+          && wbLocalEditor.kind === kind && wbLocalEditor.id === id) setWbLocalEditor(null)
+      }
+      const restoreLocalBaseline = (baseline, kind, record) => {
+        pushLocalOp({ op: 'restore-baseline', baselineId: baseline.id, kind, id: baselineRecordId(kind, record) })
+      }
+      const localFormEntities = () => {
+        const parsed = wbActive.map(baseline => baseline.parsed).find(item => item && Array.isArray(item.entities)) || {}
+        return Array.isArray(parsed.entities) ? parsed.entities : []
+      }
+      const renderLocalEditorForm = editor => {
+        // 覆盖世界书基线记录时，表单里的引用与实体选项沿用该基线的解析数据；本局记录用首个可用基线的实体列表。
+        const source = editor.baselineId ? wbActive.find(baseline => baseline.id === editor.baselineId) : null
+        const parsed = source?.parsed || {}
+        const entities = Array.isArray(parsed.entities) ? parsed.entities : localFormEntities()
+        return h(BaselineRecordForm, {
+          kind: localFormKind(editor.kind),
+          draft: editor.draft,
+          setDraft: localEditorUpdate,
+          onSubmit: submitLocalEditor,
+          onCancel: () => setWbLocalEditor(null),
+          busy,
+          entities,
+          entries: source?.entries || [],
+          parsed,
+          isNew: editor.scope === 'new',
+        })
+      }
+      const renderLocalOverrideEditor = (kind, record, baseline) => {
+        const editor = wbLocalEditor
+        const id = baselineRecordId(kind, record)
+        if (!editor || editor.scope !== 'override' || editor.baselineId !== baseline?.id
+          || editor.kind !== kind || editor.id !== id) return null
+        return h('div', { className: 'sbs-subitem' },
+          h('div', { className: 'sbs-muted' }, `本局覆盖：保存后只在本局生效，不改世界书基线《${baseline.name || editor.baselineName || ''}》。`),
+          renderLocalEditorForm(editor),
+          kind !== 'conditionGroup'
+            ? h('div', { className: 'sbs-actions' },
+              h('button', { type: 'button', className: 'sbs-btn sbs-btn-danger', disabled: busy, onClick: () => hideLocalBaseline(baseline, kind, record) }, '删除这条记录（本局隐藏）'))
+            : null)
+      }
+      const renderLocalOverrideBadge = (baseline, kind, record) => {
+        const op = localOverrideOf(baseline?.id, kind, baselineRecordId(kind, record))
+        if (!op || op.op !== 'override') return null
+        return h('div', { className: 'sbs-actions' },
+          h('span', { className: 'sbs-badge' }, '本局覆盖'),
+          h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => restoreLocalBaseline(baseline, kind, record) }, '还原基线'))
+      }
+      const renderLocalNewForm = kinds => {
+        const editor = wbLocalEditor
+        if (!editor || editor.scope !== 'new' || !kinds.includes(editor.kind)) return null
+        return h('div', { className: 'sbs-card' },
+          h('div', { className: 'sbs-card-title' }, `新增${localKindName(editor.kind)}（进入待保存修改）`),
+          renderLocalEditorForm(editor))
+      }
+
       const records = store?.manual?.records || {}
       const allVersions = record => Array.isArray(record?.versions)
         ? record.versions.filter(item => item && typeof item === 'object')
@@ -3277,6 +3370,10 @@ window.__ModuleLoader__.load({
       const views = active.filter(item => item.kind === 'roleView')
       const rules = active.filter(item => item.kind === 'placeRule')
       const items = active.filter(item => item.kind === 'item')
+      const localStoryRules = active.filter(item => item.kind === 'storyRule')
+      const localLatentSettings = active.filter(item => item.kind === 'latentSetting')
+      const localPresetNodes = active.filter(item => item.kind === 'presetNode')
+      const localConditionGroups = active.filter(item => item.kind === 'conditionGroup')
       const persons = activeEntities.filter(item => entityTypesOf(item.data).includes('person'))
       const places = activeEntities.filter(item => entityTypesOf(item.data).includes('place'))
 
@@ -3535,9 +3632,28 @@ window.__ModuleLoader__.load({
           return { ...baseline, parsed: applied.parsed, rules: applied.rules }
         })
       })()
-      const wbActiveEntities = wbDisplayActive.flatMap(baseline => (Array.isArray(baseline.parsed?.entities) ? baseline.parsed.entities : []).map(item => ({ item, baseline })))
-      const wbActiveFacts = wbDisplayActive.flatMap(baseline => (Array.isArray(baseline.parsed?.facts) ? baseline.parsed.facts : []).map(item => ({ item, baseline })))
-      const wbActiveEvents = wbDisplayActive.flatMap(baseline => (Array.isArray(baseline.parsed?.events) ? baseline.parsed.events : []).map(item => ({ item, baseline })))
+      // §59 记忆页再叠加本局覆盖/隐藏：已保存的 baselineOverride 记录在前，队列里的待保存覆盖/隐藏在后（后者优先，
+      // 队列里的「还原基线」会遮住已保存的覆盖）。覆盖的显示覆盖后的内容，隐藏的不显示；世界书基线本身不变。
+      const storedOverrideOps = []
+      for (const item of committedActive) {
+        if (item.kind !== 'baselineOverride') continue
+        const data = item.data || {}
+        if (!data.baselineId || !data.kind || !data.recordId) continue
+        storedOverrideOps.push({
+          op: data.action === 'delete' ? 'hide' : 'override',
+          baselineId: data.baselineId, kind: data.kind, id: data.recordId, data: data.data || {},
+        })
+      }
+      const restoredOverrideKeys = new Set(wbLocalOps.filter(op => op.op === 'restore-baseline')
+        .map(op => `${op.baselineId}\u0000${op.kind}\u0000${op.id}`))
+      const effectiveOverrides = [
+        ...storedOverrideOps.filter(op => !restoredOverrideKeys.has(`${op.baselineId}\u0000${op.kind}\u0000${op.id}`)),
+        ...wbLocalOps.filter(op => op.op === 'override' || op.op === 'hide'),
+      ]
+      const wbMergedActive = applyLocalOverridesToActive(wbDisplayActive, effectiveOverrides)
+      const wbActiveEntities = wbMergedActive.flatMap(baseline => (Array.isArray(baseline.parsed?.entities) ? baseline.parsed.entities : []).map(item => ({ item, baseline })))
+      const wbActiveFacts = wbMergedActive.flatMap(baseline => (Array.isArray(baseline.parsed?.facts) ? baseline.parsed.facts : []).map(item => ({ item, baseline })))
+      const wbActiveEvents = wbMergedActive.flatMap(baseline => (Array.isArray(baseline.parsed?.events) ? baseline.parsed.events : []).map(item => ({ item, baseline })))
       const visibleEntities = activeEntities
       const renderEntity = row => {
           if (entityDraft?.id === row.id) {
@@ -3798,7 +3914,7 @@ window.__ModuleLoader__.load({
           removed: sum.removed + (item?.removed || 0),
         }), { added: 0, modified: 0, removed: 0 })
         : { added: 0, modified: 0, removed: 0 }
-      const wbActiveRoleViews = wbDisplayActive.flatMap(baseline => (Array.isArray(baseline.parsed?.roleViews) ? baseline.parsed.roleViews : []).map(item => ({ item, baseline })))
+      const wbActiveRoleViews = wbMergedActive.flatMap(baseline => (Array.isArray(baseline.parsed?.roleViews) ? baseline.parsed.roleViews : []).map(item => ({ item, baseline })))
       const wbRoleViewsByOwner = new Map()
       for (const entry of wbActiveRoleViews) {
         const owner = entry.item?.ownerRef
@@ -3818,9 +3934,9 @@ window.__ModuleLoader__.load({
           target.get(ref).push(entry)
         }
       }
-      const wbActiveLatent = wbDisplayActive.flatMap(baseline => (Array.isArray(baseline.parsed?.latentSettings) ? baseline.parsed.latentSettings : []).map(item => ({ item, baseline })))
-      const wbActivePreset = wbDisplayActive.flatMap(baseline => (Array.isArray(baseline.parsed?.presetNodes) ? baseline.parsed.presetNodes : []).map(item => ({ item, baseline })))
-      const wbActiveConditionGroups = wbDisplayActive.flatMap(baseline => (Array.isArray(baseline.parsed?.conditionGroups) ? baseline.parsed.conditionGroups : []).map(item => ({ item, baseline })))
+      const wbActiveLatent = wbMergedActive.flatMap(baseline => (Array.isArray(baseline.parsed?.latentSettings) ? baseline.parsed.latentSettings : []).map(item => ({ item, baseline })))
+      const wbActivePreset = wbMergedActive.flatMap(baseline => (Array.isArray(baseline.parsed?.presetNodes) ? baseline.parsed.presetNodes : []).map(item => ({ item, baseline })))
+      const wbActiveConditionGroups = wbMergedActive.flatMap(baseline => (Array.isArray(baseline.parsed?.conditionGroups) ? baseline.parsed.conditionGroups : []).map(item => ({ item, baseline })))
       const wbConditionCasesByEntity = new Map()
       for (const entry of wbActiveConditionGroups) {
         for (const branch of Array.isArray(entry.item?.cases) ? entry.item.cases : []) {
@@ -3830,7 +3946,7 @@ window.__ModuleLoader__.load({
           }
         }
       }
-      const wbActiveRules = wbDisplayActive.flatMap(baseline => (Array.isArray(baseline.rules) ? baseline.rules : []).map(rule => ({ rule, baseline })))
+      const wbActiveRules = wbMergedActive.flatMap(baseline => (Array.isArray(baseline.rules) ? baseline.rules : []).map(rule => ({ rule, baseline })))
       const wbListText = value => (Array.isArray(value) && value.length ? value.join('、') : '—')
       const wbParticipantText = participants => (Array.isArray(participants) ? participants : [])
         .map(participant => `${participant.entityRef || '—'}${participant.role ? `（${participant.role}）` : ''}`).join('、') || '—'
@@ -3886,9 +4002,7 @@ window.__ModuleLoader__.load({
             return name && String(entry.item?.title || '').includes(name)
           })
           : []
-        const profileAdding = isPerson && isAddingWorldbookRecord('fact', baseline, 'profileSection', item.key)
-        const viewAdding = isPerson && isAddingWorldbookRecord('roleView', baseline, 'roleViewSection', item.key)
-        const inlineEditor = renderInlineWorldbookEditor('entity', item, baseline)
+        const inlineEditor = renderLocalOverrideEditor('entity', item, baseline)
         if (inlineEditor) {
           return h('details', { className: 'sbs-entry', key: `${baseline.id}:${item.key}`, open: true },
             h('summary', null, `${entityTypeLabel(item)} · ${item.name || '（无名）'}`),
@@ -3898,7 +4012,8 @@ window.__ModuleLoader__.load({
           h('summary', null, `${entityTypeLabel(item)} · ${item.name || '（无名）'}`),
           h('div', { className: 'sbs-entry-body' },
             h('div', { className: 'sbs-actions' },
-              h('button', { type: 'button', className: 'sbs-btn', onClick: () => openMemoryBaselineEditor(baseline, 'entity', item) }, '编辑')),
+              h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => openLocalOverrideEditor(baseline, 'entity', item) }, '编辑本局覆盖')),
+            renderLocalOverrideBadge(baseline, 'entity', item),
             Array.isArray(item.aliases) && item.aliases.length
               ? h('div', { className: 'sbs-muted' }, `别名：${item.aliases.join('、')}`)
               : null,
@@ -3906,79 +4021,56 @@ window.__ModuleLoader__.load({
             isPerson
               ? h('div', { className: 'sbs-section' },
                 h('div', { className: 'sbs-section-head' },
-                  h('div', { className: 'sbs-section-title' }, `人物档案（${profileFacts.length}）`),
-                  h('button', {
-                    type: 'button', className: 'sbs-btn', disabled: busy,
-                    onClick: () => openNewBaselineRecordEditor(
-                      baseline, 'fact',
-                      { category: 'profile', entityRefs: [item.key] },
-                      { origin: 'profileSection', ownerKey: item.key },
-                    ),
-                  }, '新增档案'),
-                  h('button', {
-                    type: 'button', className: 'sbs-btn', disabled: busy,
-                    onClick: () => openNewBaselineRecordEditor(
-                      baseline, 'fact',
-                      { category: 'profile', entityRefs: [item.key], refs: [], text: '' },
-                      { origin: 'profileSection', ownerKey: item.key },
-                    ),
-                  }, '引用条件分支')),
-                profileAdding ? h('div', { className: 'sbs-subitem' }, renderBaselineDraftForm()) : null,
+                  h('div', { className: 'sbs-section-title' }, `人物档案（${profileFacts.length}）`)),
+                h('div', { className: 'sbs-muted' }, '世界书实体的档案由导入与检查修复维护；本页可编辑或隐藏某条档案，记为本局覆盖。'),
                 profileFacts.length ? profileFacts.map((entry, index) => {
-                  const inline = renderInlineWorldbookEditor('fact', entry.item, entry.baseline)
+                  const inline = renderLocalOverrideEditor('fact', entry.item, entry.baseline)
                   return h('div', { className: 'sbs-subitem', key: `profile-${entry.baseline.id}:${entry.item.id || index}` },
                     inline || h(React.Fragment, null,
                       h('div', null, entry.item.title || '（无标题）'),
                       entry.item.text ? h('div', { className: 'sbs-text' }, entry.item.text) : null,
                       renderWbRefBlocks(entry.item.refs, entry.baseline.parsed),
                       wbSourceLine(entry.item),
+                      renderLocalOverrideBadge(entry.baseline, 'fact', entry.item),
                       h('div', { className: 'sbs-actions' },
-                        h('button', { type: 'button', className: 'sbs-btn', onClick: () => openMemoryBaselineEditor(entry.baseline, 'fact', entry.item) }, '编辑'))))
+                        h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => openLocalOverrideEditor(entry.baseline, 'fact', entry.item) }, '编辑本局覆盖'))))
                 }) : h('div', { className: 'sbs-muted' }, '暂无人物档案'))
               : null,
             experienceFacts.length
               ? h('div', { className: 'sbs-section' },
                 h('div', { className: 'sbs-muted' }, `人物经历（指向事实，${experienceFacts.length}）`),
                 experienceFacts.map((entry, index) => {
-                  const inline = renderInlineWorldbookEditor('fact', entry.item, entry.baseline)
+                  const inline = renderLocalOverrideEditor('fact', entry.item, entry.baseline)
                   return h('div', { className: 'sbs-subitem', key: `experience-${entry.baseline.id}:${entry.item.id || index}` },
                     inline || h(React.Fragment, null,
                       h('div', null, `${entry.item.title || '（无标题）'} · ${entry.item.id || '—'}`),
                       wbSourceLine(entry.item),
+                      renderLocalOverrideBadge(entry.baseline, 'fact', entry.item),
                       h('div', { className: 'sbs-actions' },
                         h('button', { type: 'button', className: 'sbs-btn', onClick: () => jumpToFact(entry.item.title) }, '查看事实'),
-                        h('button', { type: 'button', className: 'sbs-btn', onClick: () => openMemoryBaselineEditor(entry.baseline, 'fact', entry.item) }, '编辑事实'))))
+                        h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => openLocalOverrideEditor(entry.baseline, 'fact', entry.item) }, '编辑本局覆盖'))))
                 }))
               : null,
             isPerson
               ? h('div', { className: 'sbs-section' },
                 h('div', { className: 'sbs-section-head' },
-                  h('div', { className: 'sbs-section-title' }, `角色视角（${roleViews.length}）`),
-                  h('button', {
-                    type: 'button', className: 'sbs-btn', disabled: busy,
-                    onClick: () => openNewBaselineRecordEditor(
-                      baseline, 'roleView',
-                      { ownerRef: item.key, awareness: '知道' },
-                      { origin: 'roleViewSection', ownerKey: item.key },
-                    ),
-                  }, '新增视角')),
-                viewAdding ? h('div', { className: 'sbs-subitem' }, renderBaselineDraftForm()) : null,
+                  h('div', { className: 'sbs-section-title' }, `角色视角（${roleViews.length}）`)),
                 roleViews.length ? roleViews.map((entry, index) => {
-                  const inline = renderInlineWorldbookEditor('roleView', entry.item, entry.baseline)
+                  const inline = renderLocalOverrideEditor('roleView', entry.item, entry.baseline)
                   return h('div', { className: 'sbs-subitem', key: `${entry.baseline.id}:${entry.item.id || index}` },
                     inline || h(React.Fragment, null,
                       h('div', null, `${entry.item.awareness || '知道'}「${entry.item.about || '—'}」${entry.item.targetKind ? ` · ${entry.item.targetKind} ${entry.item.targetId || '—'}` : ' · 未匹配共享命题'}`),
                       wbSourceLine(entry.item),
+                      renderLocalOverrideBadge(entry.baseline, 'roleView', entry.item),
                       h('div', { className: 'sbs-actions' },
-                        h('button', { type: 'button', className: 'sbs-btn', onClick: () => openMemoryBaselineEditor(entry.baseline, 'roleView', entry.item) }, '编辑角色视角'))))
+                        h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => openLocalOverrideEditor(entry.baseline, 'roleView', entry.item) }, '编辑本局覆盖'))))
                 }) : h('div', { className: 'sbs-muted' }, '暂无角色视角'))
               : null,
             conditionCases.length
               ? h('div', { className: 'sbs-section' },
                 h('div', { className: 'sbs-muted' }, `条件分支引用（${conditionCases.length}）`),
                 conditionCases.map((entry, index) => {
-                  const inline = renderInlineWorldbookEditor('conditionGroup', entry.group, entry.baseline)
-                  const sameBaseline = entry.baseline.id === baseline.id
+                  const inline = renderLocalOverrideEditor('conditionGroup', entry.group, entry.baseline)
                   const referencedByProfile = profileFacts.some(profileEntry =>
                     (Array.isArray(profileEntry.item?.refs) ? profileEntry.item.refs : []).some(ref =>
                       ref?.kind === 'conditionCase' && ref.groupId === entry.group.id && ref.caseId === entry.case.id))
@@ -3987,109 +4079,98 @@ window.__ModuleLoader__.load({
                       h('div', null, `${entry.group.title || '条件组'} · ${wbCaseLabel(entry.group, entry.case, index)}${referencedByProfile ? ' · 已被人物档案引用' : ''}`),
                       h('div', { className: 'sbs-muted' }, `${conditionGuardText(entry.case.conditions)} · 《${entry.baseline.name}》`),
                       entry.case.text ? h('div', { className: 'sbs-text' }, entry.case.text) : null,
+                      renderLocalOverrideBadge(entry.baseline, 'conditionGroup', entry.group),
                       h('div', { className: 'sbs-actions' },
-                        sameBaseline && entry.group.id && entry.case.id
-                          ? h('button', {
-                            type: 'button', className: 'sbs-btn', disabled: busy || referencedByProfile,
-                            onClick: () => openNewBaselineRecordEditor(
-                              baseline, 'fact',
-                              {
-                                category: 'profile',
-                                title: `${entry.group.title || '条件组'} · ${wbCaseLabel(entry.group, entry.case, index)}`,
-                                text: '',
-                                refs: [{ kind: 'conditionCase', groupId: entry.group.id, caseId: entry.case.id }],
-                                entityRefs: [item.key],
-                                sources: Array.isArray(entry.group.sources) ? entry.group.sources.slice() : [],
-                              },
-                              { origin: 'profileSection', ownerKey: item.key },
-                            ),
-                          }, referencedByProfile ? '已被人物档案引用' : '引用为人物档案')
-                          : null,
-                        h('button', { type: 'button', className: 'sbs-btn', onClick: () => openMemoryBaselineEditor(entry.baseline, 'conditionGroup', entry.group) }, '编辑条件组'))))
+                        h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => openLocalOverrideEditor(entry.baseline, 'conditionGroup', entry.group) }, '编辑条件组'))))
                 }))
               : null,
             wbSourceLine(item)))
       }
       const renderWbFact = ({ item, baseline }) => {
         const category = factCategoryOf(item.category)
-        const inlineEditor = renderInlineWorldbookEditor('fact', item, baseline)
+        const inlineEditor = renderLocalOverrideEditor('fact', item, baseline)
         if (inlineEditor) {
           return h('details', { className: 'sbs-entry', key: `${baseline.id}:${item.id}`, open: true },
             h('summary', null, `${FACT_LABEL[category]} · ${item.title || '（无标题）'}`),
             h('div', { className: 'sbs-entry-body' }, inlineEditor))
         }
         return h('details', { className: 'sbs-entry', key: `${baseline.id}:${item.id}` },
-          h('summary', null, `${FACT_LABEL[category]} · ${item.title || '（无标题）'}`),
+          h('summary', null, `${FACT_LABEL[category]} · ${item.title || '（无标题）'}${localOverrideOf(baseline.id, 'fact', item.id)?.op === 'override' ? ' · 本局覆盖' : ''}`),
           h('div', { className: 'sbs-entry-body' },
             h('div', { className: 'sbs-actions' },
-              h('button', { type: 'button', className: 'sbs-btn', onClick: () => openMemoryBaselineEditor(baseline, 'fact', item) }, '编辑')),
+              h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => openLocalOverrideEditor(baseline, 'fact', item) }, '编辑本局覆盖')),
             item.text ? h('div', { className: 'sbs-text' }, item.text) : null,
             renderWbRefBlocks(item.refs, baseline.parsed),
             category === 'relation'
               ? h('div', { className: 'sbs-muted' }, `关系类型：${item.relationType || '—'} · 参与：${wbParticipantText(item.participants)}`)
               : h('div', { className: 'sbs-muted' }, `关联实体：${wbListText(item.entityRefs)}${Array.isArray(item.participants) && item.participants.length ? ` · 参与：${wbParticipantText(item.participants)}` : ''}`),
-            wbSourceLine(item)))
+            wbSourceLine(item),
+            renderLocalOverrideBadge(baseline, 'fact', item)))
       }
       const renderWbEvent = ({ item, baseline }) => {
-        const inlineEditor = renderInlineWorldbookEditor('event', item, baseline)
+        const inlineEditor = renderLocalOverrideEditor('event', item, baseline)
         if (inlineEditor) {
           return h('details', { className: 'sbs-entry', key: `${baseline.id}:${item.id}`, open: true },
             h('summary', null, `事件 · ${item.title || '（无标题）'}`),
             h('div', { className: 'sbs-entry-body' }, inlineEditor))
         }
         return h('details', { className: 'sbs-entry', key: `${baseline.id}:${item.id}` },
-          h('summary', null, `事件 · ${item.title || '（无标题）'}`),
+          h('summary', null, `事件 · ${item.title || '（无标题）'}${localOverrideOf(baseline.id, 'event', item.id)?.op === 'override' ? ' · 本局覆盖' : ''}`),
           h('div', { className: 'sbs-entry-body' },
             h('div', { className: 'sbs-actions' },
-              h('button', { type: 'button', className: 'sbs-btn', onClick: () => openMemoryBaselineEditor(baseline, 'event', item) }, '编辑')),
+              h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => openLocalOverrideEditor(baseline, 'event', item) }, '编辑本局覆盖')),
             h('div', { className: 'sbs-text' }, item.text || ''),
             h('div', { className: 'sbs-muted' }, `${item.occurredAt ? `时间：${item.occurredAt} · ` : ''}${item.placeRef ? `地点：${item.placeRef} · ` : ''}参与：${wbParticipantText(item.participants)}${item.result ? ` · 结果：${item.result}` : ''}`),
-            wbSourceLine(item)))
+            wbSourceLine(item),
+            renderLocalOverrideBadge(baseline, 'event', item)))
       }
       const renderWbLatent = ({ item, baseline }) => {
-        const inlineEditor = renderInlineWorldbookEditor('latentSetting', item, baseline)
+        const inlineEditor = renderLocalOverrideEditor('latentSetting', item, baseline)
         if (inlineEditor) {
           return h('details', { className: 'sbs-entry', key: `${baseline.id}:${item.id}`, open: true },
             h('summary', null, `条件设定 · ${item.title || '（无标题）'}`),
             h('div', { className: 'sbs-entry-body' }, inlineEditor))
         }
         return h('details', { className: 'sbs-entry', key: `${baseline.id}:${item.id}` },
-          h('summary', null, `条件设定 · ${item.title || '（无标题）'}`),
+          h('summary', null, `条件设定 · ${item.title || '（无标题）'}${localOverrideOf(baseline.id, 'latentSetting', item.id)?.op === 'override' ? ' · 本局覆盖' : ''}`),
           h('div', { className: 'sbs-entry-body' },
             h('div', { className: 'sbs-actions' },
-              h('button', { type: 'button', className: 'sbs-btn', onClick: () => openMemoryBaselineEditor(baseline, 'latentSetting', item) }, '编辑')),
+              h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => openLocalOverrideEditor(baseline, 'latentSetting', item) }, '编辑本局覆盖')),
             h('div', { className: 'sbs-text' }, item.text || ''),
             h('div', { className: 'sbs-muted' }, `条件：${item.condition || '—'} · 关联实体：${wbListText(item.entityRefs)}`),
-            wbSourceLine(item)))
+            wbSourceLine(item),
+            renderLocalOverrideBadge(baseline, 'latentSetting', item)))
       }
       const renderWbPreset = ({ item, baseline }) => {
-        const inlineEditor = renderInlineWorldbookEditor('presetNode', item, baseline)
+        const inlineEditor = renderLocalOverrideEditor('presetNode', item, baseline)
         if (inlineEditor) {
           return h('details', { className: 'sbs-entry', key: `${baseline.id}:${item.id}`, open: true },
             h('summary', null, `预设节点 · ${item.title || '（无标题）'}`),
             h('div', { className: 'sbs-entry-body' }, inlineEditor))
         }
         return h('details', { className: 'sbs-entry', key: `${baseline.id}:${item.id}` },
-          h('summary', null, `预设节点 · ${item.title || '（无标题）'}`),
+          h('summary', null, `预设节点 · ${item.title || '（无标题）'}${localOverrideOf(baseline.id, 'presetNode', item.id)?.op === 'override' ? ' · 本局覆盖' : ''}`),
           h('div', { className: 'sbs-entry-body' },
             h('div', { className: 'sbs-actions' },
-              h('button', { type: 'button', className: 'sbs-btn', onClick: () => openMemoryBaselineEditor(baseline, 'presetNode', item) }, '编辑')),
+              h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => openLocalOverrideEditor(baseline, 'presetNode', item) }, '编辑本局覆盖')),
             h('div', { className: 'sbs-text' }, item.text || ''),
             h('div', { className: 'sbs-muted' }, `时间锚点：${item.timeAnchor || '—'} · 触发：${item.trigger || '—'} · 分支：${item.branch || '—'} · 依赖：${wbListText(item.dependsOn)}`),
-            wbSourceLine(item)))
+            wbSourceLine(item),
+            renderLocalOverrideBadge(baseline, 'presetNode', item)))
       }
       const renderWbConditionGroup = ({ item, baseline }) => {
-        const inlineEditor = renderInlineWorldbookEditor('conditionGroup', item, baseline)
+        const inlineEditor = renderLocalOverrideEditor('conditionGroup', item, baseline)
         if (inlineEditor) {
           return h('details', { className: 'sbs-entry', key: `${baseline.id}:${item.id}`, open: true },
             h('summary', null, `条件变体组 · ${item.title || '（无标题）'}`),
             h('div', { className: 'sbs-entry-body' }, inlineEditor))
         }
+        const overridden = localOverrideOf(baseline.id, 'conditionGroup', item.id)?.op === 'override'
         return h('details', { className: 'sbs-entry', key: `${baseline.id}:${item.id}` },
-          h('summary', null, `条件变体组 · ${item.title || '（无标题）'} · ${Array.isArray(item.cases) ? item.cases.length : 0} 分支${item.uncertain ? ' · 不确定' : ''}`),
+          h('summary', null, `条件变体组 · ${item.title || '（无标题）'} · ${Array.isArray(item.cases) ? item.cases.length : 0} 分支${item.uncertain ? ' · 不确定' : ''}${overridden ? ' · 本局覆盖' : ''}`),
           h('div', { className: 'sbs-entry-body' },
             h('div', { className: 'sbs-actions' },
-              h('button', { type: 'button', className: 'sbs-btn', onClick: () => openMemoryBaselineEditor(baseline, 'conditionGroup', item) }, '编辑标题与分支正文')),
+              h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => openLocalOverrideEditor(baseline, 'conditionGroup', item) }, '编辑标题与分支正文（本局覆盖）')),
             renderConditionGroupContent(item),
             Array.isArray(item.refs) && item.refs.length
               ? h('div', { className: 'sbs-muted' }, `引用其他记录：${wbRefTexts(baseline.parsed, item.refs).join('；')}`)
@@ -4098,23 +4179,93 @@ window.__ModuleLoader__.load({
               const referencedBy = wbRefBacklinks(baseline.parsed, item)
               return referencedBy.length ? h('div', { className: 'sbs-muted' }, `被引用：${referencedBy.join('；')}`) : null
             })(),
-            wbSourceLine(item)))
+            wbSourceLine(item),
+            renderLocalOverrideBadge(baseline, 'conditionGroup', item)))
       }
       const renderWbRule = ({ rule, baseline }) => {
-        const inlineEditor = renderInlineWorldbookEditor('rule', rule, baseline)
+        const inlineEditor = renderLocalOverrideEditor('rule', rule, baseline)
         if (inlineEditor) {
           return h('details', { className: 'sbs-entry', key: `${baseline.id}:${rule.id}`, open: true },
             h('summary', null, `${rule.kind === 'runtime' ? '运行规则' : '整条规则'} · ${rule.title || rule.id}`),
             h('div', { className: 'sbs-entry-body' }, inlineEditor))
         }
+        const overridden = localOverrideOf(baseline.id, 'rule', rule.id)?.op === 'override'
         return h('details', { className: 'sbs-entry', key: `${baseline.id}:${rule.id}` },
-          h('summary', null, `${rule.kind === 'runtime' ? '运行规则' : '整条规则'} · ${rule.title || rule.id} · ${String(rule.text || '').length} 字${rule.trigger ? ` · 触发：${rule.trigger}` : ''}`),
+          h('summary', null, `${rule.kind === 'runtime' ? '运行规则' : '整条规则'} · ${rule.title || rule.id} · ${String(rule.text || '').length} 字${rule.trigger ? ` · 触发：${rule.trigger}` : ''}${overridden ? ' · 本局覆盖' : ''}`),
           h('div', { className: 'sbs-entry-body' },
             rule.text ? h('pre', { className: 'sbs-pre' }, rule.text) : null,
             wbSourceLine(rule),
+            renderLocalOverrideBadge(baseline, 'rule', rule),
             h('div', { className: 'sbs-actions' },
-              h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => openMemoryBaselineEditor(baseline, 'rule', rule) }, '编辑'),
+              h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => openLocalOverrideEditor(baseline, 'rule', rule) }, '编辑本局覆盖'),
               h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => injectWorldbookRule(rule, baseline) }, '注入下一轮'))))
+      }
+      // §59 本局四类（规则与机制、条件设定、预设节点、条件变体组）在记忆页的展示与编辑，新增/修改同样先进待保存修改。
+      const renderLocalInlineEditor = row => {
+        const editor = wbLocalEditor
+        if (!editor || editor.scope !== 'local' || editor.kind !== row.kind || editor.id !== row.id) return null
+        return h('details', { className: 'sbs-entry', key: `local-edit:${row.id}`, open: true },
+          h('summary', null, `编辑${localKindName(row.kind)}（待保存修改）`),
+          h('div', { className: 'sbs-entry-body' },
+            h('div', { className: 'sbs-muted' }, '修改先进入待保存修改，确认保存后写入本局记录。'),
+            renderLocalEditorForm(editor)))
+      }
+      const renderLocalStoryRule = row => {
+        const editing = renderLocalInlineEditor(row)
+        if (editing) return editing
+        const data = row.data || {}
+        return h('details', { className: 'sbs-entry', key: `local:${row.id}` },
+          h('summary', null, `${data.kind === 'runtime' ? '运行规则' : '整条规则'} · ${data.title || row.id} · ${String(data.text || '').length} 字${data.trigger ? ` · 触发：${data.trigger}` : ''} · 本局记录`),
+          h('div', { className: 'sbs-entry-body' },
+            data.text ? h('pre', { className: 'sbs-pre' }, data.text) : null,
+            data.note ? h('div', { className: 'sbs-muted' }, `备注：${data.note}`) : null,
+            h('div', { className: 'sbs-muted' }, `来源：本局记录${row.temp ? '（待保存新增）' : ''}`),
+            h('div', { className: 'sbs-actions' },
+              h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => openLocalRecordEditor(row) }, '编辑'),
+              h('button', { type: 'button', className: 'sbs-btn sbs-btn-danger', disabled: busy, onClick: () => retire(row) }, '删除'))))
+      }
+      const renderLocalLatent = row => {
+        const editing = renderLocalInlineEditor(row)
+        if (editing) return editing
+        const data = row.data || {}
+        return h('details', { className: 'sbs-entry', key: `local:${row.id}` },
+          h('summary', null, `条件设定 · ${data.title || row.id} · 本局记录`),
+          h('div', { className: 'sbs-entry-body' },
+            h('div', { className: 'sbs-text' }, data.text || ''),
+            h('div', { className: 'sbs-muted' }, `条件：${data.condition || '—'} · 关联实体：${wbListText(data.entityRefs)}${data.note ? ` · 备注：${data.note}` : ''}`),
+            h('div', { className: 'sbs-actions' },
+              h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => openLocalRecordEditor(row) }, '编辑'),
+              h('button', { type: 'button', className: 'sbs-btn sbs-btn-danger', disabled: busy, onClick: () => retire(row) }, '删除'))))
+      }
+      const renderLocalPreset = row => {
+        const editing = renderLocalInlineEditor(row)
+        if (editing) return editing
+        const data = row.data || {}
+        return h('details', { className: 'sbs-entry', key: `local:${row.id}` },
+          h('summary', null, `预设节点 · ${data.title || row.id} · 本局记录`),
+          h('div', { className: 'sbs-entry-body' },
+            h('div', { className: 'sbs-text' }, data.text || ''),
+            h('div', { className: 'sbs-muted' }, `时间锚点：${data.timeAnchor || '—'} · 触发：${data.trigger || '—'} · 分支：${data.branch || '—'} · 依赖：${wbListText(data.dependsOn)}${data.note ? ` · 备注：${data.note}` : ''}`),
+            h('div', { className: 'sbs-actions' },
+              h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => openLocalRecordEditor(row) }, '编辑'),
+              h('button', { type: 'button', className: 'sbs-btn sbs-btn-danger', disabled: busy, onClick: () => retire(row) }, '删除'))))
+      }
+      const renderLocalConditionGroup = row => {
+        const editing = renderLocalInlineEditor(row)
+        if (editing) return editing
+        const data = row.data || {}
+        const cases = Array.isArray(data.cases) ? data.cases : []
+        return h('details', { className: 'sbs-entry', key: `local:${row.id}` },
+          h('summary', null, `条件变体组 · ${data.title || row.id} · ${cases.length} 分支${data.uncertain ? ' · 不确定' : ''} · 本局记录`),
+          h('div', { className: 'sbs-entry-body' },
+            cases.length
+              ? cases.map((branch, index) => h('div', { className: 'sbs-subitem', key: `local-case-${branch.id || index}` },
+                h('div', { className: 'sbs-muted' }, `分支 ${index + 1} · 条件：${conditionGuardText(branch.conditions)}`),
+                h('div', { className: 'sbs-text' }, branch.text || '（分支正文为空）')))
+              : h('div', { className: 'sbs-muted' }, '暂无分支'),
+            h('div', { className: 'sbs-muted' }, '条件变体组只能修改标题、存疑标记、分支正文与引用，不能新增或删除。'),
+            h('div', { className: 'sbs-actions' },
+              h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => openLocalRecordEditor(row) }, '编辑标题与分支正文'))))
       }
       const renderWorldbookSection = (title, items, renderItem, emptyText) => h('div', { className: 'sbs-card' },
         h('div', { className: 'sbs-card-title' }, `${title}（${items.length}）`),
@@ -4124,7 +4275,7 @@ window.__ModuleLoader__.load({
             items,
             renderItem,
             resetKey: `${wbActiveKey}:${memoryQuery(tab)}:${memoryKind(tab)}`,
-            emptyText: wbActive.length
+            emptyText: wbActive.length || items.length
               ? (memoryQuery(tab) ? '没有匹配的记录。' : (emptyText || '暂无'))
               : '还没有已确认导入的世界书。',
           }))
@@ -4162,17 +4313,28 @@ window.__ModuleLoader__.load({
       const entitySections = ENTITY_TYPES
         .filter(([type]) => memoryKind('entities') === 'all' || memoryKind('entities') === type)
         .map(([type, label]) => entitySection(type, label, entityMatched.filter(entry => entry.types.includes(type))))
-      const wbRuleMatched = wbActiveRules.filter(({ rule }) => memoryMatch('worldbookRules', [
-        rule?.title, rule?.text, rule?.trigger, rule?.kind === 'runtime' ? '运行规则' : '整条规则',
+      // §59 规则与机制、条件与分支：世界书基线记录与本局记录合并展示（本局记录标「本局记录」）。
+      const ruleEntryData = entry => entry.source === 'local' ? (entry.row.data || {}) : (entry.wb.rule || {})
+      const ruleEntries = [
+        ...localStoryRules.map(row => ({ source: 'local', row })),
+        ...wbActiveRules.map(wb => ({ source: 'worldbook', wb })),
+      ]
+      const ruleMatched = ruleEntries.filter(entry => memoryMatch('worldbookRules', [
+        ruleEntryData(entry).title, ruleEntryData(entry).text, ruleEntryData(entry).trigger,
+        ruleEntryData(entry).kind === 'runtime' ? '运行规则' : '整条规则',
+        entry.source === 'local' ? '本局记录' : '',
       ]))
       const wbRuleCounts = {
-        all: wbRuleMatched.length,
-        whole: wbRuleMatched.filter(({ rule }) => rule?.kind !== 'runtime').length,
-        runtime: wbRuleMatched.filter(({ rule }) => rule?.kind === 'runtime').length,
+        all: ruleMatched.length,
+        whole: ruleMatched.filter(entry => (ruleEntryData(entry).kind || 'entry') !== 'runtime').length,
+        runtime: ruleMatched.filter(entry => ruleEntryData(entry).kind === 'runtime').length,
       }
       const wbRuleVisible = memoryKind('worldbookRules') === 'all'
-        ? wbRuleMatched
-        : wbRuleMatched.filter(({ rule }) => (rule?.kind === 'runtime') === (memoryKind('worldbookRules') === 'runtime'))
+        ? ruleMatched
+        : ruleMatched.filter(entry => (ruleEntryData(entry).kind === 'runtime') === (memoryKind('worldbookRules') === 'runtime'))
+      const renderRuleEntry = entry => entry.source === 'local'
+        ? renderLocalStoryRule(entry.row)
+        : renderWbRule({ rule: entry.wb.rule, baseline: entry.wb.baseline })
       const wbSettingsSearchText = item => [
         item?.title, item?.text, item?.condition, item?.timeAnchor, item?.trigger, item?.branch,
         Array.isArray(item?.dependsOn) ? item.dependsOn.join('、') : '',
@@ -4180,22 +4342,30 @@ window.__ModuleLoader__.load({
         ...(Array.isArray(item?.cases) ? item.cases.map(branch => [branch?.text, conditionGuardText(branch?.conditions)]).flat() : []),
       ]
       const wbSettingsMatched = [
-        ...wbActiveConditionGroups.map(entry => ({ kind: 'conditionGroup', ...entry })),
-        ...wbActiveLatent.map(entry => ({ kind: 'latentSetting', ...entry })),
-        ...wbActivePreset.map(entry => ({ kind: 'presetNode', ...entry })),
+        ...localConditionGroups.map(row => ({ kind: 'conditionGroup', source: 'local', row, item: row.data || {} })),
+        ...localLatentSettings.map(row => ({ kind: 'latentSetting', source: 'local', row, item: row.data || {} })),
+        ...localPresetNodes.map(row => ({ kind: 'presetNode', source: 'local', row, item: row.data || {} })),
+        ...wbActiveConditionGroups.map(entry => ({ kind: 'conditionGroup', source: 'worldbook', ...entry })),
+        ...wbActiveLatent.map(entry => ({ kind: 'latentSetting', source: 'worldbook', ...entry })),
+        ...wbActivePreset.map(entry => ({ kind: 'presetNode', source: 'worldbook', ...entry })),
       ].filter(entry => memoryMatch('worldbookSettings', wbSettingsSearchText(entry.item)))
       const wbSettingsCounts = { all: wbSettingsMatched.length }
       for (const [value] of SETTINGS_KIND_FILTERS.slice(1)) wbSettingsCounts[value] = wbSettingsMatched.filter(entry => entry.kind === value).length
       const wbSettingsOf = kind => (memoryKind('worldbookSettings') === 'all' || memoryKind('worldbookSettings') === kind)
         ? wbSettingsMatched.filter(entry => entry.kind === kind)
         : []
+      const renderSettingsEntry = entry => entry.source === 'local'
+        ? (entry.kind === 'conditionGroup' ? renderLocalConditionGroup(entry.row) : entry.kind === 'latentSetting' ? renderLocalLatent(entry.row) : renderLocalPreset(entry.row))
+        : (entry.kind === 'conditionGroup' ? renderWbConditionGroup({ item: entry.item, baseline: entry.baseline })
+          : entry.kind === 'latentSetting' ? renderWbLatent({ item: entry.item, baseline: entry.baseline })
+            : renderWbPreset({ item: entry.item, baseline: entry.baseline }))
       const wbSettingsSections = [
-        ['conditionGroup', '条件变体组', renderWbConditionGroup, '世界书里没有条件变体组。'],
-        ['latentSetting', '条件设定', renderWbLatent, '世界书里没有条件设定。'],
-        ['presetNode', '预设节点', renderWbPreset, '世界书里没有预设节点。'],
+        ['conditionGroup', '条件变体组', '世界书里没有条件变体组。'],
+        ['latentSetting', '条件设定', '世界书里没有条件设定。'],
+        ['presetNode', '预设节点', '世界书里没有预设节点。'],
       ].filter(([kind]) => wbSettingsOf(kind).length || memoryKind('worldbookSettings') === 'all' || memoryKind('worldbookSettings') === kind)
-        .map(([kind, title, render, empty]) => renderWorldbookSection(
-          title, wbSettingsOf(kind), render, memoryQuery('worldbookSettings') ? '没有匹配的记录。' : empty,
+        .map(([kind, title, empty]) => renderWorldbookSection(
+          title, wbSettingsOf(kind), renderSettingsEntry, memoryQuery('worldbookSettings') ? '没有匹配的记录。' : empty,
         ))
       const localOpLabel = op => ({ add: '新增', update: '修改', delete: '删除', override: '本局覆盖', hide: '本局隐藏' }[op.op] || op.op)
       const localOpKindLabel = op => ({ ...WB_EDIT_LABEL, storyRule: '规则与机制' }[op.kind] || op.kind)
@@ -4240,6 +4410,17 @@ window.__ModuleLoader__.load({
           h('div', { className: 'sbs-actions' },
             h('button', { type: 'button', className: 'sbs-btn sbs-btn-primary', disabled: busy, onClick: applyLocalEdits }, busy ? '处理中…' : '确认保存'),
             h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => setWbLocalOps([]) }, '清空修改')))
+      }
+      // §59 本局隐藏的世界书记录：隐藏后不在列表里，这里列出并可还原（恢复基线显示）。
+      const renderHiddenLocalBar = () => {
+        const hidden = effectiveOverrides.filter(op => op.op === 'hide')
+        if (!hidden.length) return null
+        return h('details', { className: 'sbs-details' },
+          h('summary', null, `本局隐藏的世界书记录（${hidden.length} 项）`),
+          h('div', { className: 'sbs-muted' }, '这些世界书基线记录只在当前对局隐藏；基线仍保留，可随时还原。'),
+          hidden.map((op, index) => h('div', { className: 'sbs-field-row', key: `hidden-${op.baselineId}-${op.kind}-${op.id}-${index}` },
+            h('span', null, `${localKindName(op.kind)} · ${op.id}`),
+            h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => pushLocalOp({ op: 'restore-baseline', baselineId: op.baselineId, kind: op.kind, id: op.id }) }, '还原基线'))))
       }
       const renderWorldbookPendingBar = (options = {}) => {
         const isNewDraft = Boolean(wbEditDraft && wbEditDraft.isNew)
@@ -4973,6 +5154,7 @@ window.__ModuleLoader__.load({
               : null,
             tab === 'entities' ? h('div', { className: 'sbs-panel' },
               renderLocalPendingBar(),
+              renderHiddenLocalBar(),
               renderWorldbookPendingBar(),
               h('div', { className: 'sbs-toolbar' },
                 h('button', {
@@ -4984,6 +5166,7 @@ window.__ModuleLoader__.load({
               ...entitySections) : null,
             tab === 'facts' ? h('div', { className: 'sbs-panel' },
               renderLocalPendingBar(),
+              renderHiddenLocalBar(),
               renderWorldbookPendingBar(),
               h('div', { className: 'sbs-toolbar' },
                 h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => addFactOrEvent('fact') }, '新增事实'),
@@ -5012,22 +5195,24 @@ window.__ModuleLoader__.load({
               })()) : null,
             tab === 'worldbookRules' ? h('div', { className: 'sbs-panel' },
               renderLocalPendingBar(),
+              renderHiddenLocalBar(),
               renderWorldbookPendingBar(),
-              wbActive.length ? h('div', { className: 'sbs-toolbar' },
-                h('span', { className: 'sbs-muted' }, '新增到：世界书基线（生成新版本）'),
-                h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => openNewActiveBaselineRecord('rule') }, '新增规则')) : null,
-              h('div', { className: 'sbs-muted' }, '世界书中的规则与机制；可编辑后生成新版本，也可注入下一轮。'),
+              h('div', { className: 'sbs-toolbar' },
+                h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => openNewLocalStructuredEditor('storyRule') }, '新增规则')),
+              h('div', { className: 'sbs-muted' }, '规则与机制：本局记录先进入待保存修改；世界书规则可编辑或隐藏（记为本局覆盖），仍可注入下一轮。'),
               renderMemoryFilterBar('worldbookRules', wbRuleCounts),
-              renderWorldbookSection('规则与机制', wbRuleVisible, renderWbRule, '世界书里没有规则与机制。')) : null,
+              renderLocalNewForm(['storyRule']),
+              renderWorldbookSection('规则与机制', wbRuleVisible, renderRuleEntry, '世界书里没有规则与机制。')) : null,
             tab === 'worldbookSettings' ? h('div', { className: 'sbs-panel' },
               renderLocalPendingBar(),
+              renderHiddenLocalBar(),
               renderWorldbookPendingBar(),
-              wbActive.length ? h('div', { className: 'sbs-toolbar' },
-                h('span', { className: 'sbs-muted' }, '新增到：世界书基线（生成新版本）'),
-                h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => openNewActiveBaselineRecord('latentSetting') }, '新增条件设定'),
-                h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => openNewActiveBaselineRecord('presetNode') }, '新增预设节点')) : null,
-              h('div', { className: 'sbs-muted' }, '世界书中的条件变体组、条件设定与预设节点；可编辑后生成新版本，相关角色视角显示在人物下。'),
+              h('div', { className: 'sbs-toolbar' },
+                h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => openNewLocalStructuredEditor('latentSetting') }, '新增条件设定'),
+                h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => openNewLocalStructuredEditor('presetNode') }, '新增预设节点')),
+              h('div', { className: 'sbs-muted' }, '条件与分支：本局记录先进入待保存修改；世界书的条件变体组、条件设定与预设节点可编辑或隐藏（记为本局覆盖）；条件变体组只能修改，不能新增或删除。'),
               renderMemoryFilterBar('worldbookSettings', wbSettingsCounts),
+              renderLocalNewForm(['latentSetting', 'presetNode']),
               ...wbSettingsSections) : null,
             tab === 'history' ? h('div', { className: 'sbs-panel' },
               h('div', { className: 'sbs-muted' }, '这里管理人工记录的单条版本，可逐条恢复；世界书基线的整本版本在“世界书”页管理。'),

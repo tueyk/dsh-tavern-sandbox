@@ -223,7 +223,9 @@ test('世界书通用编辑与检查问题工作台：支持处置、编辑记�
   assert.match(source, /isEditingWorldbookRecord/)
   assert.doesNotMatch(source, /逐条浏览与新增记录/)
   assert.doesNotMatch(source, /renderWorldbookEditPanel/)
-  assert.match(source, /openMemoryBaselineEditor\(baseline, 'entity', item\)/)
+  // §59：记忆页里的世界书记录改走本局覆盖入口；世界书页仍保留原基线编辑。
+  assert.match(source, /const openMemoryBaselineEditor = async/)
+  assert.match(source, /openLocalOverrideEditor\(baseline, 'entity', item\)/)
   assert.match(source, /编辑 \$\{target\.label \|\| target\.id\}/)
   assert.match(source, /归入人物档案/)
   assert.doesNotMatch(source, /setTab\(baselineKindTab/)
@@ -303,22 +305,26 @@ test('进度恢复与竞态保护：对局校验、动作序号、解析结果�
   assert.doesNotMatch(source, /onClick: \(\) => startWorldbookAgent\(\{ id: baseline\.id/)
 })
 
-test('世界书新增入口统一，人物档案与角色视角从人物实体下新增', () => {
+test('记忆页新增入口统一进入本局记录文案，基线实体的档案与视角只读可覆盖', () => {
   const { source } = loadClient()
   assert.doesNotMatch(source, /新增世界书实体|新增世界书事实|新增世界书关系|新增世界书事件|新增世界书角色视角|新增世界书规则/)
+  assert.doesNotMatch(source, /新增到：世界书基线/)
   assert.match(source, /'新增实体'/)
   assert.match(source, /'新增事实'/)
   assert.match(source, /'新增关系'/)
   assert.match(source, /'新增事件'/)
   assert.match(source, /'新增规则'/)
-  assert.match(source, /'新增档案'/)
-  assert.match(source, /'新增视角'/)
-  assert.match(source, /origin: 'profileSection'/)
-  assert.match(source, /origin: 'roleViewSection'/)
+  assert.match(source, /'新增条件设定'/)
+  assert.match(source, /'新增预设节点'/)
+  // §59：记忆页不再从世界书实体下新增基线档案/角色视角/条件分支引用，改为编辑或隐藏已有记录（本局覆盖）。
+  assert.doesNotMatch(source, /'引用条件分支'|'引用为人物档案'/)
+  assert.doesNotMatch(source, /category: 'profile', entityRefs: \[item\.key\]/)
+  assert.doesNotMatch(source, /ownerRef: item\.key, awareness: '知道'/)
+  assert.match(source, /世界书实体的档案由导入与检查修复维护/)
+  assert.match(source, /renderLocalOverrideBadge\(baseline, 'entity', item\)/)
+  assert.match(source, /openLocalOverrideEditor\(entry\.baseline, 'fact', entry\.item\)/)
+  assert.match(source, /openLocalOverrideEditor\(entry\.baseline, 'roleView', entry\.item\)/)
   assert.match(source, /lockOwner: wbEditDraft.origin === 'roleViewSection'/)
-  assert.match(source, /category: 'profile', entityRefs: \[item\.key\]/)
-  assert.match(source, /ownerRef: item\.key, awareness: '知道'/)
-  assert.doesNotMatch(source, /openNewActiveBaselineRecord\('roleView'\)/)
   assert.match(source, /const inlineNewDraft = Boolean\(isNewDraft && \['profileSection', 'roleViewSection'\]\.includes\(wbEditDraft\.origin\)\)/)
   assert.match(source, /const showNewForm = isNewDraft && !inlineNewDraft/)
   assert.match(source, /showNewForm \?/)
@@ -393,8 +399,8 @@ test('界面 §51：引用编辑、引用型人物档案展示与条件组互引
   }
   for (const label of [
     '引用其他记录（可多选；人物档案可引用条件分支，正文可留空）',
-    '引用条件分支', '引用为人物档案', '已被人物档案引用',
-    '新增档案', '暂无人物档案', '条件分支引用（',
+    '已被人物档案引用',
+    '暂无人物档案', '条件分支引用（',
     '来源条件组：', '条件：', '条件分支原文，未求值', '展开整段分支原文',
     '引用其他记录：', '被引用：', '未求值', '基本信息',
     '已引用条件分支或记录：内容可留空', '添加引用', '移除',
@@ -630,14 +636,15 @@ test('记忆页四个子页签统一分类筛选与搜索 §58，文案「事实
   // 实体按类型、规则按整条/运行、条件与分支按三类，各自按搜索与类别过滤。
   assert.match(source, /const entityMatched = entityEntries\.filter\(entry => memoryMatch\('entities', entry\.text\)\)/)
   assert.match(source, /\.filter\(\(\[type\]\) => memoryKind\('entities'\) === 'all' \|\| memoryKind\('entities'\) === type\)/)
-  assert.match(source, /const wbRuleMatched = wbActiveRules\.filter\(\(\{ rule \}\) => memoryMatch\('worldbookRules',/)
-  assert.match(source, /const wbSettingsMatched = \[\n\s*\.\.\.wbActiveConditionGroups/)
+  assert.match(source, /const ruleEntries = \[\n\s*\.\.\.localStoryRules\.map\(row => \(\{ source: 'local', row \}\)\),/)
+  assert.match(source, /const ruleMatched = ruleEntries\.filter\(entry => memoryMatch\('worldbookRules', \[/)
+  assert.match(source, /const wbSettingsMatched = \[\n\s*\.\.\.localConditionGroups\.map/)
   assert.match(source, /\.filter\(entry => memoryMatch\('worldbookSettings', wbSettingsSearchText\(entry\.item\)\)\)/)
-  assert.match(source, /renderWorldbookSection\('规则与机制', wbRuleVisible, renderWbRule/)
+  assert.match(source, /renderWorldbookSection\('规则与机制', wbRuleVisible, renderRuleEntry/)
   assert.match(source, /\.\.\.wbSettingsSections\) : null/)
   // 三个无用文案删除；其余说明保留。
   assert.doesNotMatch(source, /查看和编辑当前剧情线的实体|SillyTavern 兼容请求模式|召回预算/)
-  assert.match(source, /世界书中的规则与机制；可编辑后生成新版本，也可注入下一轮。/)
+  assert.match(source, /规则与机制：本局记录先进入待保存修改；世界书规则可编辑或隐藏（记为本局覆盖），仍可注入下一轮。/)
 })
 
 test('§59 记忆页待保存修改：本局队列、预展示与确认保存', () => {
@@ -658,4 +665,115 @@ test('§59 记忆页待保存修改：本局队列、预展示与确认保存', 
   assert.match(source, /await callWrite\(ui, 'local-edit-apply', \{ gameId, operations: wbLocalOps \}\)/)
   assert.match(source, /renderLocalPendingBar\(\)/)
   assert.match(source, /const \[wbLocalPanelOpen, setWbLocalPanelOpen\] = React\.useState\(true\)/)
+})
+
+test('§59 第二批：世界书基线记录改走本局覆盖/隐藏，本局四类进入规则与条件页签', () => {
+  const { source } = loadClient()
+  // 展示叠加：覆盖/隐藏先生效，世界书基线本身不变。
+  assert.match(source, /const storedOverrideOps = \[\]/)
+  assert.match(source, /const effectiveOverrides = \[/)
+  assert.match(source, /const wbMergedActive = applyLocalOverridesToActive\(wbDisplayActive, effectiveOverrides\)/)
+  assert.match(source, /const localOverrideOf = \(baselineId, kind, id\) => effectiveOverrides\.find\(op =>/)
+  assert.match(source, /const openLocalOverrideEditor = \(baseline, kind, record, options = \{\}\) => \{/)
+  assert.match(source, /const hideLocalBaseline = \(baseline, kind, record\) => \{/)
+  assert.match(source, /const restoreLocalBaseline = \(baseline, kind, record\) => \{/)
+  assert.match(source, /pushLocalOp\(\{ op: 'override', baselineId: editor\.baselineId, kind: editor\.kind, id: editor\.id, data \}\)/)
+  assert.match(source, /pushLocalOp\(\{ op: 'hide', baselineId: baseline\.id, kind, id \}\)/)
+  assert.match(source, /pushLocalOp\(\{ op: 'restore-baseline', baselineId: baseline\.id, kind, id: baselineRecordId\(kind, record\) \}\)/)
+  // 记忆页不再调用基线编辑入口（世界书页仍保留 openMemoryBaselineEditor）。
+  assert.doesNotMatch(source, /openMemoryBaselineEditor\(baseline, 'entity', item\)/)
+  assert.doesNotMatch(source, /openMemoryBaselineEditor\(entry\.baseline, 'fact', entry\.item\)/)
+  assert.match(source, /openLocalOverrideEditor\(baseline, 'entity', item\)/)
+  assert.match(source, /renderLocalOverrideEditor\('entity', item, baseline\)/)
+  assert.match(source, /renderLocalOverrideEditor\('rule', rule, baseline\)/)
+  assert.match(source, /renderLocalOverrideBadge\(baseline, 'rule', rule\)/)
+  assert.match(source, /'还原基线'/)
+  assert.match(source, /'删除这条记录（本局隐藏）'/)
+  // 本局四类：新增入口与行内编辑都进入本局队列。
+  assert.match(source, /const openNewLocalStructuredEditor = \(kind, prefill = \{\}\) => \{/)
+  assert.match(source, /onClick: \(\) => openNewLocalStructuredEditor\('storyRule'\)/)
+  assert.match(source, /onClick: \(\) => openNewLocalStructuredEditor\('latentSetting'\)/)
+  assert.match(source, /onClick: \(\) => openNewLocalStructuredEditor\('presetNode'\)/)
+  assert.match(source, /renderLocalNewForm\(\['storyRule'\]\)/)
+  assert.match(source, /renderLocalNewForm\(\['latentSetting', 'presetNode'\]\)/)
+  assert.match(source, /const openLocalRecordEditor = row => \{/)
+  assert.match(source, /pushLocalOp\(\{ op: 'add', kind: editor\.kind, tempId: newLocalTempId\(\), data \}\)/)
+  assert.match(source, /const renderLocalStoryRule = row => \{/)
+  assert.match(source, /const renderLocalLatent = row => \{/)
+  assert.match(source, /const renderLocalPreset = row => \{/)
+  assert.match(source, /const renderLocalConditionGroup = row => \{/)
+  assert.match(source, /localConditionGroups\.map\(row => \(\{ kind: 'conditionGroup', source: 'local'/)
+  assert.match(source, /localLatentSettings\.map\(row => \(\{ kind: 'latentSetting', source: 'local'/)
+  assert.match(source, /localPresetNodes\.map\(row => \(\{ kind: 'presetNode', source: 'local'/)
+  assert.match(source, /localStoryRules\.map\(row => \(\{ source: 'local', row \}\)\)/)
+  assert.match(source, /const renderHiddenLocalBar = \(\) => \{/)
+  assert.match(source, /本局隐藏的世界书记录（/)
+  assert.doesNotMatch(source, /openNewActiveBaselineRecord/)
+  assert.doesNotMatch(source, /isAddingWorldbookRecord/)
+  // 条件变体组本局记录不提供新增与删除入口。
+  assert.doesNotMatch(source, /openNewLocalStructuredEditor\('conditionGroup'\)/)
+  assert.doesNotMatch(source, /renderLocalConditionGroup[\s\S]{0,1500}sbs-btn-danger/)
+})
+
+test('§59 本局队列纯函数：覆盖/隐藏/还原、同记录合并与基线展示叠加', () => {
+  const { source } = loadClient()
+  const start = source.indexOf("      const LOCAL_ADD_KINDS = ['entity'")
+  const end = source.indexOf('      // §59 记忆页：编辑/删除世界书基线记录')
+  assert.ok(start > 0 && end > start)
+  const block = source.slice(start, end)
+  const collections = "    const WB_EDIT_COLLECTIONS = {\n      entity: 'entities', fact: 'facts', event: 'events', roleView: 'roleViews',\n      latentSetting: 'latentSettings', presetNode: 'presetNodes', conditionGroup: 'conditionGroups', rule: 'rules',\n    }\n"
+  const { mergeLocalOps, applyLocalOpsToRecords, applyLocalOverridesToActive } = new Function(
+    'wbLocalSeqRef',
+    `${collections}${block}\nreturn { mergeLocalOps, applyLocalOpsToRecords, applyLocalOverridesToActive }`,
+  )({ current: 0 })
+
+  // 覆盖与隐藏同键唯一；再次覆盖改写；restore-baseline 移除覆盖。
+  let ops = []
+  ops = mergeLocalOps(ops, { op: 'override', baselineId: 'b1', kind: 'entity', id: 'e1', data: { name: '甲' } })
+  ops = mergeLocalOps(ops, { op: 'override', baselineId: 'b1', kind: 'entity', id: 'e1', data: { name: '乙' } })
+  assert.equal(ops.length, 1)
+  assert.equal(ops[0].data.name, '乙')
+  ops = mergeLocalOps(ops, { op: 'hide', baselineId: 'b1', kind: 'fact', id: 'f1' })
+  ops = mergeLocalOps(ops, { op: 'hide', baselineId: 'b1', kind: 'fact', id: 'f1' })
+  assert.equal(ops.filter(op => op.kind === 'fact').length, 1)
+  ops = mergeLocalOps(ops, { op: 'restore-baseline', baselineId: 'b1', kind: 'entity', id: 'e1' })
+  assert.equal(ops.some(op => op.kind === 'entity'), false)
+
+  // 新增后修改合并到同一 add；删除同批新增则撤销该 add。
+  let adds = mergeLocalOps([], { op: 'add', kind: 'storyRule', tempId: 'local_1', data: { title: '一' } })
+  adds = mergeLocalOps(adds, { op: 'update', kind: 'storyRule', id: 'local_1', data: { title: '二' } })
+  assert.equal(adds.length, 1)
+  assert.equal(adds[0].data.title, '二')
+  assert.deepEqual(mergeLocalOps(adds, { op: 'delete', kind: 'storyRule', id: 'local_1' }), [])
+
+  // 预展示：新增/修改先显示，删除先隐藏。
+  const base = [{ id: 'r1', kind: 'fact', data: { title: '旧' }, activeRev: 1 }]
+  const shown = applyLocalOpsToRecords(base, [
+    { op: 'update', kind: 'fact', id: 'r1', data: { title: '新' } },
+    { op: 'add', kind: 'storyRule', tempId: 'local_1', data: { title: '规则' } },
+  ])
+  assert.equal(shown.length, 2)
+  assert.equal(shown[0].data.title, '新')
+  assert.equal(shown[1].temp, true)
+  assert.equal(applyLocalOpsToRecords(base, [{ op: 'delete', kind: 'fact', id: 'r1' }]).length, 0)
+
+  // 覆盖/隐藏叠加到基线展示；基线对象本身不被修改。
+  const baseline = {
+    id: 'b1',
+    parsed: { entities: [{ key: 'e1', name: '原' }, { key: 'e2', name: '留' }], facts: [{ id: 'f1', title: '删' }] },
+    rules: [{ id: 'u1', title: '旧规则' }],
+  }
+  const merged = applyLocalOverridesToActive([baseline], [
+    { op: 'override', baselineId: 'b1', kind: 'entity', id: 'e1', data: { name: '覆盖' } },
+    { op: 'hide', baselineId: 'b1', kind: 'fact', id: 'f1' },
+    { op: 'override', baselineId: 'b1', kind: 'rule', id: 'u1', data: { title: '新规则' } },
+  ])
+  assert.equal(merged[0].parsed.entities[0].name, '覆盖')
+  assert.equal(merged[0].parsed.entities[0].key, 'e1')
+  assert.equal(merged[0].parsed.facts.length, 0)
+  assert.equal(merged[0].rules[0].title, '新规则')
+  assert.equal(merged[0].rules[0].id, 'u1')
+  assert.equal(baseline.parsed.entities[0].name, '原')
+  assert.equal(baseline.parsed.facts.length, 1)
+  assert.equal(baseline.rules[0].title, '旧规则')
 })
