@@ -512,3 +512,37 @@ test('待保存修改预展示：编辑后的记录在列表与再次打开编�
   assert.equal((source.match(/effectiveWorldbookView\(wbView\)\?\.version\?\.parsed/g) || []).length, 2)
   assert.equal(source.includes('wbActive.flatMap(baseline =>'), false)
 })
+
+test('界面收口：无别名不显示别名行，引用展示不暴露内部编号', () => {
+  const { source } = loadClient()
+  // 人物实体没有别名时不渲染「别名：—」整行。
+  assert.match(source, /Array\.isArray\(item\.aliases\) && item\.aliases\.length\n\s*\? h\('div', \{ className: 'sbs-muted' \}, `别名：\$\{item\.aliases\.join\('、'\)\}`\)\n\s*: null,/)
+  assert.equal(source.includes("`别名：${wbListText(item.aliases)}`"), false)
+  // 引用标签不再附带记录 id、分支 id；引用块不显示来源条目编号。
+  for (const banned of [
+    '（${record.id}）',
+    '· 分支 ${ref.caseId}',
+    '· 来源：${wbListText(target.group.sources)}',
+    '分支 ${branch.id}',
+  ]) {
+    assert.equal(source.includes(banned), false, `仍存在内部编号展示：${banned}`)
+  }
+  const kindLabel = source.match(/const WB_REF_KIND_LABEL = \{[\s\S]*?\n    \}/)[0]
+  const collection = source.match(/const WB_REF_COLLECTION = \{[^\n]*\}/)[0]
+  const caseLabel = source.match(/const wbCaseLabel = \(group, branch, fallbackIndex = 0\) => \{[\s\S]*?\n    \}/)[0]
+  const resolver = source.match(/const resolveClientRef = \(parsed, ref\) => \{[\s\S]*?\n    \}/)[0]
+  const resolveClientRef = new Function('parsed', 'ref', `${kindLabel}\n${collection}\n${caseLabel}\n${resolver}\nreturn resolveClientRef(parsed, ref)`)
+  const parsed = {
+    facts: [{ id: 'fact_7', category: 'fact', title: '旧事实', text: 'x' }],
+    conditionGroups: [{
+      id: 'condition_3', title: '年龄分支',
+      cases: [{ id: 'case_2', order: 2, conditions: [], text: '分支正文' }],
+    }],
+  }
+  assert.equal(resolveClientRef(parsed, { kind: 'fact', id: 'fact_7' }).title, '事实 · 旧事实')
+  assert.equal(resolveClientRef(parsed, { kind: 'conditionCase', groupId: 'condition_3', caseId: 'case_2' }).title, '年龄分支 · 第 2 分支')
+  assert.equal(resolveClientRef(parsed, { kind: 'fact', id: 'fact_9' }).title, '事实（已不存在）')
+  assert.equal(resolveClientRef(parsed, { kind: 'conditionCase', groupId: 'condition_3', caseId: 'case_9' }).title, '条件分支（已不存在）')
+  // 分支条件与来源条件组仍照常展示。
+  assert.match(source, /`来源条件组：\$\{target\.group\.title \|\| '条件组'\} · \$\{wbCaseLabel\(target\.group, target\.branch, index\)\} · 条件：\$\{conditionGuardText\(target\.branch\.conditions\)\}`/)
+})

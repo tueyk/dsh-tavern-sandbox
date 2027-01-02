@@ -257,20 +257,27 @@ window.__ModuleLoader__.load({
         : { kind: ref.kind, id: String(ref.id || '') })
       .filter(ref => ref.kind === 'conditionCase' ? ref.groupId && ref.caseId : ref.id)
     const WB_REF_COLLECTION = { fact: 'facts', event: 'events', latentSetting: 'latentSettings', presetNode: 'presetNodes', conditionGroup: 'conditionGroups' }
+    const wbCaseLabel = (group, branch, fallbackIndex = 0) => {
+      const cases = Array.isArray(group?.cases) ? group.cases : []
+      const order = Number(branch?.order)
+      if (Number.isFinite(order) && order > 0) return `第 ${order} 分支`
+      const index = branch ? cases.indexOf(branch) : -1
+      return `第 ${(index >= 0 ? index : fallbackIndex) + 1} 分支`
+    }
     const resolveClientRef = (parsed, ref) => {
       if (!ref || typeof ref !== 'object') return { exists: false, title: '（无效引用）' }
       const groups = Array.isArray(parsed?.conditionGroups) ? parsed.conditionGroups : []
       if (ref.kind === 'conditionCase') {
         const group = groups.find(item => item && item.id === ref.groupId) || null
         const branch = group ? (Array.isArray(group.cases) ? group.cases : []).find(item => item && item.id === ref.caseId) || null : null
-        if (!group || !branch) return { exists: false, title: `条件分支 ${ref.groupId || '?'} / ${ref.caseId || '?'}（已不存在）` }
-        return { exists: true, title: `${group.title || group.id} · 分支 ${branch.id}`, group, branch }
+        if (!group || !branch) return { exists: false, title: '条件分支（已不存在）' }
+        return { exists: true, title: `${group.title || '条件组'} · ${wbCaseLabel(group, branch)}`, group, branch }
       }
       const collection = WB_REF_COLLECTION[ref.kind]
       const record = collection ? (Array.isArray(parsed?.[collection]) ? parsed[collection] : []).find(item => item && item.id === ref.id) || null : null
-      if (!record) return { exists: false, title: `${WB_REF_KIND_LABEL[ref.kind] || ref.kind || '引用'} ${ref.id || '?'}（已不存在）` }
-      const title = record.title || record.name || record.about || record.id
-      return { exists: true, title: `${WB_REF_KIND_LABEL[ref.kind] || ref.kind} · ${title}（${record.id}）`, record }
+      if (!record) return { exists: false, title: `${WB_REF_KIND_LABEL[ref.kind] || ref.kind || '引用'}（已不存在）` }
+      const title = record.title || record.name || record.about || ''
+      return { exists: true, title: `${WB_REF_KIND_LABEL[ref.kind] || ref.kind} · ${title || '未命名记录'}`, record }
     }
     const wbRefTexts = (parsed, refs) => (Array.isArray(refs) ? refs : [])
       .map(ref => resolveClientRef(parsed, ref).title)
@@ -299,15 +306,15 @@ window.__ModuleLoader__.load({
       if (!groupId) return out
       for (const fact of Array.isArray(parsed?.facts) ? parsed.facts : []) {
         for (const ref of Array.isArray(fact?.refs) ? fact.refs : []) {
-          if (ref?.kind === 'conditionGroup' && ref.id === groupId) out.push(`事实「${fact.title || fact.id}」`)
-          else if (ref?.kind === 'conditionCase' && ref.groupId === groupId) out.push(`事实「${fact.title || fact.id}」· 分支 ${ref.caseId}`)
+          if (ref?.kind === 'conditionGroup' && ref.id === groupId) out.push(`事实「${fact.title || '未命名事实'}」`)
+          else if (ref?.kind === 'conditionCase' && ref.groupId === groupId) out.push(`事实「${fact.title || '未命名事实'}」· ${wbCaseLabel(group, Array.isArray(group?.cases) ? group.cases.find(item => item?.id === ref.caseId) : null)}`)
         }
       }
       for (const other of Array.isArray(parsed?.conditionGroups) ? parsed.conditionGroups : []) {
         if (!other || other.id === groupId) continue
         for (const ref of Array.isArray(other?.refs) ? other.refs : []) {
-          if (ref?.kind === 'conditionGroup' && ref.id === groupId) out.push(`条件组「${other.title || other.id}」`)
-          else if (ref?.kind === 'conditionCase' && ref.groupId === groupId) out.push(`条件组「${other.title || other.id}」· 分支 ${ref.caseId}`)
+          if (ref?.kind === 'conditionGroup' && ref.id === groupId) out.push(`条件组「${other.title || '未命名条件组'}」`)
+          else if (ref?.kind === 'conditionCase' && ref.groupId === groupId) out.push(`条件组「${other.title || '未命名条件组'}」· ${wbCaseLabel(group, Array.isArray(group?.cases) ? group.cases.find(item => item?.id === ref.caseId) : null)}`)
         }
       }
       return [...new Set(out)]
@@ -970,12 +977,12 @@ window.__ModuleLoader__.load({
                 className: 'sbs-select', value: caseId, disabled: !groupId,
                 onChange: event => setCaseId(event.target.value),
               }, h('option', { value: '' }, '选择分支'),
-              cases.map(branch => h('option', { key: branch.id, value: branch.id }, `分支 ${branch.id}${branch.order ? `（${branch.order}）` : ''}`))))
+              cases.map(branch => h('option', { key: branch.id, value: branch.id }, wbCaseLabel(group, branch)))))
             : h('select', {
               className: 'sbs-select', value: targetId,
               onChange: event => setTargetId(event.target.value),
             }, h('option', { value: '' }, '选择目标记录'),
-            (collections[kind] || []).map(item => h('option', { key: item.id, value: item.id }, `${baselineRecordLabel(kind, item)} · ${item.id}`))),
+            (collections[kind] || []).map(item => h('option', { key: item.id, value: item.id }, baselineRecordLabel(kind, item)))),
           h('button', { type: 'button', className: 'sbs-btn', onClick: add }, '添加引用')))
     }
 
@@ -3692,7 +3699,7 @@ window.__ModuleLoader__.load({
             if (target.group && target.branch) {
               const basic = wbCaseBasicInfo(target.branch.text || '')
               return h('div', { className: 'sbs-subitem', key: `ref-case-${index}` },
-                h('div', { className: 'sbs-muted' }, `来源条件组：${target.group.title || target.group.id} · 分支 ${target.branch.id}${target.branch.order ? `（第 ${target.branch.order} 分支）` : ''} · 条件：${conditionGuardText(target.branch.conditions)} · 来源：${wbListText(target.group.sources)}`),
+                h('div', { className: 'sbs-muted' }, `来源条件组：${target.group.title || '条件组'} · ${wbCaseLabel(target.group, target.branch, index)} · 条件：${conditionGuardText(target.branch.conditions)}`),
                 h('div', { className: 'sbs-text' }, basic || '（分支正文为空）'),
                 h('div', { className: 'sbs-muted' }, '条件分支原文，未求值；条件满足时才生效，修改条件组后此处自动跟随。'),
                 h('details', { className: 'sbs-details' },
@@ -3731,7 +3738,9 @@ window.__ModuleLoader__.load({
           h('div', { className: 'sbs-entry-body' },
             h('div', { className: 'sbs-actions' },
               h('button', { type: 'button', className: 'sbs-btn', onClick: () => openMemoryBaselineEditor(baseline, 'entity', item) }, '编辑')),
-            h('div', { className: 'sbs-muted' }, `别名：${wbListText(item.aliases)}`),
+            Array.isArray(item.aliases) && item.aliases.length
+              ? h('div', { className: 'sbs-muted' }, `别名：${item.aliases.join('、')}`)
+              : null,
             item.note ? h('div', { className: 'sbs-text' }, item.note) : null,
             isPerson
               ? h('div', { className: 'sbs-section' },
@@ -3814,7 +3823,7 @@ window.__ModuleLoader__.load({
                       ref?.kind === 'conditionCase' && ref.groupId === entry.group.id && ref.caseId === entry.case.id))
                   return h('div', { className: 'sbs-subitem', key: `condition-${entry.baseline.id}:${entry.group.id}:${index}` },
                     inline || h(React.Fragment, null,
-                      h('div', null, `${entry.group.title || entry.group.id} · 分支 ${entry.case.id || entry.case.order || index + 1}${referencedByProfile ? ' · 已被人物档案引用' : ''}`),
+                      h('div', null, `${entry.group.title || '条件组'} · ${wbCaseLabel(entry.group, entry.case, index)}${referencedByProfile ? ' · 已被人物档案引用' : ''}`),
                       h('div', { className: 'sbs-muted' }, `${conditionGuardText(entry.case.conditions)} · 《${entry.baseline.name}》`),
                       entry.case.text ? h('div', { className: 'sbs-text' }, entry.case.text) : null,
                       h('div', { className: 'sbs-actions' },
@@ -3825,7 +3834,7 @@ window.__ModuleLoader__.load({
                               baseline, 'fact',
                               {
                                 category: 'profile',
-                                title: `${entry.group.title || entry.group.id} · 分支 ${entry.case.id || entry.case.order || index + 1}`,
+                                title: `${entry.group.title || '条件组'} · ${wbCaseLabel(entry.group, entry.case, index)}`,
                                 text: '',
                                 refs: [{ kind: 'conditionCase', groupId: entry.group.id, caseId: entry.case.id }],
                                 entityRefs: [item.key],
