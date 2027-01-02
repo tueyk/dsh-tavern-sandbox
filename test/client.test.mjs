@@ -55,7 +55,7 @@ test('浏览器入口加载并注册沙盒记忆面板，带兼容模式提示�
   for (const route of ['export-memory', 'import-memory', 'list-backups', 'restore-backup', 'read-logs', 'report-error']) {
     assert.match(source, new RegExp(route))
   }
-  for (const label of ['世界书', '读取并解析', '解析导入', '确认导入', '世界书基线', '已导入的世界书基线版本', '原条目', '解析预览', '回退到此基线版本', '当前基线版本', '这里管理人工记录的单条版本', '规则/机制', '规则与机制', '条件与分支', '条件变体组', '条件分支引用', '注入下一轮', '正在解析', '解析完成', '解析失败', '解析并发数', '第一页', '上一页', '下一页', '最后一页', '跳转', '质量检查', '基线版本质量检查', '检查与修复统一在本页', '程序检查', '模型检查', '模型检查中', '模型修复', '模型修复预览', '修复操作', '确认应用所选修复', '取消预览', '补解析缺失条目', '人物信息归入人物档案', '合并同名重复项', '人物档案（', '人物经历（指向事实', '查看事实', '清除搜索', '同名多类型', '共享别名', '同名跨类型实体', '合并此组', '额外导入其他世界书', '收起其他世界书']) {
+  for (const label of ['世界书', '读取并解析', '解析导入', '确认导入', '世界书基线', '已导入的世界书基线版本', '原条目', '解析预览', '回退到此基线版本', '当前基线版本', '这里管理人工记录的单条版本', '规则与机制', '条件与分支', '条件变体组', '条件分支引用', '注入下一轮', '正在解析', '解析完成', '解析失败', '解析并发数', '第一页', '上一页', '下一页', '最后一页', '跳转', '检查与修复', '程序检查', '解析设置', '模型检查', '模型检查中', '模型修复', '模型修复预览', '修复操作', '确认应用所选修复', '取消预览', '补解析缺失条目', '人物信息归入人物档案', '合并同名重复项', '人物档案（', '人物经历（指向事实', '查看事实', '清除搜索', '同名多类型', '共享别名', '同名跨类型实体', '合并此组', '额外导入其他世界书', '收起其他世界书', '历史与日志', '人工记录版本', '操作历史', '操作事件', '运行日志', '召回审计', '最近一次召回（调试）']) {
     assert.match(source, new RegExp(label))
   }
   assert.match(source, /SBS_LIST_PAGE_SIZE = 30/)
@@ -156,7 +156,7 @@ test('世界书预览：条目分类可改、规则可编辑并随确认提交�
   const { source } = loadClient()
   assert.match(source, /\['entryClassifications', '条目分类'\]/)
   assert.match(source, /const ENTRY_KIND_LABEL/)
-  assert.match(source, /分类可选：设定、规则\/机制、结构标记、混合/)
+  assert.match(source, /分类可选：设定、规则与机制、结构标记、混合/)
   assert.match(source, /const startEditRule =/)
   assert.match(source, /const saveEditRule =/)
   assert.match(source, /const deleteRule =/)
@@ -235,7 +235,7 @@ test('世界书通用编辑与检查问题工作台：支持处置、编辑记�
   assert.match(source, /items: selectedItems/)
 })
 
-test('世界书检查并修复 Agent：单一入口、草稿确认与来源搜索', () => {
+test('世界书检查与修复 Agent：单一入口、草稿确认与来源搜索', () => {
   const { source } = loadClient()
   assert.match(source, /worldbook-agent-start/)
   assert.match(source, /worldbook-agent-status/)
@@ -289,7 +289,7 @@ test('进度恢复与竞态保护：对局校验、动作序号、解析结果�
   assert.match(source, /wbParseState\?\.elapsedMs/)
   assert.match(source, /解析已完成，但读取结果失败/)
   assert.match(source, /取消世界书导入失败/)
-  assert.match(source, /检查并修复任务已失效/)
+  assert.match(source, /检查与修复任务已失效/)
   assert.match(source, /worldbook-agent-current/)
   assert.doesNotMatch(source, /worldbook-model-check-current/)
   assert.doesNotMatch(source, /worldbook-model-check-status/)
@@ -326,22 +326,50 @@ test('检查与修复临时会话：纯手动程序检查、清单折叠、来�
   const { source } = loadClient()
   assert.doesNotMatch(source, /autoQualityKeyRef/)
   assert.doesNotMatch(source, /checkWorldbookQuality\(\{ id: baseline\.id, name: baseline\.name, rev: baseline\.activeRev \}\)/)
-  assert.match(source, /'程序检查（本地）'/)
+  assert.match(source, /'程序检查'/)
   assert.match(source, /h\('details', \{ className: 'sbs-details' \},\s*\n\s*h\('summary', null, `检查问题（待处理/)
-  assert.match(source, /WB_CHECK_KIND_LABEL = \{ agent: 'Agent 检查', model: '模型检查', parseAgent: '解析 Agent 检查' \}/)
+  assert.match(source, /WB_CHECK_KIND_LABEL = \{ agent: '检查与修复', model: '模型检查', parseAgent: '导入时整理' \}/)
   assert.match(source, /上次检查：\$\{WB_CHECK_KIND_LABEL/)
-  assert.match(source, /本版本尚未进行检查/)
-  assert.match(source, /历史处置 \$\{orphanReviews\.length\} 条（原问题已不可恢复）/)
+  assert.match(source, /当前版本尚未检查/)
+  assert.match(source, /旧版处置记录 \$\{orphanReviews\.length\} 条/)
   assert.match(source, /clearWorldbookAgentSession/)
   assert.match(source, /draft\.invalid \? h\('div', \{ className: 'sbs-warning' \}/)
   assert.match(source, /clearSession: true/)
   assert.match(source, /已恢复上次检查结论与待处理问题/)
 })
 
-test('检查并修复失败时不与运行中提示同时显示', () => {
+test('检查与修复失败时不与运行中提示同时显示', () => {
   const { source } = loadClient()
-  assert.match(source, /\} else if \(next\.status === 'failed'\) \{\s*setNotice\(''\)\s*setError\(`检查并修复 Agent 失败/)
+  assert.match(source, /\} else if \(next\.status === 'failed'\) \{\s*setNotice\(''\)\s*setError\(`检查与修复 Agent 失败/)
   assert.match(source, /setWbAgentJob\(prev => prev && prev\.taskId === job\.taskId \? \{ \.\.\.prev, status: 'failed', error: errorText\(failure\) \} : prev\)\s*setNotice\(''\)/)
   assert.match(source, /error \? h\('div', \{ className: 'sbs-error' \}, error\)\s*: notice \? h\('div', \{ className: 'sbs-notice' \}, notice\) : null,/)
   assert.doesNotMatch(source, /error \? h\('div', \{ className: 'sbs-error' \}, error\) : null,\s*notice \? h\('div', \{ className: 'sbs-notice' \}, notice\) : null,/)
+})
+
+test('界面信息架构 §50：四页签、单张检查与修复卡、解析设置折叠与术语统一', () => {
+  const { source } = loadClient()
+  assert.match(source, /const TAB_GROUPS = \[/)
+  for (const label of ['记忆', '世界书', '导入与备份', '历史与日志']) {
+    assert.match(source, new RegExp(`label: '${label}'`))
+  }
+  assert.doesNotMatch(source, /世界树/)
+  assert.doesNotMatch(source, /\['debug', '召回调试'\]/)
+  assert.match(source, /最近一次召回（调试）/)
+  assert.match(source, /className: 'sbs-tabs sbs-subtabs'/)
+  assert.match(source, /\[\['history', '人工记录版本'\], \['operations', '操作历史'\], \['logEvents', '操作事件'\], \['logs', '运行日志'\], \['recalls', '召回审计'\]\]/)
+  assert.match(source, /const renderWorldbookCheckCard = \(\) => \{/)
+  assert.match(source, /h\('div', \{ className: 'sbs-card-title' \}, '检查与修复'\),/)
+  assert.match(source, /onClick: \(\) => checkWorldbookQuality\(target\)/)
+  assert.match(source, /onClick: \(\) => startWorldbookAgent\(target\)/)
+  assert.match(source, /wbQualityLoading \? '正在程序检查…' : '程序检查'\)/)
+  assert.match(source, /job\?\.status === 'failed' \? '重新检查与修复' : '检查与修复'\)/)
+  assert.match(source, /还没有世界书基线。先导入世界书并确认解析，再进行检查与修复。/)
+  assert.doesNotMatch(source, /基线版本质量检查/)
+  assert.doesNotMatch(source, /检查与修复统一在本页/)
+  assert.match(source, /h\('details', \{ className: 'sbs-card sbs-details' \},\s*\n\s*h\('summary', \{ className: 'sbs-card-title' \}, '解析设置'\)/)
+  for (const legacy of ['检查并修复', '规则/机制', '运行逻辑', '规则/结构', '编辑档案事实', '原问题已不可恢复', '程序检查（本地）']) {
+    assert.doesNotMatch(source, new RegExp(legacy.replace(/\//g, '\\/')), legacy)
+  }
+  assert.match(source, /旧版处置记录 \$\{orphanReviews\.length\} 条/)
+  assert.match(source, /按来源条目查看（启用 \$\{wbSourceTotals\.entries \?\? wbSourceRows\.length\} 条/)
 })
