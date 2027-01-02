@@ -839,3 +839,163 @@ test('导出导入覆盖七类记录、关系、物品升级与已删除记录',
   assert.equal(read.store.manual.records[org.id].activeRev, null)
   assert.equal(read.store.manual.records[item.id].kind, 'entity')
 })
+
+test('§59 本局待保存修改：批量新增四类、修改、删除与临时标识映射', async () => {
+  const { host } = createHost()
+  const service = createMemoryService(host)
+  const result = await service.localEditApply({
+    gameId: 'game-a',
+    operations: [
+      { op: 'add', kind: 'entity', tempId: 'tmp_e', data: { entityType: 'person', name: '艾琳', aliases: ['小艾'] } },
+      { op: 'add', kind: 'storyRule', tempId: 'tmp_r', data: { title: '宵禁', kind: 'runtime', text: '入夜后不能出门', trigger: '宵禁' } },
+      { op: 'add', kind: 'latentSetting', data: { title: '城门戒严', text: '北门关闭', condition: '战事' } },
+      { op: 'add', kind: 'presetNode', data: { title: '北门大火', text: '第三夜北门失火', timeAnchor: '第三夜', trigger: '失火' } },
+      { op: 'update', kind: 'entity', id: 'tmp_e', data: { entityType: 'person', name: '艾琳·改', aliases: [] } },
+    ],
+  })
+  assert.equal(result.applied, 5)
+  assert.ok(result.ids.tmp_e.startsWith('ent_'))
+  assert.ok(result.ids.tmp_r.startsWith('wrule_'))
+  assert.equal(Object.keys(result.ids).length, 2)
+  const state = (await service.read({ gameId: 'game-a' })).store
+  const records = state.manual.records
+  const entity = records[result.ids.tmp_e]
+  assert.equal(entity.versions.length, 2)
+  assert.equal(entity.versions.at(-1).data.name, '艾琳·改')
+  const rule = records[result.ids.tmp_r]
+  assert.equal(rule.kind, 'storyRule')
+  assert.equal(rule.versions[0].data.kind, 'runtime')
+  const latent = Object.values(records).find(record => record.kind === 'latentSetting')
+  assert.equal(latent.versions[0].data.condition, '战事')
+  const preset = Object.values(records).find(record => record.kind === 'presetNode')
+  assert.equal(preset.versions[0].data.timeAnchor, '第三夜')
+  assert.ok(state.manual.operations.some(op => op.action === 'edit' && op.targetId === result.ids.tmp_e))
+
+  // 删除与再次新增：删除真实记录、删除同批新增后的临时记录、没有可保存变更时拒绝。
+  const second = await service.localEditApply({
+    gameId: 'game-a',
+    operations: [
+      { op: 'delete', kind: 'entity', id: result.ids.tmp_e },
+      { op: 'add', kind: 'fact', tempId: 'tmp_f', data: { category: 'fact', title: '北门', text: '戌时关闭', entityRefs: [] } },
+      { op: 'delete', kind: 'fact', id: 'tmp_f' },
+    ],
+  })
+  assert.equal(second.applied, 3)
+  const after = (await service.read({ gameId: 'game-a' })).store
+  assert.equal(after.manual.records[result.ids.tmp_e].activeRev, null)
+  assert.equal(after.manual.records[second.ids.tmp_f].activeRev, null)
+  await assert.rejects(
+    () => service.localEditApply({ gameId: 'game-a', operations: [] }),
+    error => error.code === 'INVALID_ARGUMENT',
+  )
+})
+
+test('§59 本局待保存修改：条件变体组不能新增删除，覆盖记录不能走本局新增，参数校验', async () => {
+  const { host, gameData } = createHost()
+  const service = createMemoryService(host)
+  await assert.rejects(
+    () => service.localEditApply({ gameId: 'game-a', operations: [{ op: 'add', kind: 'conditionGroup', data: { title: '组', cases: [] } }] }),
+    error => error.code === 'INVALID_ARGUMENT',
+  )
+  await assert.rejects(
+    () => service.localEditApply({ gameId: 'game-a', operations: [{ op: 'delete', kind: 'conditionGroup', id: 'cgroup_1' }] }),
+    error => error.code === 'INVALID_ARGUMENT',
+  )
+  await assert.rejects(
+    () => service.localEditApply({ gameId: 'game-a', operations: [{ op: 'add', kind: 'baselineOverride', data: { baselineId: 'b', kind: 'entity', recordId: 'e1', action: 'delete', data: {} } }] }),
+    error => error.code === 'INVALID_ARGUMENT',
+  )
+  await assert.rejects(
+    () => service.localEditApply({ gameId: 'game-a', operations: [{ op: 'override', kind: 'nope', baselineId: 'b', id: 'e1', data: {} }] }),
+    error => error.code === 'INVALID_ARGUMENT',
+  )
+  await assert.rejects(
+    () => service.localEditApply({ gameId: 'game-a', operations: [{ op: 'nuke', kind: 'fact', id: 'fact_1' }] }),
+    error => error.code === 'INVALID_ARGUMENT',
+  )
+
+  // 手工构造一条本局条件组（本局接口不开放新增），验证与世界书一致的字段限制。
+  const root = createEmptyStore()
+  addRecord(root, 'conditionGroup', {
+    title: '天气', uncertain: false,
+    cases: [{ id: 'case_a', text: '下雨' }, { id: 'case_b', text: '晴天' }],
+  }, '2027-01-02T10:00:00.000Z', 'cgroup_local')
+  gameData.set('game-a', JSON.stringify(root))
+  const updated = await service.localEditApply({
+    gameId: 'game-a',
+    operations: [{ op: 'update', kind: 'conditionGroup', id: 'cgroup_local', data: { title: '天气改', cases: [{ id: 'case_b', text: '转晴' }] } }],
+  })
+  assert.equal(updated.applied, 1)
+  const after = (await service.read({ gameId: 'game-a' })).store
+  const group = after.manual.records.cgroup_local.versions.at(-1).data
+  assert.equal(group.title, '天气改')
+  assert.equal(group.cases.find(item => item.id === 'case_a').text, '下雨')
+  assert.equal(group.cases.find(item => item.id === 'case_b').text, '转晴')
+  await assert.rejects(
+    () => service.localEditApply({ gameId: 'game-a', operations: [{ op: 'update', kind: 'conditionGroup', id: 'cgroup_local', data: { cases: [{ id: 'case_x', text: '新分支' }] } }] }),
+    error => error.code === 'INVALID_ARGUMENT',
+  )
+  await assert.rejects(
+    () => service.localEditApply({ gameId: 'game-a', operations: [{ op: 'update', kind: 'conditionGroup', id: 'cgroup_local', data: { cases: [{ id: 'case_a', text: '改', extra: 1 }] } }] }),
+    error => error.code === 'INVALID_ARGUMENT',
+  )
+  await assert.rejects(
+    () => service.localEditApply({ gameId: 'game-a', operations: [{ op: 'update', kind: 'conditionGroup', id: 'cgroup_local', data: { text: '不允许' } }] }),
+    error => error.code === 'INVALID_ARGUMENT',
+  )
+})
+
+test('§59 本局覆盖与隐藏世界书基线记录：同键覆盖只留一条，可还原且不影响基线', async () => {
+  const { host } = createHost()
+  const service = createMemoryService(host)
+  const baselineId = 'standalone:worldbooks/demo.json'
+  const first = await service.localEditApply({
+    gameId: 'game-a',
+    operations: [
+      { op: 'override', kind: 'entity', baselineId, id: 'entity_1', data: { key: 'entity_1', name: '本局改名', types: ['person'] } },
+      { op: 'hide', kind: 'fact', baselineId, id: 'fact_1' },
+    ],
+  })
+  assert.equal(first.applied, 2)
+  let state = (await service.read({ gameId: 'game-a' })).store
+  let overrides = Object.values(state.manual.records).filter(record => record.kind === 'baselineOverride' && record.activeRev !== null)
+  assert.equal(overrides.length, 2)
+  const entityOverrideEntry = Object.entries(state.manual.records)
+    .find(([, record]) => record.kind === 'baselineOverride' && record.activeRev !== null && record.versions.at(-1).data.kind === 'entity')
+  const entityOverride = { id: entityOverrideEntry[0], ...entityOverrideEntry[1] }
+  assert.equal(entityOverride.versions.at(-1).data.recordId, 'entity_1')
+  assert.equal(entityOverride.versions.at(-1).data.action, 'update')
+  assert.equal(entityOverride.versions.at(-1).data.data.name, '本局改名')
+  const factOverride = overrides.find(record => record.versions.at(-1).data.kind === 'fact')
+  assert.equal(factOverride.versions.at(-1).data.action, 'delete')
+
+  // 再次覆盖同一基线记录：更新同一条覆盖记录，不新增第二条。
+  await service.localEditApply({
+    gameId: 'game-a',
+    operations: [{ op: 'override', kind: 'entity', baselineId, id: 'entity_1', data: { key: 'entity_1', name: '本局再改', types: ['person'] } }],
+  })
+  state = (await service.read({ gameId: 'game-a' })).store
+  overrides = Object.values(state.manual.records).filter(record => record.kind === 'baselineOverride' && record.activeRev !== null)
+  assert.equal(overrides.length, 2)
+  const again = state.manual.records[entityOverride.id]
+  assert.equal(again.versions.length, 2)
+  assert.equal(again.versions.at(-1).data.data.name, '本局再改')
+
+  // 还原基线：移除本局覆盖记录；隐藏项也可被还原成显示。
+  await service.localEditApply({
+    gameId: 'game-a',
+    operations: [
+      { op: 'restore-baseline', kind: 'entity', baselineId, id: 'entity_1' },
+      { op: 'restore-baseline', kind: 'fact', baselineId, id: 'fact_1' },
+      { op: 'restore-baseline', kind: 'fact', baselineId, id: 'missing' },
+    ],
+  })
+  state = (await service.read({ gameId: 'game-a' })).store
+  overrides = Object.values(state.manual.records).filter(record => record.kind === 'baselineOverride' && record.activeRev !== null)
+  assert.equal(overrides.length, 0)
+
+  // 覆盖记录随本局导出并可在另一对局导入。
+  const exported = await service.exportMemory({ gameId: 'game-a' })
+  const exportedDoc = JSON.parse(exported.text)
+  assert.ok(Object.values(exportedDoc.manual.records).some(record => record.kind === 'baselineOverride'))
+})

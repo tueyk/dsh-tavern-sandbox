@@ -141,6 +141,7 @@ export function apply(ctx) {
   registerHandle('save-view', async args => service.saveView(args))
   registerHandle('save-rule', async args => service.saveRule(args))
   registerHandle('save-item', async args => service.saveItem(args))
+  registerHandle('local-edit-apply', async args => service.localEditApply(args))
   registerHandle('promote-item', async args => service.promote(args))
   registerHandle('retire', async args => service.retire(args))
   registerHandle('restore', async args => service.restore(args))

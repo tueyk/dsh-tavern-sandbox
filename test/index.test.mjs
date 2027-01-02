@@ -85,6 +85,7 @@ test('宿主入口注册处理器与轮次注入，不注册 promptSection', () 
     'dsh-tavern-sandbox/export-memory',
     'dsh-tavern-sandbox/import-memory',
     'dsh-tavern-sandbox/list-backups',
+    'dsh-tavern-sandbox/local-edit-apply',
     'dsh-tavern-sandbox/promote-item',
     'dsh-tavern-sandbox/read',
     'dsh-tavern-sandbox/read-chunk',
