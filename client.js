@@ -3276,12 +3276,18 @@ window.__ModuleLoader__.load({
           return [...ops.filter(item => !((item.op === 'update' || item.op === 'delete') && item.kind === next.kind && item.id === next.id)), next]
         }
         if (next.op === 'override' || next.op === 'hide') {
-          const hit = item => (item.op === 'override' || item.op === 'hide') && item.kind === next.kind && item.id === next.id && item.baselineId === next.baselineId
-          if (!ops.some(hit)) return [...ops, next]
-          return ops.map(item => hit(item) ? next : item)
+          const sameKey = item => item.kind === next.kind && item.id === next.id && item.baselineId === next.baselineId
+          // 重新覆盖/隐藏同一条记录时撤掉队列里同键的「还原基线」，避免重复提交。
+          const rest = ops.filter(item => !(item.op === 'restore-baseline' && sameKey(item)))
+          const hit = item => (item.op === 'override' || item.op === 'hide') && sameKey(item)
+          if (!rest.some(hit)) return [...rest, next]
+          return rest.map(item => hit(item) ? next : item)
         }
         if (next.op === 'restore-baseline') {
-          return ops.filter(item => !((item.op === 'override' || item.op === 'hide') && item.kind === next.kind && item.id === next.id && item.baselineId === next.baselineId))
+          // 还原基线要留在队列里：既移除未保存的同键覆盖/隐藏，也用来遮住已保存的 baselineOverride 记录。
+          const sameKey = item => item.kind === next.kind && item.id === next.id && item.baselineId === next.baselineId
+          const rest = ops.filter(item => !(sameKey(item) && (item.op === 'override' || item.op === 'hide' || item.op === 'restore-baseline')))
+          return [...rest, next]
         }
         return [...ops, next]
       }

@@ -729,7 +729,7 @@ test('§59 本局队列纯函数：覆盖/隐藏/还原、同记录合并与基�
     `${collections}${block}\nreturn { mergeLocalOps, applyLocalOpsToRecords, applyLocalOverridesToActive }`,
   )({ current: 0 })
 
-  // 覆盖与隐藏同键唯一；再次覆盖改写；restore-baseline 移除覆盖。
+  // 覆盖与隐藏同键唯一；再次覆盖改写；restore-baseline 移除同键覆盖/隐藏并留在队列里（已保存的覆盖靠它遮住）。
   let ops = []
   ops = mergeLocalOps(ops, { op: 'override', baselineId: 'b1', kind: 'entity', id: 'e1', data: { name: '甲' } })
   ops = mergeLocalOps(ops, { op: 'override', baselineId: 'b1', kind: 'entity', id: 'e1', data: { name: '乙' } })
@@ -739,7 +739,20 @@ test('§59 本局队列纯函数：覆盖/隐藏/还原、同记录合并与基�
   ops = mergeLocalOps(ops, { op: 'hide', baselineId: 'b1', kind: 'fact', id: 'f1' })
   assert.equal(ops.filter(op => op.kind === 'fact').length, 1)
   ops = mergeLocalOps(ops, { op: 'restore-baseline', baselineId: 'b1', kind: 'entity', id: 'e1' })
-  assert.equal(ops.some(op => op.kind === 'entity'), false)
+  assert.equal(ops.some(op => op.op === 'override' && op.kind === 'entity' && op.id === 'e1'), false)
+  assert.equal(ops.filter(op => op.op === 'restore-baseline' && op.kind === 'entity' && op.id === 'e1').length, 1)
+  assert.equal(ops.some(op => op.op === 'hide' && op.kind === 'fact' && op.id === 'f1'), true)
+  // 已保存覆盖的还原：队列原本没有同键操作，点还原后必须留下 restore-baseline（否则按钮没反应）。
+  const restored = mergeLocalOps([], { op: 'restore-baseline', baselineId: 'b1', kind: 'entity', id: 'e1' })
+  assert.deepEqual(restored, [{ op: 'restore-baseline', baselineId: 'b1', kind: 'entity', id: 'e1' }])
+  // 重复点还原只有一条；还原后重新覆盖则撤掉同键还原并排队新覆盖。
+  const restoredTwice = mergeLocalOps(restored, { op: 'restore-baseline', baselineId: 'b1', kind: 'entity', id: 'e1' })
+  assert.equal(restoredTwice.filter(op => op.op === 'restore-baseline').length, 1)
+  const reOverride = mergeLocalOps(restoredTwice, { op: 'override', baselineId: 'b1', kind: 'entity', id: 'e1', data: { name: '丙' } })
+  assert.deepEqual(reOverride, [{ op: 'override', baselineId: 'b1', kind: 'entity', id: 'e1', data: { name: '丙' } }])
+  // 别的基线/记录的还原不受影响。
+  const mixed = mergeLocalOps(restored, { op: 'restore-baseline', baselineId: 'b2', kind: 'entity', id: 'e1' })
+  assert.equal(mixed.length, 2)
 
   // 新增后修改合并到同一 add；删除同批新增则撤销该 add。
   let adds = mergeLocalOps([], { op: 'add', kind: 'storyRule', tempId: 'local_1', data: { title: '一' } })
