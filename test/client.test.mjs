@@ -560,3 +560,26 @@ test('待保存修改栏折叠状态：切换子页签不强制展开，清空�
   assert.match(source, /if \(!wbEditOps\.length && !wbEditPreview && !wbEditDraft\) setWbEditPanelOpen\(true\)/)
   assert.match(source, /\}, \[wbEditOps\.length, wbEditPreview, wbEditDraft\]\)/)
 })
+
+test('界面收口 §56：不向用户展示来源条目编号 entry:*', () => {
+  const { source } = loadClient()
+  // 旧的整体「来源：entry:xx」文案与各处的 sources.join('、') 展示均已移除。
+  assert.equal(source.includes('`来源：${wbListText(item.sources)}'), false)
+  assert.equal(source.includes("item.sources.join('、')"), false)
+  assert.equal(source.includes("rule.sources.join('、')"), false)
+  assert.equal(source.includes("view.sources.join('、')"), false)
+  assert.equal(source.includes("item?.sources.join('、')"), false)
+  assert.equal(source.includes('`来源：${row.ref} · 实体'), false)
+  // 来源栏只在存疑时提示「存疑」，没有来源编号时整行不渲染。
+  assert.match(source, /const wbSourceText = item => \(item\?\.uncertain \? '存疑' : ''\)/)
+  assert.match(source, /const wbSourceLine = item => \{\n\s*const text = wbSourceText\(item\)\n\s*return text \? h\('div', \{ className: 'sbs-muted' \}, text\) : null\n\s*\}/)
+  assert.equal((source.match(/wbSourceLine\(/g) || []).length >= 10, true)
+  assert.equal(source.includes('wbSourceText(entry.item'), false)
+  // 模拟渲染：有来源编号但未标存疑时不显示任何内容；标存疑时只显示「存疑」。
+  const sourceTextMatch = source.match(/const wbSourceText = item => \([\s\S]*?\)\n/)
+  assert.ok(sourceTextMatch, '未找到 wbSourceText 定义')
+  const wbSourceText = new Function('item', `${sourceTextMatch[0]}return wbSourceText` )()
+  assert.equal(wbSourceText({ sources: ['entry:21'], uncertain: false }), '')
+  assert.equal(wbSourceText({ sources: ['entry_1', 'entry:343'], uncertain: true }), '存疑')
+  assert.equal(wbSourceText(null), '')
+})

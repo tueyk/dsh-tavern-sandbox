@@ -3608,7 +3608,7 @@ window.__ModuleLoader__.load({
                     group === 'conditionGroups'
                       ? renderConditionGroupContent(item)
                       : h('div', { className: 'sbs-text' }, candidateSummary(group, item)),
-                    h('div', { className: 'sbs-muted' }, `来源：${Array.isArray(item.sources) && item.sources.length ? item.sources.join('、') : '—'}${item.uncertain ? ' · 不确定' : ''}`),
+                    item.uncertain ? h('div', { className: 'sbs-muted' }, '不确定') : null,
                     h('div', { className: 'sbs-muted' }, `证据状态：${WB_EVIDENCE_STATUS_LABEL[item.evidenceStatus] || (Array.isArray(item.evidence) && item.evidence.length ? '已提供引文' : '未提供引文')}`),
                     Array.isArray(item.evidence) && item.evidence.length
                       ? h('div', { className: 'sbs-muted' }, `引文：${item.evidence.map(entry => `${entry.source}「${entry.quote}」${entry.verified ? '已核验' : '未核验'}`).join('；')}`)
@@ -3684,7 +3684,12 @@ window.__ModuleLoader__.load({
       const wbListText = value => (Array.isArray(value) && value.length ? value.join('、') : '—')
       const wbParticipantText = participants => (Array.isArray(participants) ? participants : [])
         .map(participant => `${participant.entityRef || '—'}${participant.role ? `（${participant.role}）` : ''}`).join('、') || '—'
-      const wbSourceText = item => `来源：${wbListText(item.sources)}${item.uncertain ? ' · 存疑' : ''}`
+      // 来源条目编号（entry:*）属于内部标识，不向用户展示；仅保留需要提醒的存疑状态。
+      const wbSourceText = item => (item?.uncertain ? '存疑' : '')
+      const wbSourceLine = item => {
+        const text = wbSourceText(item)
+        return text ? h('div', { className: 'sbs-muted' }, text) : null
+      }
       const jumpToFact = title => {
         if (!title) return
         setFactFilter(String(title))
@@ -3776,7 +3781,7 @@ window.__ModuleLoader__.load({
                       h('div', null, entry.item.title || '（无标题）'),
                       entry.item.text ? h('div', { className: 'sbs-text' }, entry.item.text) : null,
                       renderWbRefBlocks(entry.item.refs, entry.baseline.parsed),
-                      h('div', { className: 'sbs-muted' }, wbSourceText(entry.item, entry.baseline)),
+                      wbSourceLine(entry.item),
                       h('div', { className: 'sbs-actions' },
                         h('button', { type: 'button', className: 'sbs-btn', onClick: () => openMemoryBaselineEditor(entry.baseline, 'fact', entry.item) }, '编辑'))))
                 }) : h('div', { className: 'sbs-muted' }, '暂无人物档案'))
@@ -3789,7 +3794,7 @@ window.__ModuleLoader__.load({
                   return h('div', { className: 'sbs-subitem', key: `experience-${entry.baseline.id}:${entry.item.id || index}` },
                     inline || h(React.Fragment, null,
                       h('div', null, `${entry.item.title || '（无标题）'} · ${entry.item.id || '—'}`),
-                      h('div', { className: 'sbs-muted' }, wbSourceText(entry.item, entry.baseline)),
+                      wbSourceLine(entry.item),
                       h('div', { className: 'sbs-actions' },
                         h('button', { type: 'button', className: 'sbs-btn', onClick: () => jumpToFact(entry.item.title) }, '查看事实'),
                         h('button', { type: 'button', className: 'sbs-btn', onClick: () => openMemoryBaselineEditor(entry.baseline, 'fact', entry.item) }, '编辑事实'))))
@@ -3813,7 +3818,7 @@ window.__ModuleLoader__.load({
                   return h('div', { className: 'sbs-subitem', key: `${entry.baseline.id}:${entry.item.id || index}` },
                     inline || h(React.Fragment, null,
                       h('div', null, `${entry.item.awareness || '知道'}「${entry.item.about || '—'}」${entry.item.targetKind ? ` · ${entry.item.targetKind} ${entry.item.targetId || '—'}` : ' · 未匹配共享命题'}`),
-                      h('div', { className: 'sbs-muted' }, wbSourceText(entry.item, entry.baseline)),
+                      wbSourceLine(entry.item),
                       h('div', { className: 'sbs-actions' },
                         h('button', { type: 'button', className: 'sbs-btn', onClick: () => openMemoryBaselineEditor(entry.baseline, 'roleView', entry.item) }, '编辑角色视角'))))
                 }) : h('div', { className: 'sbs-muted' }, '暂无角色视角'))
@@ -3853,7 +3858,7 @@ window.__ModuleLoader__.load({
                         h('button', { type: 'button', className: 'sbs-btn', onClick: () => openMemoryBaselineEditor(entry.baseline, 'conditionGroup', entry.group) }, '编辑条件组'))))
                 }))
               : null,
-            h('div', { className: 'sbs-muted' }, wbSourceText(item, baseline))))
+            wbSourceLine(item)))
       }
       const renderWbFact = ({ item, baseline }) => {
         const category = factCategoryOf(item.category)
@@ -3873,7 +3878,7 @@ window.__ModuleLoader__.load({
             category === 'relation'
               ? h('div', { className: 'sbs-muted' }, `关系类型：${item.relationType || '—'} · 参与：${wbParticipantText(item.participants)}`)
               : h('div', { className: 'sbs-muted' }, `关联实体：${wbListText(item.entityRefs)}${Array.isArray(item.participants) && item.participants.length ? ` · 参与：${wbParticipantText(item.participants)}` : ''}`),
-            h('div', { className: 'sbs-muted' }, wbSourceText(item, baseline))))
+            wbSourceLine(item)))
       }
       const renderWbEvent = ({ item, baseline }) => {
         const inlineEditor = renderInlineWorldbookEditor('event', item, baseline)
@@ -3889,7 +3894,7 @@ window.__ModuleLoader__.load({
               h('button', { type: 'button', className: 'sbs-btn', onClick: () => openMemoryBaselineEditor(baseline, 'event', item) }, '编辑')),
             h('div', { className: 'sbs-text' }, item.text || ''),
             h('div', { className: 'sbs-muted' }, `${item.occurredAt ? `时间：${item.occurredAt} · ` : ''}${item.placeRef ? `地点：${item.placeRef} · ` : ''}参与：${wbParticipantText(item.participants)}${item.result ? ` · 结果：${item.result}` : ''}`),
-            h('div', { className: 'sbs-muted' }, wbSourceText(item, baseline))))
+            wbSourceLine(item)))
       }
       const renderWbLatent = ({ item, baseline }) => {
         const inlineEditor = renderInlineWorldbookEditor('latentSetting', item, baseline)
@@ -3905,7 +3910,7 @@ window.__ModuleLoader__.load({
               h('button', { type: 'button', className: 'sbs-btn', onClick: () => openMemoryBaselineEditor(baseline, 'latentSetting', item) }, '编辑')),
             h('div', { className: 'sbs-text' }, item.text || ''),
             h('div', { className: 'sbs-muted' }, `条件：${item.condition || '—'} · 关联实体：${wbListText(item.entityRefs)}`),
-            h('div', { className: 'sbs-muted' }, wbSourceText(item, baseline))))
+            wbSourceLine(item)))
       }
       const renderWbPreset = ({ item, baseline }) => {
         const inlineEditor = renderInlineWorldbookEditor('presetNode', item, baseline)
@@ -3921,7 +3926,7 @@ window.__ModuleLoader__.load({
               h('button', { type: 'button', className: 'sbs-btn', onClick: () => openMemoryBaselineEditor(baseline, 'presetNode', item) }, '编辑')),
             h('div', { className: 'sbs-text' }, item.text || ''),
             h('div', { className: 'sbs-muted' }, `时间锚点：${item.timeAnchor || '—'} · 触发：${item.trigger || '—'} · 分支：${item.branch || '—'} · 依赖：${wbListText(item.dependsOn)}`),
-            h('div', { className: 'sbs-muted' }, wbSourceText(item, baseline))))
+            wbSourceLine(item)))
       }
       const renderWbConditionGroup = ({ item, baseline }) => {
         const inlineEditor = renderInlineWorldbookEditor('conditionGroup', item, baseline)
@@ -3943,7 +3948,7 @@ window.__ModuleLoader__.load({
               const referencedBy = wbRefBacklinks(baseline.parsed, item)
               return referencedBy.length ? h('div', { className: 'sbs-muted' }, `被引用：${referencedBy.join('；')}`) : null
             })(),
-            h('div', { className: 'sbs-muted' }, wbSourceText(item, baseline))))
+            wbSourceLine(item)))
       }
       const renderWbRule = ({ rule, baseline }) => {
         const inlineEditor = renderInlineWorldbookEditor('rule', rule, baseline)
@@ -3956,7 +3961,7 @@ window.__ModuleLoader__.load({
           h('summary', null, `${rule.kind === 'runtime' ? '运行规则' : '整条规则'} · ${rule.title || rule.id} · ${String(rule.text || '').length} 字${rule.trigger ? ` · 触发：${rule.trigger}` : ''}`),
           h('div', { className: 'sbs-entry-body' },
             rule.text ? h('pre', { className: 'sbs-pre' }, rule.text) : null,
-            h('div', { className: 'sbs-muted' }, wbSourceText(rule, baseline)),
+            wbSourceLine(rule),
             h('div', { className: 'sbs-actions' },
               h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => openMemoryBaselineEditor(baseline, 'rule', rule) }, '编辑'),
               h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => injectWorldbookRule(rule, baseline) }, '注入下一轮'))))
@@ -4313,8 +4318,7 @@ window.__ModuleLoader__.load({
               emptyText: '没有未解析记录；旧版本可能未保留清单。',
               renderItem: (item, index) => h('div', { className: 'sbs-subitem', key: `unresolved-${index}` },
                 h('div', null, item?.reason || item?.text || '未解析记录'),
-                item?.text ? h('div', { className: 'sbs-muted' }, item.text) : null,
-                h('div', { className: 'sbs-muted' }, `来源：${Array.isArray(item?.sources) && item.sources.length ? item.sources.join('、') : '—'}`)),
+                item?.text ? h('div', { className: 'sbs-muted' }, item.text) : null),
             })),
           h('details', { className: 'sbs-details' },
             h('summary', null, `待归入人物档案（${profileCandidates.length}）`),
@@ -4331,7 +4335,7 @@ window.__ModuleLoader__.load({
                   inline || h(React.Fragment, null,
                     h('div', null, `${item.title} · ${item.id}`),
                     h('div', { className: 'sbs-text' }, item.text || ''),
-                    h('div', { className: 'sbs-muted' }, `原类别：世界事实 · 关联：${Array.isArray(item.entityRefs) && item.entityRefs.length ? item.entityRefs.join('、') : '—'} · 来源：${Array.isArray(item.sources) && item.sources.length ? item.sources.join('、') : '—'}`),
+                    h('div', { className: 'sbs-muted' }, `原类别：世界事实 · 关联：${Array.isArray(item.entityRefs) && item.entityRefs.length ? item.entityRefs.join('、') : '—'}`),
                     h('div', { className: 'sbs-actions' },
                       h('button', {
                         type: 'button', className: 'sbs-btn', disabled: busy || wbQualityBusy || qualityStale,
@@ -4358,7 +4362,7 @@ window.__ModuleLoader__.load({
                 h('summary', null, `${group.name} · ${group.count} 条`),
                 h('div', { className: 'sbs-entry-body' },
                   (group.items || []).map((item, itemIndex) => h('div', { className: 'sbs-muted', key: `${item.key || 'entity'}-${itemIndex}` },
-                    `${item.key}（${(item.types || [item.entityType]).map(type => TYPE_LABEL[type] || type).join('、')}）· 来源：${Array.isArray(item.sources) && item.sources.length ? item.sources.join('、') : '—'}${item.note ? ` · 说明：${item.note}` : ''}`)),
+                    `${item.key}（${(item.types || [item.entityType]).map(type => TYPE_LABEL[type] || type).join('、')}）${item.note ? ` · 说明：${item.note}` : ''}`)),
                   h('div', { className: 'sbs-actions' },
                     h('button', {
                       type: 'button', className: 'sbs-btn', disabled: busy || wbQualityBusy || wbModelRepairBusy || modelCheckRunning || qualityStale,
@@ -4417,7 +4421,7 @@ window.__ModuleLoader__.load({
                   h('div', null, `${view.ownerName || view.ownerRef} 知道「${view.about}」${view.issue === 'ambiguous' ? ' · 存在歧义' : view.issue === 'unlinked' ? ' · 未链接' : ''}`),
                   h('div', { className: 'sbs-muted' }, `当前：${view.targetKind
                     ? `${WB_TARGET_KIND_LABEL[view.targetKind] || view.targetKind} · ${view.targetTitle || view.targetId}`
-                    : '未链接'} · 来源：${Array.isArray(view.sources) && view.sources.length ? view.sources.join('、') : '—'}`),
+                    : '未链接'}`),
                   h('div', { className: 'sbs-actions' },
                     h('select', {
                       className: 'sbs-input',
@@ -4450,7 +4454,7 @@ window.__ModuleLoader__.load({
                 h('summary', null, `${kindLabel(group.kind)} · ${group.title} · ${group.count ?? group.items?.length ?? 0} 条`),
                 h('div', { className: 'sbs-entry-body' },
                   (group.items || []).map((item, itemIndex) => h('div', { className: 'sbs-muted', key: `${item.id || 'item'}-${itemIndex}` },
-                    `${item.id || '—'} · ${item.occurredAt || item.trigger || ''}${item.timeAnchor ? ` · 锚点：${item.timeAnchor}` : ''} · 来源：${Array.isArray(item.sources) && item.sources.length ? item.sources.join('、') : '—'}`)))),
+                    `${item.id || '—'} · ${item.occurredAt || item.trigger || ''}${item.timeAnchor ? ` · 锚点：${item.timeAnchor}` : ''}`)))),
             })),
           false && modelCheck ? h('details', { className: 'sbs-details', open: true },
             h('summary', null, `模型检查候选判断（${modelJudgments.length} 条 · 问题 ${modelFindings.length} 条已列入检查问题）`),
@@ -4938,7 +4942,7 @@ window.__ModuleLoader__.load({
                         return h('details', { className: 'sbs-entry', key: row.ref },
                           h('summary', null, `${row.title || row.ref} · ${WB_SOURCE_STATUS_LABEL[row.status] || row.status || '—'}${row.kind ? ` · ${ENTRY_KIND_LABEL[row.kind] || row.kind}` : ''} · 未解析 ${row.unresolved || 0} · 存疑 ${row.uncertain || 0}`),
                           h('div', { className: 'sbs-entry-body' },
-                            h('div', { className: 'sbs-muted' }, `来源：${row.ref} · 实体 ${row.counts?.entities || 0} · 事实 ${row.counts?.facts || 0} · 事件 ${row.counts?.events || 0} · 角色视角 ${row.counts?.roleViews || 0} · 条件设定 ${row.counts?.latentSettings || 0} · 预设节点 ${row.counts?.presetNodes || 0} · 条件组 ${row.counts?.conditionGroups || 0} · 规则 ${row.counts?.rules || 0}`),
+                            h('div', { className: 'sbs-muted' }, `实体 ${row.counts?.entities || 0} · 事实 ${row.counts?.facts || 0} · 事件 ${row.counts?.events || 0} · 角色视角 ${row.counts?.roleViews || 0} · 条件设定 ${row.counts?.latentSettings || 0} · 预设节点 ${row.counts?.presetNodes || 0} · 条件组 ${row.counts?.conditionGroups || 0} · 规则 ${row.counts?.rules || 0}`),
                             sourceItems.length
                               ? h('div', { className: 'sbs-text' }, sourceItems.map((text, index) => h('div', { key: `source-item-${index}` }, text)))
                               : h('div', { className: 'sbs-muted' }, '这条没有产出候选。')))
@@ -4979,7 +4983,6 @@ window.__ModuleLoader__.load({
                                 h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => setWbRuleEditing(null) }, '取消')))
                             : h(React.Fragment, null,
                               rule.text ? h('pre', { className: 'sbs-pre' }, rule.text) : h('div', { className: 'sbs-muted' }, '无正文'),
-                              h('div', { className: 'sbs-muted' }, `来源：${Array.isArray(rule.sources) && rule.sources.length ? rule.sources.join('、') : '—'}`),
                               h('div', { className: 'sbs-actions' },
                                 h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => startEditRule(index) }, '编辑'),
                                 h('button', { type: 'button', className: 'sbs-btn sbs-btn-danger', disabled: busy, onClick: () => deleteRule(index) }, '删除')))),
