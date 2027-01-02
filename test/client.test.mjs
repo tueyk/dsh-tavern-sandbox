@@ -57,7 +57,7 @@ test('浏览器入口加载并注册沙盒记忆面板，带兼容模式提示�
   for (const route of ['export-memory', 'import-memory', 'list-backups', 'restore-backup', 'read-logs', 'report-error']) {
     assert.match(source, new RegExp(route))
   }
-  for (const label of ['世界书', '读取并解析', '解析导入', '确认导入', '世界书基线', '已导入的世界书基线版本', '原条目', '解析预览', '回退到此基线版本', '当前基线版本', '这里管理人工记录的单条版本', '规则与机制', '条件与分支', '条件变体组', '条件分支引用', '注入下一轮', '正在解析', '解析完成', '解析失败', '解析并发数', '第一页', '上一页', '下一页', '最后一页', '跳转', '检查与修复', '程序检查', '解析设置', '模型检查', '模型检查中', '模型修复', '模型修复预览', '修复操作', '确认应用所选修复', '取消预览', '补解析缺失条目', '人物信息归入人物档案', '合并同名重复项', '人物档案（', '人物经历（指向事实', '查看事实', '清除搜索', '同名多类型', '共享别名', '同名跨类型实体', '合并此组', '额外导入其他世界书', '收起其他世界书', '历史与日志', '人工记录版本', '操作历史', '操作事件', '运行日志', '召回审计', '最近一次召回（调试）']) {
+  for (const label of ['世界书', '导入与版本', '基线编辑', '读取并解析', '解析导入', '确认导入', '世界书基线', '已导入的世界书基线版本', '非当前版本（', '当前版本 ·', '原条目', '解析预览', '回退到此基线版本', '当前基线版本', '这里管理人工记录的单条版本', '规则与机制', '条件与分支', '条件变体组', '条件分支引用', '注入下一轮', '正在解析', '解析完成', '解析失败', '解析并发数', '第一页', '上一页', '下一页', '最后一页', '跳转', '检查与修复', '程序检查', '解析设置', '模型检查', '模型检查中', '模型修复', '模型修复预览', '修复操作', '确认应用所选修复', '取消预览', '补解析缺失条目', '人物信息归入人物档案', '合并同名重复项', '人物档案（', '人物经历（指向事实', '查看事实', '清除搜索', '同名多类型', '共享别名', '同名跨类型实体', '合并此组', '导入其他世界书', '收起其他世界书', '历史与日志', '人工记录版本', '操作历史', '操作事件', '运行日志', '召回审计', '最近一次召回（调试）']) {
     assert.match(source, new RegExp(label))
   }
   assert.match(source, /SBS_LIST_PAGE_SIZE = 30/)
@@ -99,7 +99,7 @@ test('浏览器入口加载并注册沙盒记忆面板，带兼容模式提示�
   assert.match(commitBlock, /const repairAction = wbDraft\.repair\?\.kind === 'missing'/)
   assert.match(source, /formatLocalDateTime\(version\.at\)/)
   assert.match(source, /className: 'sbs-version sbs-details'/)
-  assert.match(source, /open: isCurrent \? true : undefined/)
+  assert.match(source, /const splitBaselineVersions = baseline => \{/)
   assert.match(source, /模型检查会调用当前对局的后台模型并消耗额度/)
   assert.match(source, /模型修复会调用当前对局的后台模型并消耗额度/)
   assert.match(source, /sbs-model-progress/)
@@ -795,4 +795,64 @@ test('§59 第三批：本局待保存修改队列持久化与恢复（插件临
   assert.match(source, /setWbLocalPanelOpen\(true\)/)
   // 确认保存成功后由服务端清槽，客户端也会因队列清空触发清除。
   assert.match(source, /setWbLocalOps\(\[\]\)\n\s+setNotice\(`已保存到本局记录：共/)
+})
+
+test('§60 世界书双页签：导入与版本＋基线编辑，文案改「编辑」「导入其他世界书」', () => {
+  const { source } = loadClient()
+  // 世界书下两个子页签：既存展示内容留在「导入与版本」，新增「基线编辑」直接编辑当前世界书基线版本。
+  assert.match(source, /\{ id: 'worldbook', label: '世界书', leaves: \[\['worldbook', '导入与版本'\], \['baselineEdit', '基线编辑'\]\] \}/)
+  assert.match(source, /tab === 'baselineEdit' \? h\('div', \{ className: 'sbs-panel' \}, renderWorldbookBaselineEdit\(\)\) : null/)
+  assert.match(source, /const renderWorldbookBaselineEdit = \(\) => \{/)
+  assert.match(source, /const \[wbBaselineEditId, setWbBaselineEditId\] = React\.useState\(''\)/)
+  assert.match(source, /const \[wbBaselineSearch, setWbBaselineSearch\] = React\.useState\(''\)/)
+  assert.match(source, /const \[wbBaselineKindFilter, setWbBaselineKindFilter\] = React\.useState\('all'\)/)
+  // 切到页签或切换基线时读取选中基线当前版本，并加载基线列表。
+  assert.match(source, /if \(tab !== 'baselineEdit' \|\| !status\?\.ok \|\| !ui\) return undefined/)
+  assert.match(source, /const view = await callLarge\(ui, 'worldbook-read', \{ gameId, id: baseline\.id, rev: baseline\.activeRev \}, gameId\)/)
+  assert.match(source, /if \(tab === 'baselineEdit'\) loadWorldbookBaselines\(\)/)
+  assert.match(source, /const selectBaselineForEdit = baseline => \{/)
+  assert.match(source, /const viewReady = Boolean\(wbView && wbView\.id === baselineEdit\.id\n\s+&& wbView\.version\?\.rev === wbView\.activeRev && wbView\.version\?\.rev === baselineEdit\.activeRev\)/)
+  // 基线编辑走世界书基线编辑队列（待保存修改 → 预览 → 保存为新版本），不走本局覆盖。
+  assert.match(source, /const renderBaselineEditRecord = \(kind, record\) => \{/)
+  assert.match(source, /const inline = renderInlineWorldbookEditor\(kind, record, baseline\)/)
+  assert.match(source, /onClick: \(\) => beginWorldbookEdit\(kind, record\) \}, '编辑'\)/)
+  assert.match(source, /onClick: \(\) => deleteWorldbookRecord\(kind, record\) \}, '删除'\)/)
+  assert.match(source, /onClick: \(\) => openNewBaselineRecordEditor\(wbView, kind\)/)
+  assert.match(source, /不能新增或删除。'\),\n\s+renderWorldbookPendingBar\(\)\)/)
+  // 允许新增 7 类（不含条件变体组）；搜索与 8 类筛选覆盖全部基线记录。
+  assert.match(source, /\[\['entity', '新增实体'\], \['fact', '新增事实'\], \['event', '新增事件'\], \['roleView', '新增角色视角'\], \['latentSetting', '新增条件设定'\], \['presetNode', '新增预设节点'\], \['rule', '新增规则'\]\]/)
+  assert.doesNotMatch(source, /新增条件变体组/)
+  assert.match(source, /const WB_BASELINE_EDIT_FILTERS = \[/)
+  assert.match(source, /const baselineEditMatch = \(kind, record\) => \{/)
+  assert.match(source, /placeholder: '搜索当前基线版本（名称、标题、正文）'/)
+  // 文案：记忆页覆盖按钮改「编辑」；世界书页「额外导入其他世界书」改「导入其他世界书」。
+  assert.doesNotMatch(source, /编辑本局覆盖/)
+  assert.doesNotMatch(source, /额外导入其他世界书/)
+  for (const kind of ['entity', 'fact', 'event', 'latentSetting', 'presetNode']) {
+    assert.match(source, new RegExp(`openLocalOverrideEditor\\(baseline, '${kind}', item\\) \\}, '编辑'\\)`))
+  }
+  assert.match(source, /openLocalOverrideEditor\(baseline, 'rule', rule\) \}, '编辑'\)/)
+  assert.match(source, /wbExtraOpen \? '收起其他世界书' : '导入其他世界书'\)\)/)
+})
+
+test('§60 世界书版本列表：当前版本直接展示，非当前版本归入默认折叠列表', () => {
+  const { source } = loadClient()
+  const start = source.indexOf('const splitBaselineVersions = baseline => {')
+  const end = source.indexOf('\n    }\n', start) + 6
+  const splitBaselineVersions = new Function(`${source.slice(start, end)}; return splitBaselineVersions`)()
+  const baseline = { activeRev: 4, versions: [{ rev: 1 }, { rev: 4 }, { rev: 2 }] }
+  const { current, others } = splitBaselineVersions(baseline)
+  assert.equal(current.rev, 4)
+  assert.deepEqual(others.map(version => version.rev), [2, 1])
+  // 原数组不被排序或修改。
+  assert.deepEqual(baseline.versions.map(version => version.rev), [1, 4, 2])
+  const missing = splitBaselineVersions({ activeRev: 9, versions: [{ rev: 1 }] })
+  assert.equal(missing.current, null)
+  assert.deepEqual(missing.others.map(version => version.rev), [1])
+  assert.deepEqual(splitBaselineVersions({}).others, [])
+  assert.equal(splitBaselineVersions({}).current, null)
+  // 当前版本直接展示（不在折叠列表里）；非当前版本放进默认折叠的「非当前版本」details（不带 open）。
+  assert.match(source, /\? h\('div', \{ className: 'sbs-version sbs-details sbs-muted' \}, `当前版本 · v\$\{currentVersion\.rev\} · \$\{formatLocalDateTime\(currentVersion\.at\)\} · 原条目 \$\{currentVersion\.entries\} 条 · 规则与机制 \$\{currentVersion\.rules \?\? 0\} 条`\)/)
+  assert.match(source, /h\('details', \{ className: 'sbs-details' \},\n\s*h\('summary', \{ className: 'sbs-muted' \}, `非当前版本（\$\{otherVersions\.length\}）`\),\n\s*otherVersions\.map\(version => h\('details', \{\n\s*className: 'sbs-version sbs-details',/)
+  assert.doesNotMatch(source, /open: isCurrent \? true : undefined/)
 })

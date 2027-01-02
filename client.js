@@ -37,6 +37,11 @@ window.__ModuleLoader__.load({
       worldbookRules: '搜索规则与机制（标题、正文、触发）',
       worldbookSettings: '搜索条件与分支（标题、正文、条件、分支）',
     }
+    // 世界书页「基线编辑」子页签的记录类别筛选（直接编辑当前世界书基线版本）。
+    const WB_BASELINE_EDIT_FILTERS = [
+      ['all', '全部'], ['entity', '实体'], ['fact', '事实与关系'], ['event', '事件'], ['roleView', '角色视角'],
+      ['conditionGroup', '条件变体组'], ['latentSetting', '条件设定'], ['presetNode', '预设节点'], ['rule', '规则与机制'],
+    ]
     const factCategoryOf = value => value === 'relation' ? 'relation' : value === 'profile' ? 'profile' : 'fact'
     const EMPTY_ENTITY = { id: '', baseRev: null, entityType: 'person', types: ['person'], name: '', aliases: '', note: '' }
     const EMPTY_FACT = { id: '', baseRev: null, category: 'fact', title: '', text: '', entityRefs: [], relationType: '', participants: [], validFrom: '', validTo: '', note: '', uncertain: false }
@@ -257,6 +262,16 @@ window.__ModuleLoader__.load({
       if (kind === 'entity') return record?.name || record?.key || '未命名实体'
       if (kind === 'roleView') return `${record?.ownerRef || ''} → ${record?.about || '角色视角'}`
       return record?.title || record?.name || baselineRecordId(kind, record) || '未命名记录'
+    }
+    // 世界书页版本列表：当前版本直接展示，其余版本归入默认折叠的「非当前版本」列表（按版本号从新到旧）。
+    const splitBaselineVersions = baseline => {
+      const versions = Array.isArray(baseline?.versions) ? baseline.versions : []
+      const activeRev = baseline?.activeRev
+      return {
+        current: versions.find(version => version.rev === activeRev) || null,
+        others: versions.filter(version => version.rev !== activeRev).slice()
+          .sort((a, b) => (Number(b.rev) || 0) - (Number(a.rev) || 0)),
+      }
     }
     const WB_REF_KINDS = ['conditionCase', 'conditionGroup', 'fact', 'event', 'latentSetting', 'presetNode']
     const WB_REF_KIND_LABEL = {
@@ -1240,6 +1255,10 @@ window.__ModuleLoader__.load({
       const [wbLocalPanelOpen, setWbLocalPanelOpen] = React.useState(true)
       // §59 记忆页行内表单：编辑本局记录、新增本局四类、覆盖世界书基线记录，提交后都只进入 wbLocalOps。
       const [wbLocalEditor, setWbLocalEditor] = React.useState(null)
+      // 世界书页「基线编辑」子页签：选中的基线、搜索词与类别筛选（直接编辑当前基线版本，走 wbEditOps）。
+      const [wbBaselineEditId, setWbBaselineEditId] = React.useState('')
+      const [wbBaselineSearch, setWbBaselineSearch] = React.useState('')
+      const [wbBaselineKindFilter, setWbBaselineKindFilter] = React.useState('all')
       const wbLocalSeqRef = React.useRef(0)
       const wbLocalOpsRef = React.useRef([])
       const wbLocalOpsCountRef = React.useRef(0)
@@ -1346,6 +1365,9 @@ window.__ModuleLoader__.load({
         setWbLocalOps([])
         setWbLocalPanelOpen(true)
         setWbLocalEditor(null)
+        setWbBaselineEditId('')
+        setWbBaselineSearch('')
+        setWbBaselineKindFilter('all')
         setWbIssueFilter('all')
         setWbIssueNotes({})
         setWbAgentSessionStale(false)
@@ -2972,6 +2994,7 @@ window.__ModuleLoader__.load({
           loadWorldbookBaselines()
           loadWorldbookSettings()
         }
+        if (tab === 'baselineEdit') loadWorldbookBaselines()
         if (tab === 'logs' || tab === 'logEvents' || tab === 'recalls') loadLogs()
       }, [tab, gameId, status?.ok])
 
@@ -3039,6 +3062,27 @@ window.__ModuleLoader__.load({
         })()
         return () => { alive = false }
       }, [gameId, ui, status?.ok])
+
+      // 世界书页「基线编辑」子页签：切到页签或切换基线时，读取选中基线当前版本的完整视图。
+      React.useEffect(() => {
+        if (tab !== 'baselineEdit' || !status?.ok || !ui) return undefined
+        const baseline = wbBaselines.find(item => item.id === wbBaselineEditId)
+          || wbBaselines.find(item => item.activeRev) || wbBaselines[0] || null
+        if (!baseline?.id) return undefined
+        if (wbView && wbView.id === baseline.id && wbView.version?.rev === baseline.activeRev) return undefined
+        let alive = true
+        ;(async () => {
+          try {
+            const view = await callLarge(ui, 'worldbook-read', { gameId, id: baseline.id, rev: baseline.activeRev }, gameId)
+            if (!alive) return
+            setWbView(view)
+            setWbDiff(null)
+          } catch (failure) {
+            if (alive) setError(errorText(failure))
+          }
+        })()
+        return () => { alive = false }
+      }, [tab, wbBaselines, wbBaselineEditId, wbActiveRefresh, status?.ok, ui, gameId])
 
       // §59 重启酒馆或重开面板后，从插件临时槽恢复记忆页未确认的本局待保存修改（单槽，只对当前对局有效）。
       React.useEffect(() => {
@@ -3954,7 +3998,7 @@ window.__ModuleLoader__.load({
           id: 'memory', label: '记忆',
           leaves: [['entities', '实体'], ['facts', '事实'], ['worldbookRules', '规则与机制'], ['worldbookSettings', '条件与分支']],
         },
-        { id: 'worldbook', label: '世界书', leaves: [['worldbook', '世界书']] },
+        { id: 'worldbook', label: '世界书', leaves: [['worldbook', '导入与版本'], ['baselineEdit', '基线编辑']] },
         { id: 'transfer', label: '导入与备份', leaves: [['transfer', '导入与备份']] },
         {
           id: 'archive', label: '历史与日志',
@@ -4075,7 +4119,7 @@ window.__ModuleLoader__.load({
           h('summary', null, `${entityTypeLabel(item)} · ${item.name || '（无名）'}`),
           h('div', { className: 'sbs-entry-body' },
             h('div', { className: 'sbs-actions' },
-              h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => openLocalOverrideEditor(baseline, 'entity', item) }, '编辑本局覆盖')),
+              h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => openLocalOverrideEditor(baseline, 'entity', item) }, '编辑')),
             renderLocalOverrideBadge(baseline, 'entity', item),
             Array.isArray(item.aliases) && item.aliases.length
               ? h('div', { className: 'sbs-muted' }, `别名：${item.aliases.join('、')}`)
@@ -4096,7 +4140,7 @@ window.__ModuleLoader__.load({
                       wbSourceLine(entry.item),
                       renderLocalOverrideBadge(entry.baseline, 'fact', entry.item),
                       h('div', { className: 'sbs-actions' },
-                        h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => openLocalOverrideEditor(entry.baseline, 'fact', entry.item) }, '编辑本局覆盖'))))
+                        h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => openLocalOverrideEditor(entry.baseline, 'fact', entry.item) }, '编辑'))))
                 }) : h('div', { className: 'sbs-muted' }, '暂无人物档案'))
               : null,
             experienceFacts.length
@@ -4111,7 +4155,7 @@ window.__ModuleLoader__.load({
                       renderLocalOverrideBadge(entry.baseline, 'fact', entry.item),
                       h('div', { className: 'sbs-actions' },
                         h('button', { type: 'button', className: 'sbs-btn', onClick: () => jumpToFact(entry.item.title) }, '查看事实'),
-                        h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => openLocalOverrideEditor(entry.baseline, 'fact', entry.item) }, '编辑本局覆盖'))))
+                        h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => openLocalOverrideEditor(entry.baseline, 'fact', entry.item) }, '编辑'))))
                 }))
               : null,
             isPerson
@@ -4126,7 +4170,7 @@ window.__ModuleLoader__.load({
                       wbSourceLine(entry.item),
                       renderLocalOverrideBadge(entry.baseline, 'roleView', entry.item),
                       h('div', { className: 'sbs-actions' },
-                        h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => openLocalOverrideEditor(entry.baseline, 'roleView', entry.item) }, '编辑本局覆盖'))))
+                        h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => openLocalOverrideEditor(entry.baseline, 'roleView', entry.item) }, '编辑'))))
                 }) : h('div', { className: 'sbs-muted' }, '暂无角色视角'))
               : null,
             conditionCases.length
@@ -4161,7 +4205,7 @@ window.__ModuleLoader__.load({
           h('summary', null, `${FACT_LABEL[category]} · ${item.title || '（无标题）'}${localOverrideOf(baseline.id, 'fact', item.id)?.op === 'override' ? ' · 本局覆盖' : ''}`),
           h('div', { className: 'sbs-entry-body' },
             h('div', { className: 'sbs-actions' },
-              h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => openLocalOverrideEditor(baseline, 'fact', item) }, '编辑本局覆盖')),
+              h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => openLocalOverrideEditor(baseline, 'fact', item) }, '编辑')),
             item.text ? h('div', { className: 'sbs-text' }, item.text) : null,
             renderWbRefBlocks(item.refs, baseline.parsed),
             category === 'relation'
@@ -4181,7 +4225,7 @@ window.__ModuleLoader__.load({
           h('summary', null, `事件 · ${item.title || '（无标题）'}${localOverrideOf(baseline.id, 'event', item.id)?.op === 'override' ? ' · 本局覆盖' : ''}`),
           h('div', { className: 'sbs-entry-body' },
             h('div', { className: 'sbs-actions' },
-              h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => openLocalOverrideEditor(baseline, 'event', item) }, '编辑本局覆盖')),
+              h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => openLocalOverrideEditor(baseline, 'event', item) }, '编辑')),
             h('div', { className: 'sbs-text' }, item.text || ''),
             h('div', { className: 'sbs-muted' }, `${item.occurredAt ? `时间：${item.occurredAt} · ` : ''}${item.placeRef ? `地点：${item.placeRef} · ` : ''}参与：${wbParticipantText(item.participants)}${item.result ? ` · 结果：${item.result}` : ''}`),
             wbSourceLine(item),
@@ -4198,7 +4242,7 @@ window.__ModuleLoader__.load({
           h('summary', null, `条件设定 · ${item.title || '（无标题）'}${localOverrideOf(baseline.id, 'latentSetting', item.id)?.op === 'override' ? ' · 本局覆盖' : ''}`),
           h('div', { className: 'sbs-entry-body' },
             h('div', { className: 'sbs-actions' },
-              h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => openLocalOverrideEditor(baseline, 'latentSetting', item) }, '编辑本局覆盖')),
+              h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => openLocalOverrideEditor(baseline, 'latentSetting', item) }, '编辑')),
             h('div', { className: 'sbs-text' }, item.text || ''),
             h('div', { className: 'sbs-muted' }, `条件：${item.condition || '—'} · 关联实体：${wbListText(item.entityRefs)}`),
             wbSourceLine(item),
@@ -4215,7 +4259,7 @@ window.__ModuleLoader__.load({
           h('summary', null, `预设节点 · ${item.title || '（无标题）'}${localOverrideOf(baseline.id, 'presetNode', item.id)?.op === 'override' ? ' · 本局覆盖' : ''}`),
           h('div', { className: 'sbs-entry-body' },
             h('div', { className: 'sbs-actions' },
-              h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => openLocalOverrideEditor(baseline, 'presetNode', item) }, '编辑本局覆盖')),
+              h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => openLocalOverrideEditor(baseline, 'presetNode', item) }, '编辑')),
             h('div', { className: 'sbs-text' }, item.text || ''),
             h('div', { className: 'sbs-muted' }, `时间锚点：${item.timeAnchor || '—'} · 触发：${item.trigger || '—'} · 分支：${item.branch || '—'} · 依赖：${wbListText(item.dependsOn)}`),
             wbSourceLine(item),
@@ -4260,7 +4304,7 @@ window.__ModuleLoader__.load({
             wbSourceLine(rule),
             renderLocalOverrideBadge(baseline, 'rule', rule),
             h('div', { className: 'sbs-actions' },
-              h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => openLocalOverrideEditor(baseline, 'rule', rule) }, '编辑本局覆盖'),
+              h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => openLocalOverrideEditor(baseline, 'rule', rule) }, '编辑'),
               h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => injectWorldbookRule(rule, baseline) }, '注入下一轮'))))
       }
       // §59 本局四类（规则与机制、条件设定、预设节点、条件变体组）在记忆页的展示与编辑，新增/修改同样先进待保存修改。
@@ -4550,6 +4594,200 @@ window.__ModuleLoader__.load({
                   change.before ? h('div', { className: 'sbs-muted' }, '修改前／删除前：', h('pre', { className: 'sbs-pre' }, JSON.stringify(change.before, null, 2))) : null,
                   change.after ? h('div', { className: 'sbs-muted' }, '修改后／新增：', h('pre', { className: 'sbs-pre' }, JSON.stringify(change.after, null, 2))) : null)),
             })) : null)
+      }
+
+      // 世界书页「基线编辑」子页签：直接编辑当前世界书基线版本（修改进入 wbEditOps，预览后保存为新版本）。
+      const selectBaselineForEdit = baseline => {
+        if (!baseline?.id || busyRef.current) return
+        setWbBaselineEditId(baseline.id)
+        if (wbView && wbView.id === baseline.id && wbView.version?.rev === baseline.activeRev) return
+        setWbView(null)
+        setWbDiff(null)
+        setWbEditDraft(null)
+        setWbEditOps([])
+        setWbEditPreview(null)
+        setWbEditBusy(false)
+      }
+      const baselineEditMatch = (kind, record) => {
+        const query = wbBaselineSearch.trim().toLowerCase()
+        if (!query) return true
+        const values = []
+        if (kind === 'entity') values.push(record?.name, record?.note, record?.key, ...(Array.isArray(record?.aliases) ? record.aliases : []))
+        else if (kind === 'fact') values.push(record?.title, record?.text, record?.relationType, record?.note, ...(Array.isArray(record?.entityRefs) ? record.entityRefs : []), ...(Array.isArray(record?.participants) ? record.participants.map(item => `${item?.entityRef || ''} ${item?.role || ''}`) : []))
+        else if (kind === 'event') values.push(record?.title, record?.text, record?.occurredAt, record?.placeRef, record?.result, record?.note, ...(Array.isArray(record?.participants) ? record.participants.map(item => `${item?.entityRef || ''} ${item?.role || ''}`) : []))
+        else if (kind === 'roleView') values.push(record?.ownerRef, record?.about, record?.awareness, record?.attitude, record?.note)
+        else if (kind === 'latentSetting') values.push(record?.title, record?.text, record?.condition, record?.note, ...(Array.isArray(record?.entityRefs) ? record.entityRefs : []))
+        else if (kind === 'presetNode') values.push(record?.title, record?.text, record?.timeAnchor, record?.trigger, record?.branch, record?.note, ...(Array.isArray(record?.dependsOn) ? record.dependsOn : []))
+        else if (kind === 'conditionGroup') values.push(record?.title, ...(Array.isArray(record?.cases) ? record.cases.map(item => item?.text) : []))
+        else values.push(record?.title, record?.text, record?.trigger, record?.note, record?.id)
+        return values.some(value => String(value ?? '').toLowerCase().includes(query))
+      }
+      const renderBaselineEditBody = (kind, record, parsed) => {
+        if (kind === 'entity') {
+          return h(React.Fragment, null,
+            Array.isArray(record.aliases) && record.aliases.length ? h('div', { className: 'sbs-muted' }, `别名：${record.aliases.join('、')}`) : null,
+            record.note ? h('div', { className: 'sbs-text' }, record.note) : null,
+            wbSourceLine(record))
+        }
+        if (kind === 'fact') {
+          const category = factCategoryOf(record.category)
+          return h(React.Fragment, null,
+            record.text ? h('div', { className: 'sbs-text' }, record.text) : null,
+            renderWbRefBlocks(record.refs, parsed),
+            category === 'relation'
+              ? h('div', { className: 'sbs-muted' }, `关系类型：${record.relationType || '—'} · 参与：${wbParticipantText(record.participants)}`)
+              : h('div', { className: 'sbs-muted' }, `关联实体：${wbListText(record.entityRefs)}${Array.isArray(record.participants) && record.participants.length ? ` · 参与：${wbParticipantText(record.participants)}` : ''}`),
+            wbSourceLine(record))
+        }
+        if (kind === 'event') {
+          return h(React.Fragment, null,
+            h('div', { className: 'sbs-text' }, record.text || ''),
+            h('div', { className: 'sbs-muted' }, `${record.occurredAt ? `时间：${record.occurredAt} · ` : ''}${record.placeRef ? `地点：${record.placeRef} · ` : ''}参与：${wbParticipantText(record.participants)}${record.result ? ` · 结果：${record.result}` : ''}`),
+            wbSourceLine(record))
+        }
+        if (kind === 'roleView') {
+          return h(React.Fragment, null,
+            h('div', null, `${record.awareness || '知道'}「${record.about || '—'}」${record.targetKind ? ` · ${record.targetKind} ${record.targetId || '—'}` : ''}`),
+            record.attitude ? h('div', { className: 'sbs-text' }, record.attitude) : null,
+            record.note ? h('div', { className: 'sbs-muted' }, `备注：${record.note}`) : null,
+            wbSourceLine(record))
+        }
+        if (kind === 'latentSetting') {
+          return h(React.Fragment, null,
+            h('div', { className: 'sbs-text' }, record.text || ''),
+            h('div', { className: 'sbs-muted' }, `条件：${record.condition || '—'} · 关联实体：${wbListText(record.entityRefs)}`),
+            wbSourceLine(record))
+        }
+        if (kind === 'presetNode') {
+          return h(React.Fragment, null,
+            h('div', { className: 'sbs-text' }, record.text || ''),
+            h('div', { className: 'sbs-muted' }, `时间锚点：${record.timeAnchor || '—'} · 触发：${record.trigger || '—'} · 分支：${record.branch || '—'} · 依赖：${wbListText(record.dependsOn)}`),
+            wbSourceLine(record))
+        }
+        if (kind === 'conditionGroup') {
+          const referencedBy = wbRefBacklinks(parsed, record)
+          return h(React.Fragment, null,
+            renderConditionGroupContent(record),
+            Array.isArray(record.refs) && record.refs.length
+              ? h('div', { className: 'sbs-muted' }, `引用其他记录：${wbRefTexts(parsed, record.refs).join('；')}`)
+              : null,
+            referencedBy.length ? h('div', { className: 'sbs-muted' }, `被引用：${referencedBy.join('；')}`) : null,
+            wbSourceLine(record))
+        }
+        return h(React.Fragment, null,
+          record.text ? h('pre', { className: 'sbs-pre' }, record.text) : null,
+          wbSourceLine(record))
+      }
+      const renderBaselineEditRecord = (kind, record) => {
+        const baseline = wbView
+        if (!baseline) return null
+        const id = baselineRecordId(kind, record)
+        const inline = renderInlineWorldbookEditor(kind, record, baseline)
+        const title = (() => {
+          if (kind === 'entity') return `${entityTypeLabel(record)} · ${record.name || '（无名）'}`
+          if (kind === 'fact') return `${FACT_LABEL[factCategoryOf(record.category)]} · ${record.title || '（无标题）'}`
+          if (kind === 'event') return `事件 · ${record.title || '（无标题）'}`
+          if (kind === 'roleView') return `角色视角 · ${record.ownerRef || '—'} → ${record.about || '—'}`
+          if (kind === 'latentSetting') return `条件设定 · ${record.title || '（无标题）'}`
+          if (kind === 'presetNode') return `预设节点 · ${record.title || '（无标题）'}`
+          if (kind === 'conditionGroup') return `条件变体组 · ${record.title || '（无标题）'} · ${Array.isArray(record.cases) ? record.cases.length : 0} 分支${record.uncertain ? ' · 不确定' : ''}`
+          if (kind === 'rule') return `${record.kind === 'runtime' ? '运行规则' : '整条规则'} · ${record.title || record.id} · ${String(record.text || '').length} 字${record.trigger ? ` · 触发：${record.trigger}` : ''}`
+          return baselineRecordLabel(kind, record)
+        })()
+        return h('details', { className: 'sbs-entry', key: `baseline-edit:${kind}:${id}`, open: inline ? true : undefined },
+          h('summary', null, title),
+          h('div', { className: 'sbs-entry-body' },
+            inline || h(React.Fragment, null,
+              renderBaselineEditBody(kind, record, effectiveWorldbookView(baseline)?.version?.parsed || {}),
+              h('div', { className: 'sbs-actions' },
+                h('button', { type: 'button', className: 'sbs-btn', disabled: busy || wbEditBusy, onClick: () => beginWorldbookEdit(kind, record) }, '编辑'),
+                kind !== 'conditionGroup'
+                  ? h('button', { type: 'button', className: 'sbs-btn sbs-btn-danger', disabled: busy || wbEditBusy, onClick: () => deleteWorldbookRecord(kind, record) }, '删除')
+                  : null))))
+      }
+      const renderWorldbookBaselineEdit = () => {
+        const baselineEdit = wbBaselines.find(item => item.id === wbBaselineEditId)
+          || wbBaselines.find(item => item.activeRev) || wbBaselines[0] || null
+        const heading = h('div', { className: 'sbs-muted' }, '直接编辑当前世界书基线版本：修改先进入待保存修改，预览后一次保存为新版本；会影响所有使用该来源的对局。只影响本局的修改请到“记忆”页编辑（记为本局覆盖或隐藏）。')
+        if (!baselineEdit) {
+          return h(React.Fragment, null,
+            heading,
+            h('div', { className: 'sbs-empty' }, wbBaselinesLoading ? '读取中…' : '还没有已导入的世界书基线，请先在“导入与版本”页导入。'))
+        }
+        const viewReady = Boolean(wbView && wbView.id === baselineEdit.id
+          && wbView.version?.rev === wbView.activeRev && wbView.version?.rev === baselineEdit.activeRev)
+        const effective = viewReady ? effectiveWorldbookView(wbView) : null
+        const parsed = effective?.version?.parsed || {}
+        const rules = Array.isArray(effective?.version?.rules) ? effective.version.rules : []
+        const groups = [
+          ['entity', '实体', Array.isArray(parsed.entities) ? parsed.entities : [], '当前基线版本没有实体。'],
+          ['fact', '事实与关系', Array.isArray(parsed.facts) ? parsed.facts : [], '当前基线版本没有事实与关系。'],
+          ['event', '事件', Array.isArray(parsed.events) ? parsed.events : [], '当前基线版本没有事件。'],
+          ['roleView', '角色视角', Array.isArray(parsed.roleViews) ? parsed.roleViews : [], '当前基线版本没有角色视角。'],
+          ['conditionGroup', '条件变体组', Array.isArray(parsed.conditionGroups) ? parsed.conditionGroups : [], '当前基线版本没有条件变体组。'],
+          ['latentSetting', '条件设定', Array.isArray(parsed.latentSettings) ? parsed.latentSettings : [], '当前基线版本没有条件设定。'],
+          ['presetNode', '预设节点', Array.isArray(parsed.presetNodes) ? parsed.presetNodes : [], '当前基线版本没有预设节点。'],
+          ['rule', '规则与机制', rules, '当前基线版本没有规则与机制。'],
+        ]
+        const visibleGroups = groups
+          .filter(([kind]) => wbBaselineKindFilter === 'all' || wbBaselineKindFilter === kind)
+          .map(([kind, label, items, emptyText]) => {
+            const matched = items.filter(item => baselineEditMatch(kind, item))
+            return h('div', { className: 'sbs-card', key: `baseline-edit-${kind}` },
+              h('div', { className: 'sbs-card-title' }, `${label}（${matched.length}）`),
+              matched.length
+                ? h(PagedList, {
+                  items: matched,
+                  resetKey: `baseline-edit:${baselineEdit.id}:${baselineEdit.activeRev}:${wbBaselineKindFilter}:${wbBaselineSearch}`,
+                  emptyText,
+                  renderItem: item => renderBaselineEditRecord(kind, item),
+                })
+                : h('div', { className: 'sbs-empty' }, wbBaselineSearch.trim() ? '没有匹配的记录。' : emptyText))
+          })
+        return h(React.Fragment, null,
+          heading,
+          wbBaselines.length > 1
+            ? h('div', { className: 'sbs-card' },
+              h('div', { className: 'sbs-card-title' }, '选择要编辑的世界书基线'),
+              h('div', { className: 'sbs-actions' },
+                wbBaselines.map(item => h('button', {
+                  key: item.id,
+                  type: 'button',
+                  className: `sbs-btn${item.id === baselineEdit.id ? ' sbs-btn-primary' : ''}`,
+                  disabled: busy,
+                  onClick: () => selectBaselineForEdit(item),
+                }, `《${item.name}》 v${item.activeRev}`))))
+            : null,
+          h('div', { className: 'sbs-card' },
+            h('div', { className: 'sbs-card-title' }, `《${baselineEdit.name}》 · 当前 v${baselineEdit.activeRev}`),
+            h('div', { className: 'sbs-muted' }, `来源：${baselineEdit.sourceKey || '—'}`),
+            viewReady
+              ? h(React.Fragment, null,
+                h('div', { className: 'sbs-actions' },
+                  [['entity', '新增实体'], ['fact', '新增事实'], ['event', '新增事件'], ['roleView', '新增角色视角'], ['latentSetting', '新增条件设定'], ['presetNode', '新增预设节点'], ['rule', '新增规则']].map(([kind, label]) =>
+                    h('button', {
+                      key: kind, type: 'button', className: 'sbs-btn', disabled: busy || wbEditBusy,
+                      onClick: () => openNewBaselineRecordEditor(wbView, kind),
+                    }, label))),
+                h('div', { className: 'sbs-muted' }, '条件变体组只能修改标题、存疑、分支正文与引用，不能新增或删除。'),
+                renderWorldbookPendingBar())
+              : h('div', { className: 'sbs-empty' }, '读取基线内容中…')),
+          viewReady
+            ? h(React.Fragment, null,
+              h('div', { className: 'sbs-toolbar' },
+                h('input', {
+                  className: 'sbs-input', type: 'search', placeholder: '搜索当前基线版本（名称、标题、正文）',
+                  value: wbBaselineSearch, onChange: event => setWbBaselineSearch(event.target.value),
+                }),
+                wbBaselineSearch ? h('button', { type: 'button', className: 'sbs-btn', onClick: () => setWbBaselineSearch('') }, '清除搜索') : null),
+              h('div', { className: 'sbs-toolbar' },
+                WB_BASELINE_EDIT_FILTERS.map(([value, label]) => h('button', {
+                  key: value, type: 'button',
+                  className: `sbs-btn${wbBaselineKindFilter === value ? ' sbs-btn-primary' : ''}`,
+                  onClick: () => setWbBaselineKindFilter(value),
+                }, label))),
+              ...visibleGroups)
+            : null)
       }
 
       const renderWorldbookAgentPanel = () => {
@@ -5347,7 +5585,7 @@ window.__ModuleLoader__.load({
                     type: 'button', className: 'sbs-btn',
                     'aria-expanded': wbExtraOpen,
                     onClick: () => setWbExtraOpen(open => !open),
-                  }, wbExtraOpen ? '收起其他世界书' : '额外导入其他世界书')),
+                  }, wbExtraOpen ? '收起其他世界书' : '导入其他世界书')),
                 wbExtraOpen ? h(React.Fragment, null,
                   h('div', { className: 'sbs-muted' }, '当前对局角色卡之外的世界书：独立世界书和其他人物卡的内置世界书。'),
                   wbCatalog?.error ? h('div', { className: 'sbs-warning' }, wbCatalog.error) : null,
@@ -5491,19 +5729,25 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'sbs-actions' },
                   h('button', { type: 'button', className: 'sbs-btn', disabled: wbBaselinesLoading, onClick: loadWorldbookBaselines }, wbBaselinesLoading ? '读取中…' : '刷新基线')),
                 wbBaselines.length
-                  ? wbBaselines.map(baseline => h('div', { className: 'sbs-subitem', key: baseline.id },
-                    h('div', null, `《${baseline.name}》 · 当前 v${baseline.activeRev} · ${baseline.sourceKey}`),
-                    (baseline.versions || []).map(version => {
-                      const isCurrent = baseline.activeRev === version.rev
-                      return h('details', {
-                        className: 'sbs-version sbs-details',
-                        key: `${baseline.id}-${version.rev}-${baseline.activeRev}`,
-                        open: isCurrent ? true : undefined,
-                      },
-                      h('summary', { className: 'sbs-muted' }, `v${version.rev} · ${formatLocalDateTime(version.at)} · 原条目 ${version.entries} 条 · 规则与机制 ${version.rules ?? 0} 条${isCurrent ? ' · 当前版本' : ''}`),
-                      isCurrent ? null : h('div', { className: 'sbs-actions' },
-                        h('button', { type: 'button', className: 'sbs-btn', disabled: busy || wbAgentJob?.status === 'running' || wbAgentStarting || wbModelCheckRunning || wbModelRepairBusy, onClick: () => restoreWorldbookBaseline(baseline, version.rev) }, '回退到此基线版本')))
-                    })))
+                  ? wbBaselines.map(baseline => {
+                    const { current: currentVersion, others: otherVersions } = splitBaselineVersions(baseline)
+                    return h('div', { className: 'sbs-subitem', key: baseline.id },
+                      h('div', null, `《${baseline.name}》 · 当前 v${baseline.activeRev} · ${baseline.sourceKey}`),
+                      currentVersion
+                        ? h('div', { className: 'sbs-version sbs-details sbs-muted' }, `当前版本 · v${currentVersion.rev} · ${formatLocalDateTime(currentVersion.at)} · 原条目 ${currentVersion.entries} 条 · 规则与机制 ${currentVersion.rules ?? 0} 条`)
+                        : null,
+                      otherVersions.length
+                        ? h('details', { className: 'sbs-details' },
+                          h('summary', { className: 'sbs-muted' }, `非当前版本（${otherVersions.length}）`),
+                          otherVersions.map(version => h('details', {
+                            className: 'sbs-version sbs-details',
+                            key: `${baseline.id}-${version.rev}-${baseline.activeRev}`,
+                          },
+                          h('summary', { className: 'sbs-muted' }, `v${version.rev} · ${formatLocalDateTime(version.at)} · 原条目 ${version.entries} 条 · 规则与机制 ${version.rules ?? 0} 条`),
+                          h('div', { className: 'sbs-actions' },
+                            h('button', { type: 'button', className: 'sbs-btn', disabled: busy || wbAgentJob?.status === 'running' || wbAgentStarting || wbModelCheckRunning || wbModelRepairBusy, onClick: () => restoreWorldbookBaseline(baseline, version.rev) }, '回退到此基线版本')))))
+                        : null)
+                  })
                   : h('div', { className: 'sbs-empty' }, wbBaselinesLoading ? '读取中…' : '还没有导入过世界书。')),
               renderWorldbookPendingBar({ issueOnly: true }),
               renderWorldbookCheckCard(),
@@ -5551,6 +5795,7 @@ window.__ModuleLoader__.load({
                     onClick: changeWorldbookParseInputBudget,
                   }, wbInputBudgetSaving ? '保存中…' : '保存')))
           ) : null,
+            tab === 'baselineEdit' ? h('div', { className: 'sbs-panel' }, renderWorldbookBaselineEdit()) : null,
             tab === 'logEvents' ? h('div', { className: 'sbs-panel' },
               h('div', { className: 'sbs-actions' },
                 h('button', { type: 'button', className: 'sbs-btn', disabled: logsLoading, onClick: loadLogs }, logsLoading ? '读取中…' : '刷新日志')),
