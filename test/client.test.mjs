@@ -373,3 +373,35 @@ test('界面信息架构 §50：四页签、单张检查与修复卡、解析设
   assert.match(source, /旧版处置记录 \$\{orphanReviews\.length\} 条/)
   assert.match(source, /按来源条目查看（启用 \$\{wbSourceTotals\.entries \?\? wbSourceRows\.length\} 条/)
 })
+
+test('界面 §51：引用编辑、引用型人物档案展示与条件组互引', () => {
+  const { source } = loadClient()
+  for (const snippet of [
+    /const WB_REF_KINDS = \[/,
+    /const resolveClientRef = \(parsed, ref\) => \{/,
+    /const wbCaseBasicInfo = text => \{/,
+    /const wbRefBacklinks = \(parsed, group\) => \{/,
+    /function BaselineRefsEditor\(\{ parsed, refs, onChange \}\)/,
+    /const renderWbRefBlocks = \(refs, parsed\) => \{/,
+    /refs: normalizeClientRefs\(r\.refs\)/,
+    /refs: normalizeClientRefs\(draft\.refs\)/,
+    /cases: draft\.cases, refs: normalizeClientRefs\(draft\.refs\) \}/,
+  ]) {
+    assert.match(source, snippet)
+  }
+  for (const label of [
+    '引用其他记录（可多选；人物档案可引用条件分支，正文可留空）',
+    '引用条件分支', '引用为人物档案', '已被人物档案引用',
+    '新增档案', '暂无人物档案', '条件分支引用（',
+    '来源条件组：', '条件：', '条件分支原文，未求值', '展开整段分支原文',
+    '引用其他记录：', '被引用：', '未求值', '基本信息',
+    '已引用条件分支或记录：内容可留空', '添加引用', '移除',
+  ]) {
+    assert.ok(source.includes(label), label)
+  }
+  // 引用型档案内容可空：正文 required 由 referenceOnly 决定。
+  assert.match(source, /required: !referenceOnly/)
+  // 条件组详情同时展示引用其他记录与被引用。
+  assert.match(source, /引用其他记录：\$\{wbRefTexts\(baseline\.parsed, item\.refs\)\.join\('；'\)\}/)
+  assert.match(source, /被引用：\$\{referencedBy\.join\('；'\)\}/)
+})

@@ -242,6 +242,76 @@ window.__ModuleLoader__.load({
       if (kind === 'roleView') return `${record?.ownerRef || ''} → ${record?.about || '角色视角'}`
       return record?.title || record?.name || baselineRecordId(kind, record) || '未命名记录'
     }
+    const WB_REF_KINDS = ['conditionCase', 'conditionGroup', 'fact', 'event', 'latentSetting', 'presetNode']
+    const WB_REF_KIND_LABEL = {
+      fact: '事实', event: '事件', latentSetting: '条件设定', presetNode: '预设节点',
+      conditionGroup: '条件组', conditionCase: '条件分支',
+    }
+    const wbRefKey = ref => !ref || typeof ref !== 'object'
+      ? ''
+      : ref.kind === 'conditionCase' ? `conditionCase|${ref.groupId || ''}|${ref.caseId || ''}` : `${ref.kind}|${ref.id || ''}`
+    const normalizeClientRefs = value => (Array.isArray(value) ? value : [])
+      .filter(ref => ref && typeof ref === 'object' && WB_REF_KINDS.includes(ref.kind))
+      .map(ref => ref.kind === 'conditionCase'
+        ? { kind: 'conditionCase', groupId: String(ref.groupId || ''), caseId: String(ref.caseId || '') }
+        : { kind: ref.kind, id: String(ref.id || '') })
+      .filter(ref => ref.kind === 'conditionCase' ? ref.groupId && ref.caseId : ref.id)
+    const WB_REF_COLLECTION = { fact: 'facts', event: 'events', latentSetting: 'latentSettings', presetNode: 'presetNodes', conditionGroup: 'conditionGroups' }
+    const resolveClientRef = (parsed, ref) => {
+      if (!ref || typeof ref !== 'object') return { exists: false, title: '（无效引用）' }
+      const groups = Array.isArray(parsed?.conditionGroups) ? parsed.conditionGroups : []
+      if (ref.kind === 'conditionCase') {
+        const group = groups.find(item => item && item.id === ref.groupId) || null
+        const branch = group ? (Array.isArray(group.cases) ? group.cases : []).find(item => item && item.id === ref.caseId) || null : null
+        if (!group || !branch) return { exists: false, title: `条件分支 ${ref.groupId || '?'} / ${ref.caseId || '?'}（已不存在）` }
+        return { exists: true, title: `${group.title || group.id} · 分支 ${branch.id}`, group, branch }
+      }
+      const collection = WB_REF_COLLECTION[ref.kind]
+      const record = collection ? (Array.isArray(parsed?.[collection]) ? parsed[collection] : []).find(item => item && item.id === ref.id) || null : null
+      if (!record) return { exists: false, title: `${WB_REF_KIND_LABEL[ref.kind] || ref.kind || '引用'} ${ref.id || '?'}（已不存在）` }
+      const title = record.title || record.name || record.about || record.id
+      return { exists: true, title: `${WB_REF_KIND_LABEL[ref.kind] || ref.kind} · ${title}（${record.id}）`, record }
+    }
+    const wbRefTexts = (parsed, refs) => (Array.isArray(refs) ? refs : [])
+      .map(ref => resolveClientRef(parsed, ref).title)
+      .filter(Boolean)
+    const wbCaseBasicInfo = text => {
+      const value = String(text ?? '')
+      if (!value.trim()) return ''
+      const lines = value.split(/\r?\n/)
+      const start = lines.findIndex(line => /^\s*(?:#{1,6}\s*)?【?基本信息】?\s*$/.test(line))
+      if (start < 0) return value.trim()
+      const heading = lines[start].match(/^\s*(#{1,6})/)
+      const level = heading ? heading[1].length : 0
+      const body = []
+      for (let index = start + 1; index < lines.length; index += 1) {
+        const line = lines[index]
+        const match = line.match(/^\s*(#{1,6})\s+\S/)
+        if (match && (!level || match[1].length <= level)) break
+        if (!level && /^\s*【[^】]+】\s*$/.test(line)) break
+        body.push(line)
+      }
+      return body.join('\n').trim() || value.trim()
+    }
+    const wbRefBacklinks = (parsed, group) => {
+      const out = []
+      const groupId = group?.id
+      if (!groupId) return out
+      for (const fact of Array.isArray(parsed?.facts) ? parsed.facts : []) {
+        for (const ref of Array.isArray(fact?.refs) ? fact.refs : []) {
+          if (ref?.kind === 'conditionGroup' && ref.id === groupId) out.push(`事实「${fact.title || fact.id}」`)
+          else if (ref?.kind === 'conditionCase' && ref.groupId === groupId) out.push(`事实「${fact.title || fact.id}」· 分支 ${ref.caseId}`)
+        }
+      }
+      for (const other of Array.isArray(parsed?.conditionGroups) ? parsed.conditionGroups : []) {
+        if (!other || other.id === groupId) continue
+        for (const ref of Array.isArray(other?.refs) ? other.refs : []) {
+          if (ref?.kind === 'conditionGroup' && ref.id === groupId) out.push(`条件组「${other.title || other.id}」`)
+          else if (ref?.kind === 'conditionCase' && ref.groupId === groupId) out.push(`条件组「${other.title || other.id}」· 分支 ${ref.caseId}`)
+        }
+      }
+      return [...new Set(out)]
+    }
     const baselineDraftFromRecord = (kind, record = {}) => {
       const r = record || {}
       const sources = Array.isArray(r.sources) ? r.sources.slice() : []
@@ -259,6 +329,7 @@ window.__ModuleLoader__.load({
         return {
           category: factCategoryOf(r.category || 'fact'), title: r.title || '', text: r.text || '',
           entityRefs: Array.isArray(r.entityRefs) ? r.entityRefs.slice() : [], participants,
+          refs: normalizeClientRefs(r.refs),
           relationType: r.relationType || '', validFrom: r.validFrom || '', validTo: r.validTo || '',
           note: r.note || '', sources, uncertain: r.uncertain === true,
         }
@@ -295,6 +366,7 @@ window.__ModuleLoader__.load({
         return {
           title: r.title || '', uncertain: r.uncertain === true,
           cases: (Array.isArray(r.cases) ? r.cases : []).map(item => ({ id: item.id, text: item.text || '' })),
+          refs: normalizeClientRefs(r.refs),
         }
       }
       return {
@@ -313,6 +385,7 @@ window.__ModuleLoader__.load({
         return {
           category: draft.category, title: draft.title, text: draft.text,
           entityRefs: draft.entityRefs, participants: (draft.participants || []).filter(item => item.entityRef),
+          refs: normalizeClientRefs(draft.refs),
           relationType: draft.relationType, validFrom: draft.validFrom, validTo: draft.validTo,
           note: draft.note, sources: draft.sources, uncertain: draft.uncertain === true,
         }
@@ -345,7 +418,7 @@ window.__ModuleLoader__.load({
         }
       }
       if (kind === 'conditionGroup') {
-        return { title: draft.title, uncertain: draft.uncertain === true, cases: draft.cases }
+        return { title: draft.title, uncertain: draft.uncertain === true, cases: draft.cases, refs: normalizeClientRefs(draft.refs) }
       }
       return {
         title: draft.title, kind: draft.kind, text: draft.text, trigger: draft.trigger,
@@ -788,8 +861,68 @@ window.__ModuleLoader__.load({
           h('button', { type: 'button', className: 'sbs-btn', onClick: () => onChange([...rows, { entityRef: '', role: '' }]) }, '添加参与实体')))
     }
 
+    function BaselineRefsEditor({ parsed, refs, onChange }) {
+      const current = normalizeClientRefs(refs)
+      const [kind, setKind] = React.useState('conditionCase')
+      const [targetId, setTargetId] = React.useState('')
+      const [groupId, setGroupId] = React.useState('')
+      const [caseId, setCaseId] = React.useState('')
+      const collections = {
+        fact: Array.isArray(parsed?.facts) ? parsed.facts : [],
+        event: Array.isArray(parsed?.events) ? parsed.events : [],
+        latentSetting: Array.isArray(parsed?.latentSettings) ? parsed.latentSettings : [],
+        presetNode: Array.isArray(parsed?.presetNodes) ? parsed.presetNodes : [],
+        conditionGroup: Array.isArray(parsed?.conditionGroups) ? parsed.conditionGroups : [],
+      }
+      const groups = collections.conditionGroup
+      const group = groups.find(item => item && item.id === groupId) || null
+      const cases = group && Array.isArray(group.cases) ? group.cases : []
+      const add = () => {
+        const next = kind === 'conditionCase'
+          ? (groupId && caseId ? { kind, groupId, caseId } : null)
+          : (targetId ? { kind, id: targetId } : null)
+        if (!next) return
+        const key = wbRefKey(next)
+        if (current.some(ref => wbRefKey(ref) === key)) return
+        onChange([...current, next])
+        setTargetId('')
+        setCaseId('')
+      }
+      return h(Field, { label: '引用其他记录（可多选；人物档案可引用条件分支，正文可留空）' },
+        current.length
+          ? h('div', { className: 'sbs-subitem' }, current.map((ref, index) => h('div', { className: 'sbs-field-row', key: `ref-${wbRefKey(ref)}-${index}` },
+            h('span', null, resolveClientRef(parsed, ref).title || ref.id || ref.caseId || ''),
+            h('button', { type: 'button', className: 'sbs-btn', onClick: () => onChange(current.filter((_, itemIndex) => itemIndex !== index)) }, '移除'))))
+          : h('div', { className: 'sbs-muted' }, '暂无引用'),
+        h('div', { className: 'sbs-field-row' },
+          h('select', {
+            className: 'sbs-select', value: kind,
+            onChange: event => { setKind(event.target.value); setTargetId(''); setGroupId(''); setCaseId('') },
+          }, WB_REF_KINDS.map(value => h('option', { key: value, value }, WB_REF_KIND_LABEL[value] || value))),
+          kind === 'conditionCase'
+            ? h(React.Fragment, null,
+              h('select', {
+                className: 'sbs-select', value: groupId,
+                onChange: event => { setGroupId(event.target.value); setCaseId('') },
+              }, h('option', { value: '' }, '选择条件组'),
+              groups.map(item => h('option', { key: item.id, value: item.id }, item.title || item.id))),
+              h('select', {
+                className: 'sbs-select', value: caseId, disabled: !groupId,
+                onChange: event => setCaseId(event.target.value),
+              }, h('option', { value: '' }, '选择分支'),
+              cases.map(branch => h('option', { key: branch.id, value: branch.id }, `分支 ${branch.id}${branch.order ? `（${branch.order}）` : ''}`))))
+            : h('select', {
+              className: 'sbs-select', value: targetId,
+              onChange: event => setTargetId(event.target.value),
+            }, h('option', { value: '' }, '选择目标记录'),
+            (collections[kind] || []).map(item => h('option', { key: item.id, value: item.id }, `${baselineRecordLabel(kind, item)} · ${item.id}`))),
+          h('button', { type: 'button', className: 'sbs-btn', onClick: add }, '添加引用')))
+    }
+
     function BaselineRecordForm({ kind, draft, setDraft, onSubmit, onCancel, busy, entities, entries, parsed, isNew, lockOwner = false }) {
       const set = (key, value) => setDraft(prev => ({ ...prev, [key]: value }))
+      const refsEditor = h(BaselineRefsEditor, { key: 'refs', parsed, refs: draft.refs, onChange: value => set('refs', value) })
+      const referenceOnly = kind === 'fact' && draft.category === 'profile' && normalizeClientRefs(draft.refs).length > 0
       const sourcePicker = h(BaselineSourcePicker, { value: draft.sources || [], onChange: value => set('sources', value), entries })
       const uncertainBox = h('label', { className: 'sbs-muted' },
         h('input', { type: 'checkbox', checked: draft.uncertain === true, onChange: event => set('uncertain', event.target.checked) }), ' 标记存疑')
@@ -821,10 +954,12 @@ window.__ModuleLoader__.load({
             h('option', { value: 'fact' }, '世界事实'),
             h('option', { value: 'profile' }, '人物档案'), h('option', { value: 'relation' }, '关系'))),
           h(Field, { key: 'title', label: '标题' }, h('input', { className: 'sbs-input', value: draft.title, required: true, onChange: event => set('title', event.target.value) })),
-          h(Field, { key: 'text', label: '内容' }, h('textarea', { className: 'sbs-textarea', value: draft.text, required: true, onChange: event => set('text', event.target.value) })),
+          h(Field, { key: 'text', label: '内容' }, h('textarea', { className: 'sbs-textarea', value: draft.text, required: !referenceOnly, onChange: event => set('text', event.target.value) })),
+          referenceOnly ? h('div', { key: 'refHint', className: 'sbs-muted' }, '已引用条件分支或记录：内容可留空，展示时按引用读取当前分支原文（未求值）。') : null,
           draft.category === 'relation'
             ? h(Field, { key: 'relationType', label: '关系类型' }, h('input', { className: 'sbs-input', value: draft.relationType, required: true, onChange: event => set('relationType', event.target.value) }))
             : entityRefSelect,
+          refsEditor,
           h(BaselineParticipantsEditor, { key: 'participants', value: draft.participants, entities: entitiesForRefs, onChange: value => set('participants', value) }),
           h('div', { key: 'valid', className: 'sbs-field-row' },
             h(Field, { label: '故事内开始（可空）' }, h('input', { className: 'sbs-input', value: draft.validFrom, onChange: event => set('validFrom', event.target.value) })),
@@ -903,6 +1038,7 @@ window.__ModuleLoader__.load({
           h(Field, { key: 'title', label: '标题' }, h('input', { className: 'sbs-input', value: draft.title, required: true, onChange: event => set('title', event.target.value) })),
           h('div', { key: 'cases' }, (draft.cases || []).map(item => h(Field, { key: item.id, label: `分支 ${item.id} 正文` },
             h('textarea', { className: 'sbs-textarea', value: item.text, onChange: event => set('cases', (draft.cases || []).map(entry => entry.id === item.id ? { ...entry, text: event.target.value } : entry)) })))),
+          refsEditor,
           h('div', { key: 'hint', className: 'sbs-muted' }, '条件表达式、变量依赖与数据表暂只读。'),
           uncertainBox,
         ]
@@ -3440,6 +3576,35 @@ window.__ModuleLoader__.load({
         setFactKindFilter('all')
         setTab('facts')
       }
+      const renderWbRefBlocks = (refs, parsed) => {
+        const list = Array.isArray(refs) ? refs : []
+        if (!list.length) return null
+        const labels = wbRefTexts(parsed, list)
+        return h('div', { className: 'sbs-subitem' },
+          labels.length ? h('div', { className: 'sbs-muted' }, `引用：${labels.join('；')}`) : null,
+          list.map((ref, index) => {
+            const target = resolveClientRef(parsed, ref)
+            if (!target.exists) {
+              return h('div', { className: 'sbs-warning', key: `ref-missing-${index}` }, `引用目标不存在：${target.title}`)
+            }
+            if (target.group && target.branch) {
+              const basic = wbCaseBasicInfo(target.branch.text || '')
+              return h('div', { className: 'sbs-subitem', key: `ref-case-${index}` },
+                h('div', { className: 'sbs-muted' }, `来源条件组：${target.group.title || target.group.id} · 分支 ${target.branch.id}${target.branch.order ? `（第 ${target.branch.order} 分支）` : ''} · 条件：${conditionGuardText(target.branch.conditions)} · 来源：${wbListText(target.group.sources)}`),
+                h('div', { className: 'sbs-text' }, basic || '（分支正文为空）'),
+                h('div', { className: 'sbs-muted' }, '条件分支原文，未求值；条件满足时才生效，修改条件组后此处自动跟随。'),
+                h('details', { className: 'sbs-details' },
+                  h('summary', null, '展开整段分支原文'),
+                  h('div', { className: 'sbs-text' }, target.branch.text || '（分支正文为空）')))
+            }
+            if (target.group) {
+              const branches = Array.isArray(target.group.cases) ? target.group.cases : []
+              return h('div', { className: 'sbs-muted', key: `ref-group-${index}` },
+                `条件组：${target.group.title || target.group.id} · ${branches.length} 个分支 · 未求值`)
+            }
+            return null
+          }))
+      }
       const renderWbEntity = ({ item, baseline }) => {
         const isPerson = entityTypesOf(item).includes('person')
         const roleViews = isPerson ? (wbRoleViewsByOwner.get(item.key) || []) : []
@@ -3477,14 +3642,23 @@ window.__ModuleLoader__.load({
                       { category: 'profile', entityRefs: [item.key] },
                       { origin: 'profileSection', ownerKey: item.key },
                     ),
-                  }, '新增档案')),
+                  }, '新增档案'),
+                  h('button', {
+                    type: 'button', className: 'sbs-btn', disabled: busy,
+                    onClick: () => openNewBaselineRecordEditor(
+                      baseline, 'fact',
+                      { category: 'profile', entityRefs: [item.key], refs: [], text: '' },
+                      { origin: 'profileSection', ownerKey: item.key },
+                    ),
+                  }, '引用条件分支')),
                 profileAdding ? h('div', { className: 'sbs-subitem' }, renderBaselineDraftForm()) : null,
                 profileFacts.length ? profileFacts.map((entry, index) => {
                   const inline = renderInlineWorldbookEditor('fact', entry.item, entry.baseline)
                   return h('div', { className: 'sbs-subitem', key: `profile-${entry.baseline.id}:${entry.item.id || index}` },
                     inline || h(React.Fragment, null,
                       h('div', null, entry.item.title || '（无标题）'),
-                      h('div', { className: 'sbs-text' }, entry.item.text || ''),
+                      entry.item.text ? h('div', { className: 'sbs-text' }, entry.item.text) : null,
+                      renderWbRefBlocks(entry.item.refs, entry.baseline.parsed),
                       h('div', { className: 'sbs-muted' }, wbSourceText(entry.item, entry.baseline)),
                       h('div', { className: 'sbs-actions' },
                         h('button', { type: 'button', className: 'sbs-btn', onClick: () => openMemoryBaselineEditor(entry.baseline, 'fact', entry.item) }, '编辑'))))
@@ -3532,12 +3706,33 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'sbs-muted' }, `条件分支引用（${conditionCases.length}）`),
                 conditionCases.map((entry, index) => {
                   const inline = renderInlineWorldbookEditor('conditionGroup', entry.group, entry.baseline)
+                  const sameBaseline = entry.baseline.id === baseline.id
+                  const referencedByProfile = profileFacts.some(profileEntry =>
+                    (Array.isArray(profileEntry.item?.refs) ? profileEntry.item.refs : []).some(ref =>
+                      ref?.kind === 'conditionCase' && ref.groupId === entry.group.id && ref.caseId === entry.case.id))
                   return h('div', { className: 'sbs-subitem', key: `condition-${entry.baseline.id}:${entry.group.id}:${index}` },
                     inline || h(React.Fragment, null,
-                      h('div', null, `${entry.group.title || entry.group.id} · 分支 ${entry.case.order || index + 1}`),
+                      h('div', null, `${entry.group.title || entry.group.id} · 分支 ${entry.case.id || entry.case.order || index + 1}${referencedByProfile ? ' · 已被人物档案引用' : ''}`),
                       h('div', { className: 'sbs-muted' }, `${conditionGuardText(entry.case.conditions)} · 《${entry.baseline.name}》`),
                       entry.case.text ? h('div', { className: 'sbs-text' }, entry.case.text) : null,
                       h('div', { className: 'sbs-actions' },
+                        sameBaseline && entry.group.id && entry.case.id
+                          ? h('button', {
+                            type: 'button', className: 'sbs-btn', disabled: busy || referencedByProfile,
+                            onClick: () => openNewBaselineRecordEditor(
+                              baseline, 'fact',
+                              {
+                                category: 'profile',
+                                title: `${entry.group.title || entry.group.id} · 分支 ${entry.case.id || entry.case.order || index + 1}`,
+                                text: '',
+                                refs: [{ kind: 'conditionCase', groupId: entry.group.id, caseId: entry.case.id }],
+                                entityRefs: [item.key],
+                                sources: Array.isArray(entry.group.sources) ? entry.group.sources.slice() : [],
+                              },
+                              { origin: 'profileSection', ownerKey: item.key },
+                            ),
+                          }, referencedByProfile ? '已被人物档案引用' : '引用为人物档案')
+                          : null,
                         h('button', { type: 'button', className: 'sbs-btn', onClick: () => openMemoryBaselineEditor(entry.baseline, 'conditionGroup', entry.group) }, '编辑条件组'))))
                 }))
               : null,
@@ -3556,7 +3751,8 @@ window.__ModuleLoader__.load({
           h('div', { className: 'sbs-entry-body' },
             h('div', { className: 'sbs-actions' },
               h('button', { type: 'button', className: 'sbs-btn', onClick: () => openMemoryBaselineEditor(baseline, 'fact', item) }, '编辑')),
-            h('div', { className: 'sbs-text' }, item.text || ''),
+            item.text ? h('div', { className: 'sbs-text' }, item.text) : null,
+            renderWbRefBlocks(item.refs, baseline.parsed),
             category === 'relation'
               ? h('div', { className: 'sbs-muted' }, `关系类型：${item.relationType || '—'} · 参与：${wbParticipantText(item.participants)}`)
               : h('div', { className: 'sbs-muted' }, `关联实体：${wbListText(item.entityRefs)}${Array.isArray(item.participants) && item.participants.length ? ` · 参与：${wbParticipantText(item.participants)}` : ''}`),
@@ -3623,6 +3819,13 @@ window.__ModuleLoader__.load({
             h('div', { className: 'sbs-actions' },
               h('button', { type: 'button', className: 'sbs-btn', onClick: () => openMemoryBaselineEditor(baseline, 'conditionGroup', item) }, '编辑标题与分支正文')),
             renderConditionGroupContent(item),
+            Array.isArray(item.refs) && item.refs.length
+              ? h('div', { className: 'sbs-muted' }, `引用其他记录：${wbRefTexts(baseline.parsed, item.refs).join('；')}`)
+              : null,
+            (() => {
+              const referencedBy = wbRefBacklinks(baseline.parsed, item)
+              return referencedBy.length ? h('div', { className: 'sbs-muted' }, `被引用：${referencedBy.join('；')}`) : null
+            })(),
             h('div', { className: 'sbs-muted' }, wbSourceText(item, baseline))))
       }
       const renderWbRule = ({ rule, baseline }) => {

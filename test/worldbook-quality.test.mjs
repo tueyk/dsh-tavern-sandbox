@@ -6,11 +6,15 @@ import {
   buildReportFromParsed,
   mergeDuplicateItems,
   mergeDuplicateRecordGroup,
+  mergeEntitiesByKeys,
   mergeParsedForMissing,
   mergeSameNameEntityTypes,
   reclassifyCharacterProfileFacts,
   updateConditionGroupFields,
 } from '../lib/worldbook-quality.mjs'
+import { buildWorldbookIssues } from '../lib/worldbook-issues.mjs'
+
+const clone = value => value === undefined ? value : JSON.parse(JSON.stringify(value))
 
 const entries = [
   { ref: 'entry:1', title: '人物甲', enabled: true, content: '人物甲的内容' },
@@ -255,4 +259,186 @@ test('手动合并重复记录：核心字段不一致时拒绝合并', () => {
     /核心字段不一致/,
   )
   assert.equal(parsed.events.length, 2)
+})
+
+test('§52 质量检查：note 重复、时点档案、头衔别名与实体说明承载档案生成程序问题并可收敛', () => {
+  const source = {
+    entities: [{
+      key: 'person:甲', entityType: 'person', types: ['person'], name: '甲',
+      aliases: ['狂战士团长', '阿甲'], note: '铁匠；铁匠。；团里的铁匠是甲', sources: ['entry:1'], uncertain: false,
+    }],
+    facts: [
+      { id: 'fact_1', category: 'profile', title: '年龄', text: '当前 55 岁。', entityRefs: ['person:甲'], participants: [], sources: ['entry:1'], uncertain: true },
+      { id: 'fact_2', category: 'profile', title: '身份', text: '团里的铁匠', entityRefs: ['person:甲'], participants: [], sources: ['entry:1'], uncertain: false },
+    ],
+    events: [], roleViews: [], latentSettings: [], presetNodes: [], conditionGroups: [],
+  }
+  const quality = analyzeWorldbookQuality({ entries, parsed: source, rules: [], report: {} })
+  assert.deepEqual(quality.duplicateEntityNotes.map(item => item.key), ['person:甲'])
+  assert.deepEqual(quality.timeBoundProfiles.map(item => item.id), ['fact_1'])
+  assert.deepEqual(quality.titleAliases.map(item => [item.key, item.aliases]), [['person:甲', ['狂战士团长']]])
+  assert.equal(quality.entityNoteProfiles.length, 1)
+  assert.equal(quality.entityNoteProfiles[0].key, 'person:甲')
+  const issues = buildWorldbookIssues({ parsed: source, quality })
+  const ids = issues.map(issue => issue.id)
+  for (const prefix of ['program:duplicate_note:', 'program:time_bound:', 'program:alias_title:', 'program:entity_note_profile:']) {
+    assert.ok(ids.some(id => id.startsWith(prefix)), prefix)
+  }
+  const aliasIssue = issues.find(issue => issue.kind === 'alias_title')
+  assert.deepEqual(aliasIssue.actions, ['edit'])
+  assert.deepEqual(aliasIssue.targets.map(item => [item.kind, item.id, item.editable]), [['entity', 'person:甲', true]])
+  const noteIssue = issues.find(issue => issue.kind === 'entity_note_profile')
+  assert.ok(noteIssue.targets.some(item => item.kind === 'entity' && item.id === 'person:甲'))
+  assert.ok(noteIssue.targets.some(item => item.kind === 'fact' && item.id === 'fact_2'))
+  // shared_alias 不再因头衔型别名误报。
+  const shared = {
+    entities: [
+      { key: 'person:甲', entityType: 'person', types: ['person'], name: '甲', aliases: ['团长'], note: '', sources: ['entry:1'], uncertain: false },
+      { key: 'person:乙', entityType: 'person', types: ['person'], name: '乙', aliases: ['团长'], note: '', sources: ['entry:1'], uncertain: false },
+    ],
+    facts: [], events: [], roleViews: [], latentSettings: [], presetNodes: [], conditionGroups: [],
+  }
+  assert.equal(analyzeWorldbookQuality({ entries, parsed: shared, rules: [], report: {} }).sharedAliases.length, 0)
+  // 修复后四类问题都从复核中消失。
+  const fixed = clone(source)
+  fixed.entities[0].aliases = ['阿甲']
+  fixed.entities[0].note = '村中铁匠'
+  fixed.facts[0].text = '基准：圣光历1497年1月，当时 55 岁。'
+  const fixedIssues = buildWorldbookIssues({ parsed: fixed, quality: analyzeWorldbookQuality({ entries, parsed: fixed, rules: [], report: {} }) })
+  for (const kind of ['duplicate_entity_note', 'profile_time_bound', 'alias_title', 'entity_note_profile']) {
+    assert.equal(fixedIssues.some(issue => issue.kind === kind), false, kind)
+  }
+})
+
+test('§51 引用质量检查：缺失引用与条件组引用环生成程序问题，合并重复记录重映射引用', () => {
+  const base = {
+    entities: [],
+    facts: [
+      {
+        id: 'fact_1', category: 'fact', title: '同一事实', text: '同一内容', entityRefs: [], participants: [],
+        sources: ['entry:1'], uncertain: false,
+        refs: [{ kind: 'conditionGroup', id: 'condition_1' }, { kind: 'fact', id: 'fact_9' }],
+      },
+      {
+        id: 'fact_2', category: 'fact', title: '同一事实', text: '同一内容', entityRefs: [], participants: [],
+        sources: ['entry:1'], uncertain: false,
+        refs: [{ kind: 'conditionCase', groupId: 'condition_1', caseId: 'case_1' }],
+      },
+      {
+        id: 'fact_3', category: 'fact', title: '引用方', text: '指向 fact_2', entityRefs: [], participants: [],
+        sources: ['entry:1'], uncertain: false,
+        refs: [{ kind: 'fact', id: 'fact_2' }],
+      },
+    ],
+    events: [], roleViews: [], latentSettings: [], presetNodes: [],
+    conditionGroups: [
+      {
+        id: 'condition_1', title: '甲组', sources: ['entry:1'], variables: [], activation: {}, dynamic: [], uncertain: false,
+        refs: [{ kind: 'conditionGroup', id: 'condition_2' }],
+        cases: [{ id: 'case_1', order: 1, conditions: [{ op: 'if', condition: 'true' }], text: '分支', entityRefs: [], uncertain: false }],
+        tables: [],
+      },
+      {
+        id: 'condition_2', title: '乙组', sources: ['entry:1'], variables: [], activation: {}, dynamic: [], uncertain: false,
+        refs: [{ kind: 'conditionCase', groupId: 'condition_1', caseId: 'case_1' }],
+        cases: [], tables: [],
+      },
+    ],
+  }
+  const quality = analyzeWorldbookQuality({ entries, parsed: base, rules: [], report: {} })
+  assert.equal(quality.refIssues.brokenRefs.length, 1)
+  assert.equal(quality.refIssues.brokenRefs[0].refKey, 'fact|fact_9')
+  assert.equal(quality.refIssues.brokenRefs[0].ownerKind, 'fact')
+  assert.deepEqual(quality.refIssues.refCycles.map(cycle => [...cycle].sort()), [['condition_1', 'condition_2']])
+  const issues = buildWorldbookIssues({ parsed: base, quality })
+  const brokenIssue = issues.find(issue => issue.kind === 'broken_ref')
+  assert.deepEqual(brokenIssue.targets.map(item => [item.kind, item.id, item.editable]), [['fact', 'fact_1', true]])
+  const cycleIssue = issues.find(issue => issue.kind === 'ref_cycle')
+  assert.deepEqual(cycleIssue.targets.map(item => item.id).sort(), ['condition_1', 'condition_2'])
+  // 合并重复事实：保留 fact_1（refs 取并集），指向 fact_2 的引用改写到 fact_1。
+  const merged = mergeDuplicateRecordGroup(base, 'fact', ['fact_1', 'fact_2'], 'fact_1')
+  const keeper = merged.parsed.facts.find(item => item.id === 'fact_1')
+  assert.deepEqual(keeper.refs, [
+    { kind: 'conditionGroup', id: 'condition_1' },
+    { kind: 'fact', id: 'fact_9' },
+    { kind: 'conditionCase', groupId: 'condition_1', caseId: 'case_1' },
+  ])
+  assert.deepEqual(merged.parsed.facts.find(item => item.id === 'fact_3').refs, [{ kind: 'fact', id: 'fact_1' }])
+  assert.equal(merged.parsed.facts.some(item => item.id === 'fact_2'), false)
+  // 条件组互引也支持合并重映射（这里验证自动合并重复事实时的引用改写）。
+  const auto = mergeDuplicateItems(base)
+  assert.equal(auto.parsed.facts.some(item => item.id === 'fact_2'), false)
+  assert.deepEqual(auto.parsed.facts.find(item => item.id === 'fact_3').refs, [{ kind: 'fact', id: 'fact_1' }])
+  assert.deepEqual(auto.parsed.facts.find(item => item.id === 'fact_1').refs, [
+    { kind: 'conditionGroup', id: 'condition_1' },
+    { kind: 'fact', id: 'fact_9' },
+    { kind: 'conditionCase', groupId: 'condition_1', caseId: 'case_1' },
+  ])
+})
+
+test('§52 实体合并过滤头衔型别名：并入与同名跨类型合并只保留指代别名', () => {
+  const source = {
+    entities: [
+      { key: 'person:甲', entityType: 'person', types: ['person'], name: '甲', aliases: ['阿甲'], note: '铁匠；住在村口', sources: ['entry:1'], uncertain: false },
+      { key: 'person:甲二', entityType: 'person', types: ['person'], name: '甲二', aliases: ['团长', '小甲'], note: '住在村口', sources: ['entry:1'], uncertain: false },
+      {
+        key: 'person:同名', entityType: 'person', types: ['person'], name: '老甲',
+        aliases: ['甲老'], note: '守夜人；守夜人。', sources: ['entry:1'], uncertain: false,
+      },
+    ],
+    facts: [
+      {
+        id: 'fact_1', category: 'fact', title: '旧事', text: '旧内容', entityRefs: ['person:同名'],
+        relationType: '', participants: [], validFrom: '', validTo: '', note: '', sources: ['entry:1'],
+        uncertain: false, refs: [{ kind: 'fact', id: 'fact_9' }],
+      },
+      {
+        id: 'fact_2', category: 'fact', title: '另一条', text: '旧内容', entityRefs: ['person:同名'],
+        relationType: '', participants: [], validFrom: '', validTo: '', note: '', sources: ['entry:1'],
+        uncertain: false, refs: [{ kind: 'fact', id: 'fact_8' }],
+      },
+    ],
+    events: [], roleViews: [], latentSettings: [], presetNodes: [], conditionGroups: [],
+  }
+  const mergedEntities = mergeEntitiesByKeys(source, ['person:甲', 'person:甲二'], 'person:甲')
+  const entity = mergedEntities.parsed.entities.find(item => item.key === 'person:甲')
+  assert.deepEqual(entity.aliases, ['阿甲', '甲二', '小甲'])
+  // 保留实体自身原有别名不回改；并入实体的头衔型别名被过滤。
+  const sameNameSrc = clone(source)
+  sameNameSrc.entities.push({
+    key: 'organization:老甲', entityType: 'organization', types: ['organization'], name: '老甲', aliases: ['族长'],
+    note: '', sources: ['entry:1'], uncertain: false,
+  })
+  const mergedTypes = mergeSameNameEntityTypes(sameNameSrc)
+  const mergedEntity = mergedTypes.parsed.entities.find(item => item.name === '老甲')
+  assert.ok(mergedEntity)
+  assert.equal(mergedEntity.aliases.includes('甲老'), true)
+  assert.equal(mergedEntity.aliases.includes('族长'), false)
+  // 补解析合并实体：并入头衔别名过滤，note 归一化去重。
+  const target = {
+    entities: [{
+      key: 'person:丙', entityType: 'person', types: ['person'], name: '丙', aliases: ['阿丙'], note: '铁匠；村中铁匠',
+      sources: ['entry:1'], uncertain: false,
+    }],
+    facts: [], events: [], roleViews: [], latentSettings: [], presetNodes: [], conditionGroups: [],
+  }
+  const incoming = {
+    entities: [
+      { key: 'person:丙', entityType: 'person', types: ['person'], name: '丙', aliases: ['铁匠团长', '丙哥'], note: '铁匠；村中铁匠', sources: ['entry:2'], uncertain: false },
+      {
+        key: 'place:村', entityType: 'place', types: ['place'], name: '村', aliases: [], note: '', sources: ['entry:2'], uncertain: false,
+      },
+    ],
+    facts: [{
+      id: 'fact_1', category: 'fact', title: '事', text: '内容', entityRefs: ['person:丙'],
+      relationType: '', participants: [], validFrom: '', validTo: '', note: '', sources: ['entry:2'],
+      uncertain: false, refs: [{ kind: 'fact', id: 'fact_9' }],
+    }],
+    events: [], roleViews: [], latentSettings: [], presetNodes: [], conditionGroups: [],
+  }
+  const combined = mergeParsedForMissing(target, incoming)
+  const merged = combined.parsed.entities.find(item => item.key === 'person:丙')
+  assert.deepEqual(merged.aliases, ['阿丙', '丙哥'])
+  assert.match(merged.note, /铁匠/)
+  assert.equal(merged.note.split('；').length, merged.note.split('；').filter((text, index, list) => list.indexOf(text) === index).length)
 })

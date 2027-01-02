@@ -24,16 +24,23 @@ import {
   isMixedEjsEntry,
   isRuleEntry,
   isStructureMarkerEntry,
+  isTimeBoundProfileFact,
+  isTitleLikeAlias,
+  listWorldbookRefs,
+  mergeNoteText,
   normalizeBookEntries,
   normalizeWorldbookAgentSession,
   normalizeWorldbookParseInputBudgetK,
   normalizeWorldbookProposal,
+  normalizeWorldbookRefs,
   normalizeWorldbooks,
   parseModelJson,
+  resolveWorldbookRef,
   restoreWorldbookVersion,
   rulesFromBookEntries,
   sourceKeyOf,
   worldbookDocStats,
+  worldbookRefKey,
 } from '../lib/worldbook.mjs'
 import { RULE_INJECTION_SECTIONS, createMemoryService } from '../lib/service.mjs'
 import { createEmptyStore, SCHEMA } from '../lib/store.mjs'
@@ -486,7 +493,7 @@ test('分批：共享关键词或标题词的条目相邻成组，提示附全�
   const batches = batchEnabledEntries(entries, { maxEntries: 2 })
   assert.deepEqual(batches.map(batch => batch.map(item => item.id)), [['entry:0', 'entry:2'], ['entry:1']])
   const plan = buildWorldbookParsePlan(entries, { maxEntries: 2 })
-  assert.equal(plan.version, 6)
+  assert.equal(plan.version, 7)
   assert.deepEqual(plan.directory.map(row => row.id), ['entry:0', 'entry:1', 'entry:2'])
   const prompt = buildWorldbookUserPrompt(plan.batches[0], { directory: plan.directory })
   assert.match(prompt, /"directory"/)
@@ -1109,7 +1116,7 @@ test('服务：单次输入预算设置进入新解析计划，低预算拆出�
   const prepared = await service.worldbookPrepare({ gameId: 'game-a', source: EXTRA_SOURCE })
   await service.worldbookParse({ gameId: 'game-a', draftId: prepared.draftId })
   assert.ok(capturedBatches.length > 2)
-  assert.equal(capturedBatches.reduce((sum, batch) => sum + batch.length, 0), 21)
+  assert.equal(new Set(capturedBatches.flat().map(item => item.id)).size, 21)
   assert.ok(capturedDirectory.length === 0 || capturedDirectory.length === 21)
 })
 
@@ -3691,4 +3698,87 @@ test('§49 临时会话槽：独立模型检查结论跨重启恢复，体积淘
     check: { ...raw.worldbookAgentSession.check, findings: Array(500).fill({ title: 'x' }) },
   }).check.findings.length, 400)
   assert.equal(normalizeWorldbookAgentSession(null), null)
+})
+
+test('§51 通用引用：归一化去重、非法项返回原因、目标与条件分支解析', () => {
+  const normalized = normalizeWorldbookRefs([
+    { kind: 'conditionCase', groupId: 'condition_1', caseId: 'case_1' },
+    { kind: 'fact', id: 'fact_1' },
+    { kind: 'fact', id: 'fact_1' },
+    { kind: 'entity', id: 'person:甲' },
+    { kind: 'conditionCase', groupId: 'condition_1' },
+    { kind: 'conditionGroup', id: '' },
+    'bad',
+  ])
+  assert.deepEqual(normalized.refs, [
+    { kind: 'conditionCase', groupId: 'condition_1', caseId: 'case_1' },
+    { kind: 'fact', id: 'fact_1' },
+  ])
+  assert.equal(normalized.errors.length, 4)
+  assert.ok(normalized.errors.some(message => /不支持的引用类型：entity/.test(message)))
+  assert.ok(normalized.errors.some(message => /条件分支引用需要 groupId 与 caseId/.test(message)))
+  assert.ok(normalized.errors.some(message => /引用项格式无效/.test(message)))
+  assert.equal(worldbookRefKey(normalized.refs[0]), 'conditionCase|condition_1|case_1')
+  assert.equal(worldbookRefKey(normalized.refs[1]), 'fact|fact_1')
+  assert.deepEqual(normalizeWorldbookRefs(null), { refs: [], errors: [] })
+  assert.deepEqual(normalizeWorldbookRefs('x'), { refs: [], errors: ['引用列表格式无效'] })
+  const parsed = {
+    facts: [{ id: 'fact_1', title: '事实一' }],
+    conditionGroups: [{ id: 'condition_1', title: '年龄组', cases: [{ id: 'case_1', order: 1, text: '分支正文' }] }],
+  }
+  assert.equal(resolveWorldbookRef(parsed, { kind: 'fact', id: 'fact_1' }).exists, true)
+  const branch = resolveWorldbookRef(parsed, { kind: 'conditionCase', groupId: 'condition_1', caseId: 'case_1' })
+  assert.equal(branch.exists, true)
+  assert.equal(branch.branch.id, 'case_1')
+  assert.equal(branch.title, '年龄组 · case_1')
+  assert.equal(resolveWorldbookRef(parsed, { kind: 'conditionCase', groupId: 'condition_1', caseId: 'case_9' }).exists, false)
+  assert.equal(resolveWorldbookRef(parsed, { kind: 'conditionCase', groupId: 'condition_9', caseId: 'case_1' }).exists, false)
+  assert.equal(resolveWorldbookRef(parsed, { kind: 'conditionGroup', id: 'condition_9' }).exists, false)
+  const listed = listWorldbookRefs({
+    facts: [{ id: 'fact_1', title: '事实一', refs: [{ kind: 'conditionGroup', id: 'condition_1' }] }],
+    conditionGroups: [{ id: 'condition_1', title: '年龄组', refs: [{ kind: 'fact', id: 'fact_1' }] }],
+  })
+  assert.deepEqual(listed.map(item => [item.ownerKind, item.ownerId, worldbookRefKey(item.ref)]), [
+    ['fact', 'fact_1', 'conditionGroup|condition_1'],
+    ['conditionGroup', 'condition_1', 'fact|fact_1'],
+  ])
+})
+
+test('§52 解析质量收口：note 归一化去重、头衔别名判定与静态年龄保守标注', () => {
+  assert.equal(mergeNoteText('甲是团长。', '甲是团长；村中长者；', '村中长者', '附近唯一的铁匠'), '甲是团长。；村中长者；附近唯一的铁匠')
+  assert.equal(mergeNoteText('', null, undefined), '')
+  assert.equal(mergeNoteText('短；村中长者', '村中长者；'), '短；村中长者')
+  assert.equal(isTitleLikeAlias('狂战士团长'), true)
+  assert.equal(isTitleLikeAlias('王储'), true)
+  assert.equal(isTitleLikeAlias('西境公爵'), true)
+  assert.equal(isTitleLikeAlias('阿甲'), false)
+  assert.equal(isTitleLikeAlias(''), false)
+  const entries = normalizeBookEntries([entry(EXTRA_SOURCE, 'entry:0', '甲是铁匠，现年55岁。')])
+  const { parsed, report } = normalizeWorldbookProposal({
+    entities: [
+      { entityType: 'person', name: '甲', aliases: ['阿甲'], note: '铁匠；住在村口', sources: ['entry:0'] },
+      { entityType: 'person', name: '甲', aliases: ['团长', '老甲'], note: '住在村口；铁匠。', sources: ['entry:0'] },
+    ],
+    facts: [
+      { category: 'profile', title: '年龄', text: '当前 55 岁。', entityRefs: ['person:甲'], sources: ['entry:0'], evidence: [{ source: 'entry:0', quote: '现年55岁' }] },
+      { category: 'profile', title: '所属', text: '属于圣光骑士团。', entityRefs: ['person:甲'], sources: ['entry:0'], evidence: [{ source: 'entry:0', quote: '甲是铁匠' }] },
+    ],
+  }, entries)
+  const person = parsed.entities.find(item => item.key === 'person:甲')
+  assert.deepEqual(person.aliases, ['阿甲', '老甲'])
+  assert.equal(person.note, '铁匠；住在村口')
+  const ageFact = parsed.facts.find(item => item.title === '年龄')
+  assert.equal(ageFact.uncertain, true)
+  assert.equal(ageFact.text, '当前 55 岁。')
+  assert.equal(parsed.facts.find(item => item.title === '所属').uncertain, false)
+  assert.ok(report.uncertain.some(item => item.kind === 'fact' && item.title === '年龄'))
+  assert.equal(isTimeBoundProfileFact({ category: 'fact', title: '年龄', text: '当前 55 岁。' }), false)
+})
+
+test('§52 提示词：实体只做身份索引、描述性内容归人物档案、时效性内容保留时点语境', () => {
+  assert.match(WORLDBOOK_MODEL_SYSTEM_PROMPT, /实体只做身份索引/)
+  assert.match(WORLDBOOK_MODEL_SYSTEM_PROMPT, /头衔、职务、身份.*不作为别名/)
+  assert.match(WORLDBOOK_MODEL_SYSTEM_PROMPT, /按主题写成 category "profile"/)
+  assert.match(WORLDBOOK_MODEL_SYSTEM_PROMPT, /时效性内容必须保留时点语境/)
+  assert.match(WORLDBOOK_MODEL_SYSTEM_PROMPT, /不得当作永久档案/)
 })
