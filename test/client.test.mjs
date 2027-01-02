@@ -405,3 +405,31 @@ test('界面 §51：引用编辑、引用型人物档案展示与条件组互引
   assert.match(source, /引用其他记录：\$\{wbRefTexts\(baseline\.parsed, item\.refs\)\.join\('；'\)\}/)
   assert.match(source, /被引用：\$\{referencedBy\.join\('；'\)\}/)
 })
+
+test('草稿更新：函数式 setDraft 必须对上一版草稿求值，不能把函数存进 draft', () => {
+  const { source } = loadClient()
+  // 旧写法会把 updater 函数直接写进 wbEditDraft.draft，导致编辑任一字段后其他字段变空。
+  assert.equal(source.includes('setDraft: draft => setWbEditDraft(prev => prev ? { ...prev, draft } : prev)'), false)
+  const match = source.match(/const updateBaselineDraft = update => setWbEditDraft\(prev => \{[\s\S]*?\n      \}\)/)
+  assert.ok(match, '未找到 updateBaselineDraft 定义')
+  let state = null
+  const setter = value => {
+    state = typeof value === 'function' ? value(state) : value
+  }
+  const updateBaselineDraft = new Function('setWbEditDraft', `${match[0]}\n  return updateBaselineDraft`)(setter)
+  state = {
+    kind: 'entity', id: 'person:甲', isNew: false,
+    draft: { name: '甲', types: ['person'], aliasesText: '阿甲', note: '说明', sources: ['entry:1'], uncertain: false },
+  }
+  // 模拟 BaselineRecordForm 的 set：逐个字段改，其余字段保持不变。
+  updateBaselineDraft(prev => ({ ...prev, aliasesText: '阿甲、甲老' }))
+  updateBaselineDraft(prev => ({ ...prev, note: '新说明' }))
+  updateBaselineDraft(prev => ({ ...prev, name: '甲二' }))
+  updateBaselineDraft({ ...state.draft, uncertain: true })
+  assert.equal(typeof state.draft, 'object')
+  assert.deepEqual(state.draft, {
+    name: '甲二', types: ['person'], aliasesText: '阿甲、甲老', note: '新说明', sources: ['entry:1'], uncertain: true,
+  })
+  // 两处表单入口都使用同一个包装。
+  assert.equal((source.match(/setDraft: updateBaselineDraft/g) || []).length, 2)
+})

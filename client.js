@@ -2381,6 +2381,13 @@ window.__ModuleLoader__.load({
         && (!ownerKey || wbEditDraft.ownerKey === ownerKey)
       )
 
+      // BaselineRecordForm 用函数式更新草稿，这里必须先对上一版草稿求值，不能把函数本身存进 draft。
+      const updateBaselineDraft = update => setWbEditDraft(prev => {
+        if (!prev) return prev
+        const next = typeof update === 'function' ? update(prev.draft) : update
+        return next && next !== prev.draft ? { ...prev, draft: next } : prev
+      })
+
       const renderBaselineDraftForm = () => {
         if (!wbEditDraft || !wbView) return null
         const parsed = wbView.version?.parsed || {}
@@ -2389,7 +2396,7 @@ window.__ModuleLoader__.load({
         return h(BaselineRecordForm, {
           kind: wbEditDraft.kind,
           draft: wbEditDraft.draft,
-          setDraft: draft => setWbEditDraft(prev => prev ? { ...prev, draft } : prev),
+          setDraft: updateBaselineDraft,
           onSubmit: submitWorldbookEdit,
           onCancel: () => setWbEditDraft(null),
           busy: busy || wbEditBusy,
@@ -3885,7 +3892,7 @@ window.__ModuleLoader__.load({
             ? h(BaselineRecordForm, {
               kind: wbEditDraft.kind,
               draft: wbEditDraft.draft,
-              setDraft: draft => setWbEditDraft(prev => prev ? { ...prev, draft } : prev),
+              setDraft: updateBaselineDraft,
               onSubmit: submitWorldbookEdit,
               onCancel: () => setWbEditDraft(null),
               busy: editBusy,
