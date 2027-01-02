@@ -33,7 +33,9 @@ test('浏览器入口加载并注册沙盒记忆面板，带兼容模式提示�
   assert.equal(registered?.title, '沙盒记忆')
   const element = registered.render({ gameId: 'game-a' })
   assert.equal(typeof element.type, 'function')
-  assert.match(source, /SillyTavern 兼容请求模式/)
+  assert.doesNotMatch(source, /SillyTavern 兼容请求模式/)
+  assert.doesNotMatch(source, /查看和编辑当前剧情线的实体/)
+  assert.doesNotMatch(source, /轮 · 正文版本|召回预算/)
   assert.match(source, /split\(\/\[[^\]]*、[^\]]*\]\//)
   assert.match(source, /\['facts', '事实'\]/)
   assert.match(source, /角色视角/)
@@ -252,10 +254,11 @@ test('世界书检查与修复 Agent：单一入口、草稿确认与来源搜�
   assert.doesNotMatch(source, /renderWorldbookEditPanel/)
 })
 
-test('事实页：世界事实、关系与事件统一展示并支持搜索与分类筛选', () => {
+test('事实页：事实、关系与事件统一展示并支持搜索与分类筛选', () => {
   const { source } = loadClient()
   assert.match(source, /\['entities', '实体'\], \['facts', '事实'\]/)
-  assert.match(source, /FACT_KIND_FILTERS = \[\['all', '全部'\], \['fact', '世界事实'\], \['relation', '关系'\], \['event', '事件'\]\]/)
+  assert.match(source, /FACT_KIND_FILTERS = \[\['all', '全部'\], \['fact', '事实'\], \['relation', '关系'\], \['event', '事件'\]\]/)
+  assert.doesNotMatch(source, /'世界事实'/)
   assert.match(source, /const buildFactList = \(\) => \{/)
   assert.match(source, /搜索事实、关系、事件（标题、正文、参与者）/)
   assert.match(source, /addScopeControl/)
@@ -600,4 +603,40 @@ test('待保存修改持久化 §57：编辑草稿队列同步临时槽，重启
   // 恢复 effect 跟随对局与就绪状态触发。
   const restore = source.match(/\/\/ 重启酒馆或重开面板后，从插件临时槽恢复未确认的待保存修改[\s\S]*?\}, \[gameId, ui, status\?\.ok\]\)/)
   assert.ok(restore, '未找到待保存修改恢复 effect')
+})
+
+test('记忆页四个子页签统一分类筛选与搜索 §58，文案「事实」与无用说明收口', () => {
+  const { source } = loadClient()
+  // 四类筛选表与四个子页签的搜索提示。
+  assert.match(source, /const ENTITY_KIND_FILTERS = \[\['all', '全部'\], \.\.\.ENTITY_TYPES\]/)
+  assert.match(source, /const RULE_KIND_FILTERS = \[\['all', '全部'\], \['whole', '整条规则'\], \['runtime', '运行规则'\]\]/)
+  assert.match(source, /const SETTINGS_KIND_FILTERS = \[\['all', '全部'\], \['conditionGroup', '条件变体组'\], \['latentSetting', '条件设定'\], \['presetNode', '预设节点'\]\]/)
+  assert.match(source, /const MEMORY_TAB_FILTERS = \{\n\s*entities: ENTITY_KIND_FILTERS,\n\s*facts: FACT_KIND_FILTERS,\n\s*worldbookRules: RULE_KIND_FILTERS,\n\s*worldbookSettings: SETTINGS_KIND_FILTERS,\n\s*\}/)
+  for (const hint of ['搜索实体（名称、别名、备注）', '搜索事实、关系、事件（标题、正文、参与者）', '搜索规则与机制（标题、正文、触发）', '搜索条件与分支（标题、正文、条件、分支）']) {
+    assert.match(source, new RegExp(hint))
+  }
+  // 每个子页签各自记搜索词与类别筛选，计数按搜索后结果统计。
+  assert.match(source, /const \[memorySearch, setMemorySearch\] = React\.useState\(\{\}\)/)
+  assert.match(source, /const \[memoryKindFilter, setMemoryKindFilter\] = React\.useState\(\{\}\)/)
+  assert.match(source, /const memoryMatch = \(tabId, values\) => \{\n\s*const query = memoryQuery\(tabId\)\n\s*return !query \|\| values\.some\(value => String\(value \?\? ''\)\.toLowerCase\(\)\.includes\(query\)\)\n\s*\}/)
+  assert.match(source, /const renderMemoryFilterBar = \(tabId, counts\) => h\('div', \{ className: 'sbs-panel' \}/)
+  assert.match(source, /placeholder: MEMORY_TAB_SEARCH\[tabId\]/)
+  assert.match(source, /`\$\{label\}（\$\{counts\[value\] \?\? 0\}）`/)
+  for (const [tabId, counts] of [
+    ['entities', 'entityCounts'], ['facts', 'counts'],
+    ['worldbookRules', 'wbRuleCounts'], ['worldbookSettings', 'wbSettingsCounts'],
+  ]) {
+    assert.match(source, new RegExp(`renderMemoryFilterBar\\('${tabId}', ${counts}\\)`))
+  }
+  // 实体按类型、规则按整条/运行、条件与分支按三类，各自按搜索与类别过滤。
+  assert.match(source, /const entityMatched = entityEntries\.filter\(entry => memoryMatch\('entities', entry\.text\)\)/)
+  assert.match(source, /\.filter\(\(\[type\]\) => memoryKind\('entities'\) === 'all' \|\| memoryKind\('entities'\) === type\)/)
+  assert.match(source, /const wbRuleMatched = wbActiveRules\.filter\(\(\{ rule \}\) => memoryMatch\('worldbookRules',/)
+  assert.match(source, /const wbSettingsMatched = \[\n\s*\.\.\.wbActiveConditionGroups/)
+  assert.match(source, /\.filter\(entry => memoryMatch\('worldbookSettings', wbSettingsSearchText\(entry\.item\)\)\)/)
+  assert.match(source, /renderWorldbookSection\('规则与机制', wbRuleVisible, renderWbRule/)
+  assert.match(source, /\.\.\.wbSettingsSections\) : null/)
+  // 三个无用文案删除；其余说明保留。
+  assert.doesNotMatch(source, /查看和编辑当前剧情线的实体|SillyTavern 兼容请求模式|召回预算/)
+  assert.match(source, /世界书中的规则与机制；可编辑后生成新版本，也可注入下一轮。/)
 })

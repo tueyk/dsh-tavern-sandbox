@@ -18,9 +18,25 @@ window.__ModuleLoader__.load({
       return types
     }
     const entityTypeLabel = data => entityTypesOf(data).map(type => TYPE_LABEL[type] || type).join('、') || '实体'
-    const FACT_CATEGORIES = [['fact', '世界事实'], ['relation', '关系']]
+    const FACT_CATEGORIES = [['fact', '事实'], ['relation', '关系']]
     const FACT_LABEL = { ...Object.fromEntries(FACT_CATEGORIES), profile: '人物档案' }
-    const FACT_KIND_FILTERS = [['all', '全部'], ['fact', '世界事实'], ['relation', '关系'], ['event', '事件']]
+    const FACT_KIND_FILTERS = [['all', '全部'], ['fact', '事实'], ['relation', '关系'], ['event', '事件']]
+    // 记忆页四个子页签共用一套「全部＋按类别」筛选与搜索；计数均以搜索后的结果为准。
+    const ENTITY_KIND_FILTERS = [['all', '全部'], ...ENTITY_TYPES]
+    const RULE_KIND_FILTERS = [['all', '全部'], ['whole', '整条规则'], ['runtime', '运行规则']]
+    const SETTINGS_KIND_FILTERS = [['all', '全部'], ['conditionGroup', '条件变体组'], ['latentSetting', '条件设定'], ['presetNode', '预设节点']]
+    const MEMORY_TAB_FILTERS = {
+      entities: ENTITY_KIND_FILTERS,
+      facts: FACT_KIND_FILTERS,
+      worldbookRules: RULE_KIND_FILTERS,
+      worldbookSettings: SETTINGS_KIND_FILTERS,
+    }
+    const MEMORY_TAB_SEARCH = {
+      entities: '搜索实体（名称、别名、备注）',
+      facts: '搜索事实、关系、事件（标题、正文、参与者）',
+      worldbookRules: '搜索规则与机制（标题、正文、触发）',
+      worldbookSettings: '搜索条件与分支（标题、正文、条件、分支）',
+    }
     const factCategoryOf = value => value === 'relation' ? 'relation' : value === 'profile' ? 'profile' : 'fact'
     const EMPTY_ENTITY = { id: '', baseRev: null, entityType: 'person', types: ['person'], name: '', aliases: '', note: '' }
     const EMPTY_FACT = { id: '', baseRev: null, category: 'fact', title: '', text: '', entityRefs: [], relationType: '', participants: [], validFrom: '', validTo: '', note: '', uncertain: false }
@@ -1018,7 +1034,7 @@ window.__ModuleLoader__.load({
       } else if (kind === 'fact') {
         body = [
           h(Field, { key: 'category', label: '类别' }, h('select', { className: 'sbs-select', value: draft.category, onChange: event => set('category', event.target.value) },
-            h('option', { value: 'fact' }, '世界事实'),
+            h('option', { value: 'fact' }, '事实'),
             h('option', { value: 'profile' }, '人物档案'), h('option', { value: 'relation' }, '关系'))),
           h(Field, { key: 'title', label: '标题' }, h('input', { className: 'sbs-input', value: draft.title, required: true, onChange: event => set('title', event.target.value) })),
           h(Field, { key: 'text', label: '内容' }, h('textarea', { className: 'sbs-textarea', value: draft.text, required: !referenceOnly, onChange: event => set('text', event.target.value) })),
@@ -1132,15 +1148,29 @@ window.__ModuleLoader__.load({
     function Panel({ ui, gameId }) {
       const [status, setStatus] = React.useState(null)
       const [store, setStore] = React.useState(null)
-      const [meta, setMeta] = React.useState(null)
       const [loading, setLoading] = React.useState(true)
       const [error, setError] = React.useState('')
       const [notice, setNotice] = React.useState('')
       const [busy, setBusy] = React.useState(false)
       const [refreshToken, setRefreshToken] = React.useState(0)
       const [tab, setTab] = React.useState('entities')
-      const [factFilter, setFactFilter] = React.useState('')
-      const [factKindFilter, setFactKindFilter] = React.useState('all')
+      // 每个记忆子页签各自记住搜索词与类别筛选，切子页签互不干扰。
+      const [memorySearch, setMemorySearch] = React.useState({})
+      const [memoryKindFilter, setMemoryKindFilter] = React.useState({})
+      const memoryQuery = tabId => String(memorySearch[tabId] || '').trim().toLowerCase()
+      const memoryKind = tabId => memoryKindFilter[tabId] || 'all'
+      const memoryMatch = (tabId, values) => {
+        const query = memoryQuery(tabId)
+        return !query || values.some(value => String(value ?? '').toLowerCase().includes(query))
+      }
+      const setMemorySearchFor = tabId => value => setMemorySearch(prev => ({
+        ...prev, [tabId]: typeof value === 'function' ? value(prev[tabId] || '') : value,
+      }))
+      const setMemoryKindFor = tabId => value => setMemoryKindFilter(prev => ({ ...prev, [tabId]: value }))
+      const factFilter = memorySearch.facts || ''
+      const factKindFilter = memoryKindFilter.facts || 'all'
+      const setFactFilter = setMemorySearchFor('facts')
+      const setFactKindFilter = setMemoryKindFor('facts')
       const [wbAddScope, setWbAddScope] = React.useState('worldbook')
       const [expandedId, setExpandedId] = React.useState(null)
       const [entityDraft, setEntityDraft] = React.useState(null)
@@ -1238,10 +1268,9 @@ window.__ModuleLoader__.load({
         setNotice('')
         setStatus(null)
         setStore(null)
-        setMeta(null)
         setExpandedId(null)
-        setFactFilter('')
-        setFactKindFilter('all')
+        setMemorySearch({})
+        setMemoryKindFilter({})
         setWbAddScope('worldbook')
         setEntityDraft(null)
         setFactDraft(null)
@@ -1266,7 +1295,6 @@ window.__ModuleLoader__.load({
             const result = await readStore(ui, gameId)
             if (!alive) return
             setStore(result.store)
-            setMeta(result.meta)
           } catch (failure) {
             if (alive) setError(errorText(failure))
           } finally {
@@ -1330,7 +1358,6 @@ window.__ModuleLoader__.load({
           try {
             const fresh = await readStore(ui, gameId)
             if (fresh?.store) setStore(fresh.store)
-            if (fresh?.meta) setMeta(fresh.meta)
           } catch (refreshFailure) {
             setError(`保存成功，但刷新失败：${errorText(refreshFailure)}`)
           }
@@ -1385,7 +1412,6 @@ window.__ModuleLoader__.load({
         try {
           const fresh = await readStore(ui, gameId)
           if (fresh?.store) setStore(fresh.store)
-          if (fresh?.meta) setMeta(fresh.meta)
         } catch (failure) {
           setError(`操作成功，但刷新失败：${errorText(failure)}`)
         }
@@ -3455,21 +3481,16 @@ window.__ModuleLoader__.load({
               types.includes('place') ? ruleSection(row) : null,
               relatedSection(row)) : null)
       }
-      const entitySection = (type, label) => {
-        const rows = [
-          ...visibleEntities.filter(row => entityTypesOf(row.data).includes(type)).map(row => ({ kind: 'manual', row })),
-          ...wbActiveEntities.filter(({ item }) => entityTypesOf(item).includes(type)).map(entry => ({ kind: 'worldbook', ...entry })),
-        ]
+      const entitySection = (type, label, rows) => {
         return h('div', { className: 'sbs-section', key: type },
           h('div', { className: 'sbs-section-title' }, `${label}（${rows.length}）`),
           h(PagedList, {
             items: rows,
             renderItem: entry => entry.kind === 'manual' ? renderEntity(entry.row) : renderWbEntity(entry),
-            resetKey: `${gameId}:${type}:${wbActiveKey}`,
-            emptyText: wbActiveLoading ? '读取世界书内容中…' : '暂无',
+            resetKey: `${gameId}:${type}:${wbActiveKey}:${memoryQuery('entities')}:${memoryKind('entities')}`,
+            emptyText: wbActiveLoading ? '读取世界书内容中…' : (memoryQuery('entities') ? '没有匹配的实体。' : '暂无'),
           }))
       }
-      const entitySections = ENTITY_TYPES.map(([type, label]) => entitySection(type, label))
 
       const renderFact = row => {
         if (factDraft?.id === row.id) {
@@ -4023,9 +4044,80 @@ window.__ModuleLoader__.load({
           : h(PagedList, {
             items,
             renderItem,
-            resetKey: wbActiveKey,
-            emptyText: wbActive.length ? (emptyText || '暂无') : '还没有已确认导入的世界书。',
+            resetKey: `${wbActiveKey}:${memoryQuery(tab)}:${memoryKind(tab)}`,
+            emptyText: wbActive.length
+              ? (memoryQuery(tab) ? '没有匹配的记录。' : (emptyText || '暂无'))
+              : '还没有已确认导入的世界书。',
           }))
+      // 记忆页四个子页签共用一套 UI：搜索框 + 「全部／按类别」筛选按钮（按钮上的数量是搜索后结果数）。
+      const renderMemoryFilterBar = (tabId, counts) => h('div', { className: 'sbs-panel' },
+        h('div', { className: 'sbs-toolbar' },
+          h('input', {
+            className: 'sbs-input',
+            type: 'search',
+            placeholder: MEMORY_TAB_SEARCH[tabId],
+            value: memorySearch[tabId] || '',
+            onChange: event => setMemorySearchFor(tabId)(event.target.value),
+          }),
+          memorySearch[tabId] ? h('button', { type: 'button', className: 'sbs-btn', onClick: () => setMemorySearchFor(tabId)('') }, '清除搜索') : null),
+        h('div', { className: 'sbs-toolbar' },
+          (MEMORY_TAB_FILTERS[tabId] || []).map(([value, label]) => h('button', {
+            key: value,
+            type: 'button',
+            className: `sbs-btn${memoryKind(tabId) === value ? ' sbs-btn-primary' : ''}`,
+            onClick: () => setMemoryKindFor(tabId)(value),
+          }, `${label}（${counts[value] ?? 0}）`))))
+      const entityEntries = [
+        ...visibleEntities.map(row => ({
+          kind: 'manual', row, types: entityTypesOf(row.data),
+          text: [row.data?.name, joinList(row.data?.aliases), row.data?.note, entityTypeLabel(row.data)],
+        })),
+        ...wbActiveEntities.map(entry => ({
+          kind: 'worldbook', ...entry, types: entityTypesOf(entry.item),
+          text: [entry.item?.name, Array.isArray(entry.item?.aliases) ? entry.item.aliases.join('、') : '', entry.item?.note, entityTypeLabel(entry.item)],
+        })),
+      ]
+      const entityMatched = entityEntries.filter(entry => memoryMatch('entities', entry.text))
+      const entityCounts = { all: entityMatched.length }
+      for (const [type] of ENTITY_TYPES) entityCounts[type] = entityMatched.filter(entry => entry.types.includes(type)).length
+      const entitySections = ENTITY_TYPES
+        .filter(([type]) => memoryKind('entities') === 'all' || memoryKind('entities') === type)
+        .map(([type, label]) => entitySection(type, label, entityMatched.filter(entry => entry.types.includes(type))))
+      const wbRuleMatched = wbActiveRules.filter(({ rule }) => memoryMatch('worldbookRules', [
+        rule?.title, rule?.text, rule?.trigger, rule?.kind === 'runtime' ? '运行规则' : '整条规则',
+      ]))
+      const wbRuleCounts = {
+        all: wbRuleMatched.length,
+        whole: wbRuleMatched.filter(({ rule }) => rule?.kind !== 'runtime').length,
+        runtime: wbRuleMatched.filter(({ rule }) => rule?.kind === 'runtime').length,
+      }
+      const wbRuleVisible = memoryKind('worldbookRules') === 'all'
+        ? wbRuleMatched
+        : wbRuleMatched.filter(({ rule }) => (rule?.kind === 'runtime') === (memoryKind('worldbookRules') === 'runtime'))
+      const wbSettingsSearchText = item => [
+        item?.title, item?.text, item?.condition, item?.timeAnchor, item?.trigger, item?.branch,
+        Array.isArray(item?.dependsOn) ? item.dependsOn.join('、') : '',
+        Array.isArray(item?.entityRefs) ? item.entityRefs.join('、') : '',
+        ...(Array.isArray(item?.cases) ? item.cases.map(branch => [branch?.text, conditionGuardText(branch?.conditions)]).flat() : []),
+      ]
+      const wbSettingsMatched = [
+        ...wbActiveConditionGroups.map(entry => ({ kind: 'conditionGroup', ...entry })),
+        ...wbActiveLatent.map(entry => ({ kind: 'latentSetting', ...entry })),
+        ...wbActivePreset.map(entry => ({ kind: 'presetNode', ...entry })),
+      ].filter(entry => memoryMatch('worldbookSettings', wbSettingsSearchText(entry.item)))
+      const wbSettingsCounts = { all: wbSettingsMatched.length }
+      for (const [value] of SETTINGS_KIND_FILTERS.slice(1)) wbSettingsCounts[value] = wbSettingsMatched.filter(entry => entry.kind === value).length
+      const wbSettingsOf = kind => (memoryKind('worldbookSettings') === 'all' || memoryKind('worldbookSettings') === kind)
+        ? wbSettingsMatched.filter(entry => entry.kind === kind)
+        : []
+      const wbSettingsSections = [
+        ['conditionGroup', '条件变体组', renderWbConditionGroup, '世界书里没有条件变体组。'],
+        ['latentSetting', '条件设定', renderWbLatent, '世界书里没有条件设定。'],
+        ['presetNode', '预设节点', renderWbPreset, '世界书里没有预设节点。'],
+      ].filter(([kind]) => wbSettingsOf(kind).length || memoryKind('worldbookSettings') === 'all' || memoryKind('worldbookSettings') === kind)
+        .map(([kind, title, render, empty]) => renderWorldbookSection(
+          title, wbSettingsOf(kind), render, memoryQuery('worldbookSettings') ? '没有匹配的记录。' : empty,
+        ))
       const renderWorldbookPendingBar = (options = {}) => {
         const isNewDraft = Boolean(wbEditDraft && wbEditDraft.isNew)
         const inlineNewDraft = Boolean(isNewDraft && ['profileSection', 'roleViewSection'].includes(wbEditDraft.origin))
@@ -4385,7 +4477,7 @@ window.__ModuleLoader__.load({
                   inline || h(React.Fragment, null,
                     h('div', null, `${item.title} · ${item.id}`),
                     h('div', { className: 'sbs-text' }, item.text || ''),
-                    h('div', { className: 'sbs-muted' }, `原类别：世界事实 · 关联：${Array.isArray(item.entityRefs) && item.entityRefs.length ? item.entityRefs.join('、') : '—'}`),
+                    h('div', { className: 'sbs-muted' }, `原类别：事实 · 关联：${Array.isArray(item.entityRefs) && item.entityRefs.length ? item.entityRefs.join('、') : '—'}`),
                     h('div', { className: 'sbs-actions' },
                       h('button', {
                         type: 'button', className: 'sbs-btn', disabled: busy || wbQualityBusy || qualityStale,
@@ -4738,8 +4830,6 @@ window.__ModuleLoader__.load({
         h('div', { className: 'sbs-head' },
           h('h2', null, '沙盒记忆'),
           h('div', { className: 'sbs-toolbar' }, h('button', { type: 'button', className: 'sbs-btn', disabled: loading || busy, onClick: () => setRefreshToken(value => value + 1) }, '刷新'))),
-        h('div', { className: 'sbs-muted' }, '查看和编辑当前剧情线的实体、事实、事件、人物档案与角色视角；切换分支或回退时，内容随之变化。'),
-        h('div', { className: 'sbs-muted' }, 'SillyTavern 兼容请求模式下，轮次注入不生效，这不是插件故障。'),
         error ? h('div', { className: 'sbs-error' }, error)
           : notice ? h('div', { className: 'sbs-notice' }, notice) : null,
         loading ? h('div', { className: 'sbs-empty' }, '读取中…') : null,
@@ -4758,7 +4848,6 @@ window.__ModuleLoader__.load({
             currentGroup.leaves.length > 1
               ? h('div', { className: 'sbs-tabs sbs-subtabs' }, currentGroup.leaves.map(([id, label]) => tabButton(id, label)))
               : null,
-            meta ? h('div', { className: 'sbs-muted' }, `第 ${meta.turn ?? '—'} 轮 · 正文版本 ${meta.textVersion ?? '—'} · 召回预算 ${meta.recallBudget} 字`) : null,
             tab === 'entities' ? h('div', { className: 'sbs-panel' },
               renderWorldbookPendingBar(),
               h('div', { className: 'sbs-toolbar' },
@@ -4769,6 +4858,7 @@ window.__ModuleLoader__.load({
                     ? openNewActiveBaselineRecord('entity')
                     : setEntityDraft({ ...EMPTY_ENTITY })),
                 }, '新增实体')),
+              renderMemoryFilterBar('entities', entityCounts),
               entityDraft && !entityDraft.id ? h(EntityForm, { draft: entityDraft, setDraft: setEntityDraft, onSubmit: saveEntity, onCancel: () => setEntityDraft(null), busy }) : null,
               ...entitySections) : null,
             tab === 'facts' ? h('div', { className: 'sbs-panel' },
@@ -4778,25 +4868,10 @@ window.__ModuleLoader__.load({
                 h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => addFactOrEvent('fact') }, '新增事实'),
                 h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => addFactOrEvent('relation') }, '新增关系'),
                 h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => addFactOrEvent('event') }, '新增事件')),
-              h('div', { className: 'sbs-toolbar' },
-                h('input', {
-                  className: 'sbs-input',
-                  type: 'search',
-                  placeholder: '搜索事实、关系、事件（标题、正文、参与者）',
-                  value: factFilter,
-                  onChange: event => setFactFilter(event.target.value),
-                }),
-                factFilter ? h('button', { type: 'button', className: 'sbs-btn', onClick: () => setFactFilter('') }, '清除搜索') : null),
               (() => {
                 const { visible, counts } = buildFactList()
                 return h(React.Fragment, null,
-                  h('div', { className: 'sbs-toolbar' },
-                    FACT_KIND_FILTERS.map(([value, label]) => h('button', {
-                      key: value,
-                      type: 'button',
-                      className: `sbs-btn${factKindFilter === value ? ' sbs-btn-primary' : ''}`,
-                      onClick: () => setFactKindFilter(value),
-                    }, `${label}（${counts[value] ?? 0}）`))),
+                  renderMemoryFilterBar('facts', counts),
                   factDraft && !factDraft.id ? h(FactForm, { draft: factDraft, setDraft: setFactDraft, entities: activeEntities, onSubmit: saveFact, onCancel: () => setFactDraft(null), busy }) : null,
                   eventDraft && !eventDraft.id ? h(EventForm, { draft: eventDraft, setDraft: setEventDraft, entities: activeEntities, places, onSubmit: saveEvent, onCancel: () => setEventDraft(null), busy }) : null,
                   visible.length
@@ -4820,7 +4895,8 @@ window.__ModuleLoader__.load({
                 h('span', { className: 'sbs-muted' }, '新增到：世界书基线（生成新版本）'),
                 h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => openNewActiveBaselineRecord('rule') }, '新增规则')) : null,
               h('div', { className: 'sbs-muted' }, '世界书中的规则与机制；可编辑后生成新版本，也可注入下一轮。'),
-              renderWorldbookSection('规则与机制', wbActiveRules, renderWbRule, '世界书里没有规则与机制。')) : null,
+              renderMemoryFilterBar('worldbookRules', wbRuleCounts),
+              renderWorldbookSection('规则与机制', wbRuleVisible, renderWbRule, '世界书里没有规则与机制。')) : null,
             tab === 'worldbookSettings' ? h('div', { className: 'sbs-panel' },
               renderWorldbookPendingBar(),
               wbActive.length ? h('div', { className: 'sbs-toolbar' },
@@ -4828,9 +4904,8 @@ window.__ModuleLoader__.load({
                 h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => openNewActiveBaselineRecord('latentSetting') }, '新增条件设定'),
                 h('button', { type: 'button', className: 'sbs-btn', disabled: busy, onClick: () => openNewActiveBaselineRecord('presetNode') }, '新增预设节点')) : null,
               h('div', { className: 'sbs-muted' }, '世界书中的条件变体组、条件设定与预设节点；可编辑后生成新版本，相关角色视角显示在人物下。'),
-              renderWorldbookSection('条件变体组', wbActiveConditionGroups, renderWbConditionGroup, '世界书里没有条件变体组。'),
-              renderWorldbookSection('条件设定', wbActiveLatent, renderWbLatent, '世界书里没有条件设定。'),
-              renderWorldbookSection('预设节点', wbActivePreset, renderWbPreset, '世界书里没有预设节点。')) : null,
+              renderMemoryFilterBar('worldbookSettings', wbSettingsCounts),
+              ...wbSettingsSections) : null,
             tab === 'history' ? h('div', { className: 'sbs-panel' },
               h('div', { className: 'sbs-muted' }, '这里管理人工记录的单条版本，可逐条恢复；世界书基线的整本版本在“世界书”页管理。'),
               h('div', { className: 'sbs-muted' }, `记录 ${historyEntries.length} 条`),
