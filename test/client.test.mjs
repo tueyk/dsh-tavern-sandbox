@@ -455,5 +455,60 @@ test('待保存修改归属：提交编辑后打开另一条记录不应清空�
   assert.equal(target(null, [], view), null)
   // 旧写法在草稿为空时会把 rev 判成不同而清空待保存修改。
   assert.equal(source.includes('previousBaseline !== baseline.id || wbEditDraft?.rev !== rev'), false)
-  assert.equal((source.match(/pendingWorldbookEditTarget\(\)/g) || []).length, 2)
+  assert.ok((source.match(/pendingWorldbookEditTarget\(\)/g) || []).length >= 2)
+})
+
+test('待保存修改预展示：编辑后的记录在列表与再次打开编辑时直接显示修改后的内容', () => {
+  const { source } = loadClient()
+  const match = source.match(/const applyPendingWorldbookEdits = \(parsed, rules, operations\) => \{[\s\S]*?\n    \}/)
+  assert.ok(match, '未找到 applyPendingWorldbookEdits 定义')
+  const collections = source.match(/const WB_EDIT_COLLECTIONS = \{[\s\S]*?\n    \}/)
+  assert.ok(collections, '未找到 WB_EDIT_COLLECTIONS 定义')
+  const applyPendingWorldbookEdits = new Function(`${collections[0]}\n${match[0]}\nreturn applyPendingWorldbookEdits`)()
+  const parsed = {
+    entities: [{ key: 'person:甲', entityType: 'person', types: ['person'], name: '甲', aliases: ['阿甲'], note: '旧说明', sources: ['entry:1'], uncertain: false }],
+    facts: [{ id: 'fact_1', category: 'profile', title: '身份', text: '旧身份', entityRefs: ['person:甲'], refs: [{ kind: 'fact', id: 'fact_9' }], sources: ['entry:1'] }],
+    conditionGroups: [{
+      id: 'condition_1', title: '旧标题', sources: ['entry:2'],
+      cases: [{ id: 'case_1', order: 1, conditions: [{ op: 'if', condition: 'x' }], text: '旧分支', entityRefs: ['person:甲'] }],
+      refs: [{ kind: 'fact', id: 'fact_1' }],
+    }],
+  }
+  const rules = [{ id: 'rule_1', title: '旧规则', text: '旧' }]
+  const applied = applyPendingWorldbookEdits(parsed, rules, [
+    { op: 'update', kind: 'entity', id: 'person:甲', data: { name: '甲二', types: ['person'], aliases: ['阿甲', '甲二'], note: '新说明', sources: ['entry:3'], uncertain: true } },
+    { op: 'update', kind: 'fact', id: 'fact_1', data: { category: 'profile', title: '身份', text: '新身份', entityRefs: ['person:甲'], refs: [], sources: ['entry:1'], uncertain: false } },
+    { op: 'update', kind: 'conditionGroup', id: 'condition_1', data: { title: '新标题', uncertain: false, cases: [{ id: 'case_1', text: '新分支' }], refs: [] } },
+    { op: 'update', kind: 'rule', id: 'rule_1', data: { title: '新规则', text: '新', kind: 'entry', sources: [] } },
+  ])
+  const entity = applied.parsed.entities[0]
+  assert.equal(entity.name, '甲二')
+  assert.equal(entity.entityType, 'person')
+  assert.deepEqual(entity.aliases, ['阿甲'])
+  assert.equal(entity.note, '新说明')
+  assert.deepEqual(entity.sources, ['entry:3'])
+  assert.equal(entity.uncertain, true)
+  assert.equal(applied.parsed.facts[0].text, '新身份')
+  assert.equal('refs' in applied.parsed.facts[0], false)
+  // 条件组只改分支正文，条件与顺序保留；清空引用即移除字段。
+  assert.equal(applied.parsed.conditionGroups[0].title, '新标题')
+  assert.deepEqual(applied.parsed.conditionGroups[0].cases[0].conditions, [{ op: 'if', condition: 'x' }])
+  assert.equal(applied.parsed.conditionGroups[0].cases[0].text, '新分支')
+  assert.equal('refs' in applied.parsed.conditionGroups[0], false)
+  assert.equal(applied.rules[0].title, '新规则')
+  // 原数据不被修改。
+  assert.equal(parsed.entities[0].name, '甲')
+  // 删除在展示层隐藏；新增无正式标识，不并入列表。
+  const deleted = applyPendingWorldbookEdits(parsed, rules, [
+    { op: 'delete', kind: 'fact', id: 'fact_1' },
+    { op: 'add', kind: 'entity', data: { name: '丙', types: ['person'] } },
+  ])
+  assert.equal(deleted.parsed.facts.length, 0)
+  assert.equal(deleted.parsed.entities.length, 1)
+  // 界面接线：列表、打开编辑与表单都读取叠加后的数据。
+  assert.match(source, /const wbDisplayActive = \(\(\) => \{/)
+  assert.match(source, /const applied = applyPendingWorldbookEdits\(baseline\.parsed, baseline\.rules, wbEditOps\)/)
+  assert.match(source, /const findBaselineRecord = \(view, kind, id\) => \{\n        if \(!view \|\| !id\) return null\n        const source = effectiveWorldbookView\(view\)/)
+  assert.equal((source.match(/effectiveWorldbookView\(wbView\)\?\.version\?\.parsed/g) || []).length, 2)
+  assert.equal(source.includes('wbActive.flatMap(baseline =>'), false)
 })

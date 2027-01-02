@@ -425,6 +425,66 @@ window.__ModuleLoader__.load({
         note: draft.note, sources: draft.sources,
       }
     }
+    // 把待保存修改叠加到当前视图的解析数据上，让界面与再次打开的表单先看到修改后的内容；新增记录无正式标识，仍只在待保存修改里展示。
+    const applyPendingWorldbookEdits = (parsed, rules, operations) => {
+      const source = parsed && typeof parsed === 'object' ? parsed : {}
+      const next = { ...source }
+      for (const [kind, collection] of Object.entries(WB_EDIT_COLLECTIONS)) {
+        if (kind === 'rule') continue
+        next[collection] = Array.isArray(source[collection]) ? source[collection].slice() : []
+      }
+      let nextRules = Array.isArray(rules) ? rules.slice() : []
+      for (const op of Array.isArray(operations) ? operations : []) {
+        const kind = op?.kind
+        const action = op?.op
+        const data = op?.data && typeof op.data === 'object' && !Array.isArray(op.data) ? op.data : null
+        if (kind === 'rule') {
+          const id = String(op?.id ?? data?.id ?? '')
+          if (!id) continue
+          if (action === 'delete') nextRules = nextRules.filter(item => item?.id !== id)
+          else if (action === 'update' && data) nextRules = nextRules.map(item => item?.id === id ? { ...item, ...data, id } : item)
+          else if (action === 'add' && data) nextRules = [...nextRules.filter(item => item?.id !== id), { ...data, id }]
+          continue
+        }
+        const collection = WB_EDIT_COLLECTIONS[kind]
+        if (!collection) continue
+        const idKey = kind === 'entity' ? 'key' : 'id'
+        const id = String(op?.id ?? data?.[idKey] ?? '')
+        if (!id) continue
+        const list = next[collection]
+        if (action === 'delete') {
+          next[collection] = list.filter(item => item?.[idKey] !== id)
+          continue
+        }
+        if (action === 'update' && data) {
+          next[collection] = list.map(item => {
+            if (item?.[idKey] !== id) return item
+            if (kind === 'conditionGroup') {
+              const merged = { ...item, ...data, id: item.id }
+              if (Array.isArray(data.cases)) {
+                const patch = new Map(data.cases.map(change => [change?.id, change?.text]))
+                merged.cases = (Array.isArray(item.cases) ? item.cases : [])
+                  .map(branch => patch.has(branch?.id) ? { ...branch, text: patch.get(branch.id) } : branch)
+              }
+              if (!Array.isArray(merged.refs) || !merged.refs.length) delete merged.refs
+              return merged
+            }
+            const merged = { ...item, ...data, [idKey]: item[idKey] }
+            if (kind === 'entity') {
+              if (Array.isArray(data.types) && data.types.length) merged.entityType = data.types[0]
+              if (Array.isArray(merged.aliases)) merged.aliases = merged.aliases.filter(alias => alias && alias !== merged.name)
+              if (Array.isArray(merged.sources)) {
+                if (merged.sources.length) delete merged.manual
+                else merged.manual = true
+              }
+            }
+            if ((kind === 'fact' || kind === 'conditionGroup') && (!Array.isArray(merged.refs) || !merged.refs.length)) delete merged.refs
+            return merged
+          })
+        }
+      }
+      return { parsed: next, rules: nextRules }
+    }
     const downloadText = (filename, text) => {
       if (typeof window === 'undefined' || typeof window.document === 'undefined') return false
       if (typeof window.Blob !== 'function' || !window.URL || typeof window.URL.createObjectURL !== 'function') return false
@@ -2105,9 +2165,10 @@ window.__ModuleLoader__.load({
 
       const findBaselineRecord = (view, kind, id) => {
         if (!view || !id) return null
+        const source = effectiveWorldbookView(view)
         const list = kind === 'rule'
-          ? view.version?.rules
-          : view.version?.parsed?.[WB_EDIT_COLLECTIONS[kind]]
+          ? source?.version?.rules
+          : source?.version?.parsed?.[WB_EDIT_COLLECTIONS[kind]]
         return (Array.isArray(list) ? list : []).find(item => baselineRecordId(kind, item) === id) || null
       }
 
@@ -2227,6 +2288,19 @@ window.__ModuleLoader__.load({
         if (wbEditDraft) return { baselineId: wbEditDraft.baselineId, rev: wbEditDraft.rev }
         if (wbEditOps.length && wbView) return { baselineId: wbView.id, rev: wbView.version?.rev }
         return null
+      }
+
+      // 仅当待保存修改正属于该视图的版本时，返回叠加后的解析数据；否则返回 null。
+      const pendingWorldbookApplied = view => {
+        if (!view || !wbEditOps.length) return null
+        const target = pendingWorldbookEditTarget()
+        if (!target || target.baselineId !== view.id || target.rev !== view.version?.rev) return null
+        return applyPendingWorldbookEdits(view.version?.parsed, view.version?.rules, wbEditOps)
+      }
+
+      const effectiveWorldbookView = view => {
+        const applied = pendingWorldbookApplied(view)
+        return applied ? { ...view, version: { ...view.version, parsed: applied.parsed, rules: applied.rules } } : view
       }
 
       const openMemoryBaselineEditor = async (baseline, kind, record, revOverride = null, options = {}) => {
@@ -2400,7 +2474,7 @@ window.__ModuleLoader__.load({
 
       const renderBaselineDraftForm = () => {
         if (!wbEditDraft || !wbView) return null
-        const parsed = wbView.version?.parsed || {}
+        const parsed = effectiveWorldbookView(wbView)?.version?.parsed || {}
         const entries = wbView.version?.book?.entries || []
         const entities = Array.isArray(parsed.entities) ? parsed.entities : []
         return h(BaselineRecordForm, {
@@ -3282,9 +3356,20 @@ window.__ModuleLoader__.load({
       }
 
       const wbActiveKey = wbActive.map(baseline => `${baseline.id}:${baseline.activeRev}`).join('|')
-      const wbActiveEntities = wbActive.flatMap(baseline => (Array.isArray(baseline.parsed?.entities) ? baseline.parsed.entities : []).map(item => ({ item, baseline })))
-      const wbActiveFacts = wbActive.flatMap(baseline => (Array.isArray(baseline.parsed?.facts) ? baseline.parsed.facts : []).map(item => ({ item, baseline })))
-      const wbActiveEvents = wbActive.flatMap(baseline => (Array.isArray(baseline.parsed?.events) ? baseline.parsed.events : []).map(item => ({ item, baseline })))
+      // 当前基线的展示数据先叠加待保存修改，保存生成本版本前也能在列表和表单里看到修改后的内容。
+      const wbDisplayActive = (() => {
+        if (!wbActive.length || !wbEditOps.length) return wbActive
+        const target = pendingWorldbookEditTarget()
+        if (!target) return wbActive
+        return wbActive.map(baseline => {
+          if (baseline.id !== target.baselineId || baseline.activeRev !== target.rev) return baseline
+          const applied = applyPendingWorldbookEdits(baseline.parsed, baseline.rules, wbEditOps)
+          return { ...baseline, parsed: applied.parsed, rules: applied.rules }
+        })
+      })()
+      const wbActiveEntities = wbDisplayActive.flatMap(baseline => (Array.isArray(baseline.parsed?.entities) ? baseline.parsed.entities : []).map(item => ({ item, baseline })))
+      const wbActiveFacts = wbDisplayActive.flatMap(baseline => (Array.isArray(baseline.parsed?.facts) ? baseline.parsed.facts : []).map(item => ({ item, baseline })))
+      const wbActiveEvents = wbDisplayActive.flatMap(baseline => (Array.isArray(baseline.parsed?.events) ? baseline.parsed.events : []).map(item => ({ item, baseline })))
       const visibleEntities = activeEntities
       const renderEntity = row => {
           if (entityDraft?.id === row.id) {
@@ -3550,7 +3635,7 @@ window.__ModuleLoader__.load({
           removed: sum.removed + (item?.removed || 0),
         }), { added: 0, modified: 0, removed: 0 })
         : { added: 0, modified: 0, removed: 0 }
-      const wbActiveRoleViews = wbActive.flatMap(baseline => (Array.isArray(baseline.parsed?.roleViews) ? baseline.parsed.roleViews : []).map(item => ({ item, baseline })))
+      const wbActiveRoleViews = wbDisplayActive.flatMap(baseline => (Array.isArray(baseline.parsed?.roleViews) ? baseline.parsed.roleViews : []).map(item => ({ item, baseline })))
       const wbRoleViewsByOwner = new Map()
       for (const entry of wbActiveRoleViews) {
         const owner = entry.item?.ownerRef
@@ -3570,9 +3655,9 @@ window.__ModuleLoader__.load({
           target.get(ref).push(entry)
         }
       }
-      const wbActiveLatent = wbActive.flatMap(baseline => (Array.isArray(baseline.parsed?.latentSettings) ? baseline.parsed.latentSettings : []).map(item => ({ item, baseline })))
-      const wbActivePreset = wbActive.flatMap(baseline => (Array.isArray(baseline.parsed?.presetNodes) ? baseline.parsed.presetNodes : []).map(item => ({ item, baseline })))
-      const wbActiveConditionGroups = wbActive.flatMap(baseline => (Array.isArray(baseline.parsed?.conditionGroups) ? baseline.parsed.conditionGroups : []).map(item => ({ item, baseline })))
+      const wbActiveLatent = wbDisplayActive.flatMap(baseline => (Array.isArray(baseline.parsed?.latentSettings) ? baseline.parsed.latentSettings : []).map(item => ({ item, baseline })))
+      const wbActivePreset = wbDisplayActive.flatMap(baseline => (Array.isArray(baseline.parsed?.presetNodes) ? baseline.parsed.presetNodes : []).map(item => ({ item, baseline })))
+      const wbActiveConditionGroups = wbDisplayActive.flatMap(baseline => (Array.isArray(baseline.parsed?.conditionGroups) ? baseline.parsed.conditionGroups : []).map(item => ({ item, baseline })))
       const wbConditionCasesByEntity = new Map()
       for (const entry of wbActiveConditionGroups) {
         for (const branch of Array.isArray(entry.item?.cases) ? entry.item.cases : []) {
@@ -3582,7 +3667,7 @@ window.__ModuleLoader__.load({
           }
         }
       }
-      const wbActiveRules = wbActive.flatMap(baseline => (Array.isArray(baseline.rules) ? baseline.rules : []).map(rule => ({ rule, baseline })))
+      const wbActiveRules = wbDisplayActive.flatMap(baseline => (Array.isArray(baseline.rules) ? baseline.rules : []).map(rule => ({ rule, baseline })))
       const wbListText = value => (Array.isArray(value) && value.length ? value.join('、') : '—')
       const wbParticipantText = participants => (Array.isArray(participants) ? participants : [])
         .map(participant => `${participant.entityRef || '—'}${participant.role ? `（${participant.role}）` : ''}`).join('、') || '—'
@@ -3880,7 +3965,7 @@ window.__ModuleLoader__.load({
         if (isNewDraft && inlineNewDraft && !wbEditOps.length && !wbEditPreview) return null
         if (options.issueOnly && !wbEditOps.length && !wbEditPreview && !isNewDraft) return null
         if (!wbView || wbView.version?.rev !== wbView.activeRev) return null
-        const parsed = wbView.version?.parsed || {}
+        const parsed = effectiveWorldbookView(wbView)?.version?.parsed || {}
         const entries = wbView.version?.book?.entries || []
         const entities = Array.isArray(parsed.entities) ? parsed.entities : []
         const editBusy = busy || wbEditBusy
