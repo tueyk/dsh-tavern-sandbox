@@ -2222,6 +2222,13 @@ window.__ModuleLoader__.load({
         }
       }
 
+      // 待保存修改所属的基线与版本：优先取正在编辑的草稿；草稿已提交后取当前视图。
+      const pendingWorldbookEditTarget = () => {
+        if (wbEditDraft) return { baselineId: wbEditDraft.baselineId, rev: wbEditDraft.rev }
+        if (wbEditOps.length && wbView) return { baselineId: wbView.id, rev: wbView.version?.rev }
+        return null
+      }
+
       const openMemoryBaselineEditor = async (baseline, kind, record, revOverride = null, options = {}) => {
         const targetId = baselineRecordId(kind, record)
         const rev = revOverride ?? baseline?.activeRev
@@ -2243,8 +2250,10 @@ window.__ModuleLoader__.load({
             setError('未找到这条记录')
             return
           }
-          const previousBaseline = wbEditDraft?.baselineId || (wbEditOps.length ? wbView?.id : '')
-          if (previousBaseline && (previousBaseline !== baseline.id || wbEditDraft?.rev !== rev)) setWbEditOps([])
+          const pendingTarget = pendingWorldbookEditTarget()
+          if (pendingTarget && (pendingTarget.baselineId !== baseline.id || (pendingTarget.rev !== undefined && pendingTarget.rev !== rev))) {
+            setWbEditOps([])
+          }
           setWbEditPreview(null)
           setWbEditBusy(false)
           setWbEditDraft({
@@ -2295,8 +2304,9 @@ window.__ModuleLoader__.load({
             setError('请先切回当前基线版本后再编辑')
             return
           }
-          const previousBaseline = wbEditDraft?.baselineId || (wbEditOps.length ? wbView?.id : '')
-          if (previousBaseline && previousBaseline !== baseline.id) setWbEditOps([])
+          const pendingTarget = pendingWorldbookEditTarget()
+          if (pendingTarget && (pendingTarget.baselineId !== baseline.id
+            || (pendingTarget.rev !== undefined && pendingTarget.rev !== view.version.rev))) setWbEditOps([])
           setWbEditPreview(null)
           setWbEditBusy(false)
           setWbEditDraft({

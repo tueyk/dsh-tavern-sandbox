@@ -433,3 +433,27 @@ test('草稿更新：函数式 setDraft 必须对上一版草稿求值，不能�
   // 两处表单入口都使用同一个包装。
   assert.equal((source.match(/setDraft: updateBaselineDraft/g) || []).length, 2)
 })
+
+test('待保存修改归属：提交编辑后打开另一条记录不应清空待保存修改', () => {
+  const { source } = loadClient()
+  const match = source.match(/const pendingWorldbookEditTarget = \(\) => \{[\s\S]*?\n      \}/)
+  assert.ok(match, '未找到 pendingWorldbookEditTarget 定义')
+  // 提交一条记录后草稿清空、待保存修改保留：应归到当前视图的基线与版本。
+  const ops = [{ op: 'update', kind: 'entity', id: 'person:甲' }]
+  const view = { id: 'baseline-1', version: { rev: 3 } }
+  const target = (draft, editOps, currentView) => {
+    const fn = new Function('wbEditDraft', 'wbEditOps', 'wbView', `${match[0]}\nreturn pendingWorldbookEditTarget`)(draft, editOps, currentView)
+    return fn()
+  }
+  const afterSubmit = target(null, ops, view)
+  assert.deepEqual(afterSubmit, { baselineId: 'baseline-1', rev: 3 })
+  // 同一基线同一版本打开另一条记录：归属一致，应保留待保存修改。
+  assert.equal(afterSubmit.baselineId === 'baseline-1' && afterSubmit.rev === 3, true)
+  // 正在编辑草稿时：归属取草稿。
+  assert.deepEqual(target({ baselineId: 'baseline-1', rev: 3 }, [], view), { baselineId: 'baseline-1', rev: 3 })
+  // 没有草稿也没有待保存修改：返回 null，打开编辑不触发清理。
+  assert.equal(target(null, [], view), null)
+  // 旧写法在草稿为空时会把 rev 判成不同而清空待保存修改。
+  assert.equal(source.includes('previousBaseline !== baseline.id || wbEditDraft?.rev !== rev'), false)
+  assert.equal((source.match(/pendingWorldbookEditTarget\(\)/g) || []).length, 2)
+})
