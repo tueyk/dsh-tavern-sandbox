@@ -1930,6 +1930,7 @@ window.__ModuleLoader__.load({
               const draftId = next.result?.draftId
               if (draftId) await loadWorldbookAgentDraft(draftId)
             } else if (next.status === 'failed') {
+              setNotice('')
               setError(`检查并修复 Agent 失败：${next.error || '未知错误'}`)
             } else if (next.status === 'cancelled') {
               setNotice('检查并修复已取消')
@@ -1950,6 +1951,7 @@ window.__ModuleLoader__.load({
                 return
               }
               setWbAgentJob(prev => prev && prev.taskId === job.taskId ? { ...prev, status: 'failed', error: errorText(failure) } : prev)
+              setNotice('')
               setError(`检查并修复 Agent 状态读取失败：${message}`)
             }
           } finally {
@@ -4344,8 +4346,8 @@ window.__ModuleLoader__.load({
           h('div', { className: 'sbs-toolbar' }, h('button', { type: 'button', className: 'sbs-btn', disabled: loading || busy, onClick: () => setRefreshToken(value => value + 1) }, '刷新'))),
         h('div', { className: 'sbs-muted' }, '查看和编辑当前剧情线的实体、事实、事件、人物档案与角色视角；切换分支或回退时，内容随之变化。'),
         h('div', { className: 'sbs-muted' }, 'SillyTavern 兼容请求模式下，轮次注入不生效，这不是插件故障。'),
-        error ? h('div', { className: 'sbs-error' }, error) : null,
-        notice ? h('div', { className: 'sbs-notice' }, notice) : null,
+        error ? h('div', { className: 'sbs-error' }, error)
+          : notice ? h('div', { className: 'sbs-notice' }, notice) : null,
         loading ? h('div', { className: 'sbs-empty' }, '读取中…') : null,
         status && !status.ok
           ? h('div', { className: 'sbs-card' },

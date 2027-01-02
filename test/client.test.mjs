@@ -337,3 +337,11 @@ test('检查与修复临时会话：纯手动程序检查、清单折叠、来�
   assert.match(source, /clearSession: true/)
   assert.match(source, /已恢复上次检查结论与待处理问题/)
 })
+
+test('检查并修复失败时不与运行中提示同时显示', () => {
+  const { source } = loadClient()
+  assert.match(source, /\} else if \(next\.status === 'failed'\) \{\s*setNotice\(''\)\s*setError\(`检查并修复 Agent 失败/)
+  assert.match(source, /setWbAgentJob\(prev => prev && prev\.taskId === job\.taskId \? \{ \.\.\.prev, status: 'failed', error: errorText\(failure\) \} : prev\)\s*setNotice\(''\)/)
+  assert.match(source, /error \? h\('div', \{ className: 'sbs-error' \}, error\)\s*: notice \? h\('div', \{ className: 'sbs-notice' \}, notice\) : null,/)
+  assert.doesNotMatch(source, /error \? h\('div', \{ className: 'sbs-error' \}, error\) : null,\s*notice \? h\('div', \{ className: 'sbs-notice' \}, notice\) : null,/)
+})
