@@ -30,6 +30,7 @@ import {
   mergeNoteText,
   normalizeBookEntries,
   normalizeWorldbookAgentSession,
+  normalizeWorldbookEditPending,
   normalizeWorldbookParseInputBudgetK,
   normalizeWorldbookProposal,
   normalizeWorldbookRefs,
@@ -3781,4 +3782,111 @@ test('§52 提示词：实体只做身份索引、描述性内容归人物档案
   assert.match(WORLDBOOK_MODEL_SYSTEM_PROMPT, /按主题写成 category "profile"/)
   assert.match(WORLDBOOK_MODEL_SYSTEM_PROMPT, /时效性内容必须保留时点语境/)
   assert.match(WORLDBOOK_MODEL_SYSTEM_PROMPT, /不得当作永久档案/)
+})
+
+test('§57 待保存修改临时槽：重启后按当前基线版本恢复，清空、确认保存与删局后清理', async () => {
+  const setup = createWorldbookHost()
+  setup.pluginData.value = JSON.stringify(seededQualityPlugin())
+  const baselineId = sourceKeyOf(EXTRA_SOURCE)
+  const service = createMemoryService(setup.host, { getLlm: () => setup.llm })
+  const operations = [
+    { op: 'update', kind: 'fact', id: 'fact_1', data: { title: '实体改名（待保存）' } },
+    { op: 'add', kind: 'event', data: { title: '新事件', text: '待保存修改里的新事件' } },
+    { op: 'delete', kind: 'fact', id: 'fact_3' },
+  ]
+  const saved = await service.worldbookEditPendingSave({ gameId: 'game-a', id: baselineId, rev: 1, operations })
+  assert.equal(saved.saved, true)
+  assert.equal(saved.count, 3)
+  const slot = JSON.parse(setup.pluginData.value).worldbookEditPending
+  assert.equal(slot.gameId, 'game-a')
+  assert.equal(slot.baselineId, baselineId)
+  assert.equal(slot.rev, 1)
+  assert.equal(slot.operations.length, 3)
+
+  // 模拟重启酒馆：新服务实例内存全空，待保存修改仍从插件临时槽恢复。
+  const restarted = createMemoryService(setup.host, { getLlm: () => setup.llm })
+  const read = await restarted.worldbookEditPendingRead({ gameId: 'game-a' })
+  assert.equal(read.pending.baselineId, baselineId)
+  assert.equal(read.pending.rev, 1)
+  assert.deepEqual(read.pending.operations, operations)
+  // 其他对局、其他基线或不匹配的版本读不到。
+  assert.equal((await restarted.worldbookEditPendingRead({ gameId: 'game-b' })).pending, null)
+  assert.equal((await restarted.worldbookEditPendingRead({ gameId: 'game-a', id: baselineId, rev: 2 })).pending, null)
+  assert.equal((await restarted.worldbookEditPendingRead({ gameId: 'game-a', id: 'other-baseline' })).pending, null)
+  // 临时槽不进入世界书导出包。
+  const exported = buildExportDocument(createEmptyStore(), new Date(AT), JSON.parse(setup.pluginData.value).worldbooks)
+  assert.equal(Object.hasOwn(exported, 'worldbookEditPending'), false)
+
+  // 手动清空后槽清空；再次保存后确认保存生成新版本也会清空槽。
+  const cleared = await restarted.worldbookEditPendingClear({ gameId: 'game-a' })
+  assert.equal(cleared.cleared, true)
+  assert.equal(JSON.parse(setup.pluginData.value).worldbookEditPending, null)
+  assert.equal((await restarted.worldbookEditPendingRead({ gameId: 'game-a' })).pending, null)
+  await restarted.worldbookEditPendingSave({ gameId: 'game-a', id: baselineId, rev: 1, operations })
+  const applied = await restarted.worldbookEditApply({
+    gameId: 'game-a', id: baselineId, rev: 1,
+    operations: [{ op: 'update', kind: 'fact', id: 'fact_1', data: { title: '正式改名' } }],
+  })
+  assert.equal(applied.rev, 2)
+  assert.equal(JSON.parse(setup.pluginData.value).worldbookEditPending, null)
+  // 内存里的槽被保存后，清空接口不误清其他对局的槽。
+  await restarted.worldbookEditPendingSave({
+    gameId: 'game-a', id: baselineId, rev: 2,
+    operations: [{ op: 'update', kind: 'fact', id: 'fact_1', data: { title: 'v2 待保存' } }],
+  })
+  const wrongGameClear = await restarted.worldbookEditPendingClear({ gameId: 'game-b' })
+  assert.equal(wrongGameClear.cleared, false)
+  assert.equal(JSON.parse(setup.pluginData.value).worldbookEditPending.gameId, 'game-a')
+  await restarted.forgetGame('game-a')
+  assert.equal(JSON.parse(setup.pluginData.value).worldbookEditPending, null)
+})
+
+test('§57 待保存修改临时槽：非法操作与超限拒绝，版本变化后旧槽失效', async () => {
+  const setup = createWorldbookHost()
+  setup.pluginData.value = JSON.stringify(seededQualityPlugin())
+  const baselineId = sourceKeyOf(EXTRA_SOURCE)
+  const service = createMemoryService(setup.host, { getLlm: () => setup.llm })
+  await assert.rejects(
+    () => service.worldbookEditPendingSave({
+      gameId: 'game-a', id: baselineId, rev: 1,
+      operations: [{ op: 'nuke', kind: 'fact', id: 'fact_1' }],
+    }),
+    error => error.code === 'INVALID_ARGUMENT',
+  )
+  await assert.rejects(
+    () => service.worldbookEditPendingSave({
+      gameId: 'game-a', id: baselineId, rev: 1,
+      operations: [{ op: 'update', kind: 'fact', id: 'fact_1', data: { text: 'x'.repeat(4 * 1024 * 1024 + 1024) } }],
+    }),
+    error => error.code === 'EDIT_PENDING_TOO_LARGE',
+  )
+  await assert.rejects(
+    () => service.worldbookEditPendingSave({ gameId: 'game-a', id: 'missing-baseline', rev: 1, operations: [{ op: 'delete', kind: 'fact', id: 'fact_1' }] }),
+    error => error.code === 'NOT_FOUND',
+  )
+  assert.equal(JSON.parse(setup.pluginData.value).worldbookEditPending, null)
+
+  // 版本变化（检查修复生成新版本）后旧版本的待保存修改读不到；保存旧版本被拒绝。
+  await service.worldbookEditPendingSave({
+    gameId: 'game-a', id: baselineId, rev: 1,
+    operations: [{ op: 'update', kind: 'fact', id: 'fact_1', data: { title: '旧版本修改' } }],
+  })
+  const deduped = await service.worldbookRepairDedupe({ gameId: 'game-a', id: baselineId })
+  assert.equal(deduped.rev, 2)
+  const restarted = createMemoryService(setup.host, { getLlm: () => setup.llm })
+  assert.equal((await restarted.worldbookEditPendingRead({ gameId: 'game-a' })).pending, null)
+  assert.equal(JSON.parse(setup.pluginData.value).worldbookEditPending, null)
+  await assert.rejects(
+    () => restarted.worldbookEditPendingSave({
+      gameId: 'game-a', id: baselineId, rev: 1,
+      operations: [{ op: 'update', kind: 'fact', id: 'fact_1', data: { title: '继续改' } }],
+    }),
+    error => error.code === 'REVISION_CONFLICT',
+  )
+  // 规范化：空操作、非法操作、非法基线 id 均视为无槽。
+  assert.equal(normalizeWorldbookEditPending(null), null)
+  assert.equal(normalizeWorldbookEditPending({ gameId: 'g', baselineId: 'b', rev: 1, operations: [] }), null)
+  assert.equal(normalizeWorldbookEditPending({ gameId: 'g', baselineId: '__proto__', rev: 1, operations: [{ op: 'delete', kind: 'fact', id: 'fact_1' }] }), null)
+  assert.equal(normalizeWorldbookEditPending({ gameId: 'g', baselineId: 'b', rev: 1, operations: [{ op: 'delete', kind: 'unknown', id: 'x' }] }), null)
+  assert.equal(normalizeWorldbookEditPending({ gameId: 'g', baselineId: 'b', rev: 1, operations: [{ op: 'delete', kind: 'fact', id: 'fact_1' }] }).operations.length, 1)
 })

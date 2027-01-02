@@ -583,3 +583,21 @@ test('界面收口 §56：不向用户展示来源条目编号 entry:*', () => {
   assert.equal(wbSourceText({ sources: ['entry_1', 'entry:343'], uncertain: true }), '存疑')
   assert.equal(wbSourceText(null), '')
 })
+
+test('待保存修改持久化 §57：编辑草稿队列同步临时槽，重启后恢复，清空或保存后清除', () => {
+  const { source } = loadClient()
+  assert.match(source, /const wbEditOpsRef = React\.useRef\(\[\]\)/)
+  assert.match(source, /const wbEditOpsCountRef = React\.useRef\(0\)/)
+  assert.match(source, /const wbEditOpsPersistRef = React\.useRef\(Promise\.resolve\(\)\)/)
+  // 保存：待保存修改变化后串行写入插件临时槽（大参数走分块提交），清空时调用清除。
+  assert.match(source, /await callWrite\(ui, 'worldbook-edit-pending-save', \{\n\s*gameId, id: target\.baselineId, rev: target\.rev, operations: wbEditOps,\n\s*\}\)/)
+  assert.match(source, /const next = wbEditOpsPersistRef\.current\.then\(async \(\) => \{/)
+  assert.match(source, /await call\(ui, 'worldbook-edit-pending-clear', \{ gameId \}\)/)
+  // 恢复：状态就绪后读槽，载入所属基线的当前版本并叠加回待保存修改；已有修改时不覆盖。
+  assert.match(source, /const current = await callLarge\(ui, 'worldbook-edit-pending-read', \{ gameId \}, gameId\)/)
+  assert.match(source, /if \(wbEditOpsRef\.current\.length\) return\n\s*const view = await callLarge\(ui, 'worldbook-read', \{ gameId, id: pending\.baselineId, rev: pending\.rev \}, gameId\)/)
+  assert.match(source, /if \(!alive \|\| wbActionSeqRef\.current !== actionSeq\) return\n\s*if \(wbEditOpsRef\.current\.length \|\| view\?\.version\?\.rev !== pending\.rev\) return\n\s*setWbView\(view\)\n\s*setWbDiff\(null\)\n\s*setWbEditOps\(operations\)\n\s*setWbEditPanelOpen\(true\)\n\s*setNotice\('已恢复上次未保存的世界书修改'\)/)
+  // 恢复 effect 跟随对局与就绪状态触发。
+  const restore = source.match(/\/\/ 重启酒馆或重开面板后，从插件临时槽恢复未确认的待保存修改[\s\S]*?\}, \[gameId, ui, status\?\.ok\]\)/)
+  assert.ok(restore, '未找到待保存修改恢复 effect')
+})

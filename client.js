@@ -1206,6 +1206,9 @@ window.__ModuleLoader__.load({
       const [wbEditPreview, setWbEditPreview] = React.useState(null)
       const [wbEditBusy, setWbEditBusy] = React.useState(false)
       const [wbEditPanelOpen, setWbEditPanelOpen] = React.useState(true)
+      const wbEditOpsRef = React.useRef([])
+      const wbEditOpsCountRef = React.useRef(0)
+      const wbEditOpsPersistRef = React.useRef(Promise.resolve())
       const [wbIssueFilter, setWbIssueFilter] = React.useState('all')
       const [wbIssueNotes, setWbIssueNotes] = React.useState({})
       const busyRef = React.useRef(false)
@@ -2316,6 +2319,27 @@ window.__ModuleLoader__.load({
         return applied ? { ...view, version: { ...view.version, parsed: applied.parsed, rules: applied.rules } } : view
       }
 
+      // 待保存修改（编辑草稿队列）同步到插件临时槽：重启酒馆或重开面板后还能恢复；确认保存、清空或切走版本后清除。
+      React.useEffect(() => {
+        wbEditOpsRef.current = wbEditOps
+        const prevCount = wbEditOpsCountRef.current
+        wbEditOpsCountRef.current = wbEditOps.length
+        if (!status?.ok || !ui) return
+        const target = wbEditOps.length ? pendingWorldbookEditTarget() : null
+        const next = wbEditOpsPersistRef.current.then(async () => {
+          try {
+            if (wbEditOps.length && target?.baselineId) {
+              await callWrite(ui, 'worldbook-edit-pending-save', {
+                gameId, id: target.baselineId, rev: target.rev, operations: wbEditOps,
+              })
+            } else if (!wbEditOps.length && prevCount > 0) {
+              await call(ui, 'worldbook-edit-pending-clear', { gameId })
+            }
+          } catch { /* 暂存待保存修改失败不阻断继续编辑；预览与保存仍会重新校验 */ }
+        })
+        wbEditOpsPersistRef.current = next
+      }, [wbEditOps])
+
       const openMemoryBaselineEditor = async (baseline, kind, record, revOverride = null, options = {}) => {
         const targetId = baselineRecordId(kind, record)
         const rev = revOverride ?? baseline?.activeRev
@@ -2968,6 +2992,32 @@ window.__ModuleLoader__.load({
               if (alive) setNotice('已恢复上次检查结论与待处理问题')
             }
           } catch { /* 恢复检查与修复草稿不影响页面加载 */ }
+        })()
+        return () => { alive = false }
+      }, [gameId, ui, status?.ok])
+
+      // 重启酒馆或重开面板后，从插件临时槽恢复未确认的待保存修改（单槽，只对当前基线版本有效）。
+      React.useEffect(() => {
+        if (!status?.ok || !ui) return undefined
+        let alive = true
+        const actionSeq = wbActionSeqRef.current
+        ;(async () => {
+          try {
+            const current = await callLarge(ui, 'worldbook-edit-pending-read', { gameId }, gameId)
+            if (!alive || wbActionSeqRef.current !== actionSeq) return
+            const pending = current?.pending
+            const operations = Array.isArray(pending?.operations) ? pending.operations : []
+            if (!operations.length || !pending.baselineId || !pending.rev) return
+            if (wbEditOpsRef.current.length) return
+            const view = await callLarge(ui, 'worldbook-read', { gameId, id: pending.baselineId, rev: pending.rev }, gameId)
+            if (!alive || wbActionSeqRef.current !== actionSeq) return
+            if (wbEditOpsRef.current.length || view?.version?.rev !== pending.rev) return
+            setWbView(view)
+            setWbDiff(null)
+            setWbEditOps(operations)
+            setWbEditPanelOpen(true)
+            setNotice('已恢复上次未保存的世界书修改')
+          } catch { /* 恢复待保存修改失败不影响页面加载 */ }
         })()
         return () => { alive = false }
       }, [gameId, ui, status?.ok])
